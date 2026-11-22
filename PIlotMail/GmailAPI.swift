@@ -1,0 +1,133 @@
+import Foundation
+
+/// A Gmail conversation as shown in the list (summary only; full messages load when opened).
+struct MailThread: Identifiable, Hashable, Sendable {
+    var id: String { "\(account)|\(threadID)" }
+    let account: String
+    let threadID: String
+    let subject: String
+    let from: String            // latest sender's name
+    let participants: [String]
+    let snippet: String
+    let date: Date              // latest message
+    let unread: Bool
+    let messageCount: Int
+    let labelIDs: Set<String>
+
+    var webURL: URL {
+        URL(string: "https://mail.google.com/mail/?authuser=\(account)#all/\(threadID)")!
+    }
+}
+
+struct GLabel: Decodable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let type: String?
+    var isUserLabel: Bool { type == "user" }
+}
+
+// MARK: - Gmail JSON shapes
+
+private struct ThreadList: Decodable, Sendable { let threads: [ThreadRef]? }
+private struct ThreadRef: Decodable, Sendable { let id: String }
+private struct ThreadDetail: Decodable, Sendable { let id: String; let messages: [GFullMessage]? }
+private struct LabelList: Decodable, Sendable { let labels: [GLabel]? }
+private struct NewLabel: Encodable, Sendable {
+    let name: String
+    let labelListVisibility = "labelShow"
+    let messageListVisibility = "show"
+}
+private struct Modify: Encodable, Sendable { let addLabelIds: [String]; let removeLabelIds: [String] }
+private struct SendBody: Encodable, Sendable { let raw: String; let threadId: String? }
+private struct AttachmentBody: Decodable, Sendable { let data: String? }
+private struct Sent: Decodable, Sendable { let id: String; let threadId: String }
+struct Profile: Decodable, Sendable { let emailAddress: String }
+
+/// Wraps the bits of the Gmail API the app needs.
+struct GmailAPI {
+    let client: GoogleClient
+    private let base = "https://gmail.googleapis.com/gmail/v1/users/me"
+
+    func profile() async throws -> Profile {
+        try await client.get(Profile.self, "\(base)/profile")
+    }
+
+    /// Conversations matching a label and/or a Gmail search query.
+    func threads(labelID: String? = nil, query: String? = nil, max: Int = Config.inboxPageSize) async throws -> [MailThread] {
+        var q: [(String, String)] = [("maxResults", "\(max)")]
+        if let labelID { q.append(("labelIds", labelID)) }
+        if let query, !query.isEmpty { q.append(("q", query)) }
+        let refs = try await client.get(ThreadList.self, "\(base)/threads", query: q).threads ?? []
+        // Fetch summaries 10 at a time (fast, but stays under Gmail's rate limit).
+        var out: [MailThread] = []
+        for start in stride(from: 0, to: refs.count, by: 10) {
+            let chunk = refs[start..<min(start + 10, refs.count)]
+            let got = try await withThrowingTaskGroup(of: MailThread?.self) { group in
+                for ref in chunk { group.addTask { try await self.summary(ref.id) } }
+                var part: [MailThread] = []
+                for try await t in group { if let t { part.append(t) } }
+                return part
+            }
+            out += got
+        }
+        return out.sorted { $0.date > $1.date }
+    }
+
+    func summary(_ id: String) async throws -> MailThread? {
+        let d = try await client.get(ThreadDetail.self, "\(base)/threads/\(id)", query: [
+            ("format", "metadata"), ("metadataHeaders", "Subject"), ("metadataHeaders", "From")
+        ])
+        guard let msgs = d.messages, let first = msgs.first, let last = msgs.last else { return nil }
+        let subject = first.payload?.header("Subject") ?? ""
+        var people: [String] = []
+        for m in msgs {
+            let n = MIME.displayName(m.payload?.header("From") ?? "")
+            if !n.isEmpty && !people.contains(n) { people.append(n) }
+        }
+        return MailThread(
+            account: client.email, threadID: d.id,
+            subject: subject.isEmpty ? "(no subject)" : subject,
+            from: MIME.displayName(last.payload?.header("From") ?? ""),
+            participants: people,
+            snippet: MIME.decodeEntities(last.snippet ?? ""),
+            date: Date(timeIntervalSince1970: (Double(last.internalDate ?? "0") ?? 0) / 1000),
+            unread: msgs.contains { $0.labelIds?.contains("UNREAD") == true },
+            messageCount: msgs.count,
+            labelIDs: Set(msgs.flatMap { $0.labelIds ?? [] }))
+    }
+
+    /// Every message in a conversation, fully decoded.
+    func messages(threadID: String) async throws -> [MailMessage] {
+        let d = try await client.get(ThreadDetail.self, "\(base)/threads/\(threadID)", query: [("format", "full")])
+        return (d.messages ?? []).map { MIME.decode($0, account: client.email) }
+    }
+
+    func attachment(messageID: String, attachmentID: String) async throws -> Data {
+        let a = try await client.get(AttachmentBody.self, "\(base)/messages/\(messageID)/attachments/\(attachmentID)")
+        return a.data.flatMap(MIME.base64url) ?? Data()
+    }
+
+    func labels() async throws -> [GLabel] {
+        try await client.get(LabelList.self, "\(base)/labels").labels ?? []
+    }
+
+    /// Finds or creates a label by name; returns its ID.
+    func labelID(named name: String) async throws -> String {
+        if let l = try await labels().first(where: { $0.name == name }) { return l.id }
+        return try await client.send("POST", "\(base)/labels", body: NewLabel(name: name), returning: GLabel.self).id
+    }
+
+    func modify(_ threadID: String, add: [String] = [], remove: [String] = []) async throws {
+        _ = try await client.request("POST", "\(base)/threads/\(threadID)/modify",
+                                     body: try JSONEncoder().encode(Modify(addLabelIds: add, removeLabelIds: remove)))
+    }
+
+    func trash(_ threadID: String) async throws {
+        _ = try await client.request("POST", "\(base)/threads/\(threadID)/trash")
+    }
+
+    /// Sends a message built by `MIME.build`. Pass the thread ID when replying so it stays in the conversation.
+    func send(raw: String, threadID: String?) async throws {
+        _ = try await client.send("POST", "\(base)/messages/send", body: SendBody(raw: raw, threadId: threadID), returning: Sent.self)
+    }
+}

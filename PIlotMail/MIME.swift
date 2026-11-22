@@ -1,0 +1,243 @@
+import Foundation
+import UniformTypeIdentifiers
+
+// MARK: - Gmail "full" message JSON
+
+struct GBody: Decodable, Sendable { let size: Int?; let data: String?; let attachmentId: String? }
+struct GHeader: Decodable, Sendable { let name: String; let value: String }
+struct GPart: Decodable, Sendable {
+    let partId: String?
+    let mimeType: String?
+    let filename: String?
+    let headers: [GHeader]?
+    let body: GBody?
+    let parts: [GPart]?
+
+    func header(_ name: String) -> String? {
+        headers?.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
+    }
+}
+struct GFullMessage: Decodable, Sendable {
+    let id: String
+    let threadId: String
+    let labelIds: [String]?
+    let snippet: String?
+    let internalDate: String?
+    let payload: GPart?
+}
+
+// MARK: - What the app works with
+
+struct AttachmentInfo: Identifiable, Hashable, Sendable {
+    var id: String { "\(messageID)|\(attachmentID)" }
+    let messageID: String
+    let attachmentID: String
+    let filename: String
+    let mimeType: String
+    let size: Int
+}
+
+/// One email, decoded and ready to display.
+struct MailMessage: Identifiable, Hashable, Sendable {
+    let id: String              // Gmail message ID
+    let threadID: String
+    let account: String
+    let from: String
+    let fromName: String
+    let to: String
+    let cc: String
+    let subject: String
+    let date: Date
+    let snippet: String
+    let unread: Bool
+    let messageIDHeader: String // RFC "Message-ID", used to thread replies
+    let references: String
+    let replyTo: String
+    var html: String            // always filled; plain-text mail is converted
+    let attachments: [AttachmentInfo]
+    /// Inline images referenced as cid:... in the HTML, keyed by Content-ID.
+    let inline: [String: AttachmentInfo]
+    var inlineData: [String: Data] = [:]   // filled in after download
+}
+
+enum MIME {
+    static func decode(_ m: GFullMessage, account: String) -> MailMessage {
+        let p = m.payload
+        var html: String?
+        var text: String?
+        var attachments: [AttachmentInfo] = []
+        var inline: [String: AttachmentInfo] = [:]
+
+        func walk(_ part: GPart) {
+            let type = (part.mimeType ?? "").lowercased()
+            if let subparts = part.parts, !subparts.isEmpty {
+                for sp in subparts { walk(sp) }
+                return
+            }
+            let name = part.filename ?? ""
+            let cid = part.header("Content-ID")?.trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
+            if let attID = part.body?.attachmentId {
+                let info = AttachmentInfo(messageID: m.id, attachmentID: attID,
+                                          filename: name.isEmpty ? "attachment" : name,
+                                          mimeType: type, size: part.body?.size ?? 0)
+                if let cid, type.hasPrefix("image/") { inline[cid] = info }
+                if !name.isEmpty { attachments.append(info) }
+                return
+            }
+            guard let data = part.body?.data.flatMap(base64url) else { return }
+            let str = string(from: data, contentType: part.header("Content-Type"))
+            if type == "text/html", html == nil { html = str }
+            else if type == "text/plain", text == nil { text = str }
+        }
+        if let p { walk(p) }
+
+        func h(_ n: String) -> String { p?.header(n) ?? "" }
+        let from = h("From")
+        return MailMessage(
+            id: m.id, threadID: m.threadId, account: account,
+            from: from, fromName: displayName(from), to: h("To"), cc: h("Cc"),
+            subject: h("Subject").isEmpty ? "(no subject)" : h("Subject"),
+            date: Date(timeIntervalSince1970: (Double(m.internalDate ?? "0") ?? 0) / 1000),
+            snippet: decodeEntities(m.snippet ?? ""),
+            unread: m.labelIds?.contains("UNREAD") ?? false,
+            messageIDHeader: h("Message-ID").isEmpty ? h("Message-Id") : h("Message-ID"),
+            references: h("References"), replyTo: h("Reply-To"),
+            html: html ?? textToHTML(text ?? m.snippet ?? ""),
+            attachments: attachments, inline: inline)
+    }
+
+    // MARK: Building outgoing mail
+
+    struct OutgoingAttachment: Sendable { let filename: String; let data: Data }
+
+    /// Builds a raw RFC 2822 message, base64url-encoded the way Gmail's send API wants it.
+    static func build(from: String, to: String, cc: String, bcc: String, subject: String, body: String,
+                      inReplyTo: String?, references: String?, attachments: [OutgoingAttachment]) -> String {
+        var lines: [String] = []
+        lines.append("From: \(from)")
+        if !to.isEmpty { lines.append("To: \(to)") }
+        if !cc.isEmpty { lines.append("Cc: \(cc)") }
+        if !bcc.isEmpty { lines.append("Bcc: \(bcc)") }
+        lines.append("Subject: \(encodeHeader(subject))")
+        if let inReplyTo, !inReplyTo.isEmpty {
+            lines.append("In-Reply-To: \(inReplyTo)")
+            lines.append("References: \(((references ?? "") + " " + inReplyTo).trimmingCharacters(in: .whitespaces))")
+        }
+        lines.append("MIME-Version: 1.0")
+
+        let textPart = [
+            "Content-Type: text/plain; charset=UTF-8",
+            "Content-Transfer-Encoding: base64",
+            "",
+            wrap(Data(body.utf8).base64EncodedString())
+        ].joined(separator: "\r\n")
+
+        if attachments.isEmpty {
+            lines.append(textPart)
+        } else {
+            let boundary = "pilot-\(UUID().uuidString)"
+            lines.append("Content-Type: multipart/mixed; boundary=\"\(boundary)\"")
+            lines.append("")
+            lines.append("--\(boundary)")
+            lines.append(textPart)
+            for a in attachments {
+                let mime = UTType(filenameExtension: (a.filename as NSString).pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                lines.append("--\(boundary)")
+                lines.append("Content-Type: \(mime); name=\"\(encodeHeader(a.filename))\"")
+                lines.append("Content-Disposition: attachment; filename=\"\(encodeHeader(a.filename))\"")
+                lines.append("Content-Transfer-Encoding: base64")
+                lines.append("")
+                lines.append(wrap(a.data.base64EncodedString()))
+            }
+            lines.append("--\(boundary)--")
+        }
+        let raw = lines.joined(separator: "\r\n")
+        return Data(raw.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    // MARK: Helpers
+
+    static func base64url(_ s: String) -> Data? {
+        var b = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while b.count % 4 != 0 { b += "=" }
+        return Data(base64Encoded: b)
+    }
+
+    static func string(from data: Data, contentType: String?) -> String {
+        if let ct = contentType?.lowercased(), let r = ct.range(of: "charset=") {
+            let cs = ct[r.upperBound...].split(separator: ";").first.map(String.init)?
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\" ")) ?? "utf-8"
+            let cf = CFStringConvertIANACharSetNameToEncoding(cs as CFString)
+            if cf != kCFStringEncodingInvalidId {
+                let enc = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))
+                if let s = String(data: data, encoding: enc) { return s }
+            }
+        }
+        return String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+    }
+
+    static func textToHTML(_ text: String) -> String {
+        let escaped = text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        return "<div style=\"white-space:pre-wrap;font-family:-apple-system,sans-serif\">\(escaped)</div>"
+    }
+
+    static func encodeHeader(_ s: String) -> String {
+        if s.allSatisfy({ $0.isASCII }) { return s }
+        return "=?UTF-8?B?\(Data(s.utf8).base64EncodedString())?="
+    }
+
+    static func wrap(_ s: String) -> String {
+        var out: [String] = []
+        var i = s.startIndex
+        while i < s.endIndex {
+            let j = s.index(i, offsetBy: 76, limitedBy: s.endIndex) ?? s.endIndex
+            out.append(String(s[i..<j]))
+            i = j
+        }
+        return out.joined(separator: "\r\n")
+    }
+
+    static func displayName(_ from: String) -> String {
+        if let lt = from.firstIndex(of: "<") {
+            let name = from[..<lt].trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            if !name.isEmpty { return name }
+        }
+        return from
+    }
+
+    /// Just the address part of "Name <address>".
+    static func address(_ from: String) -> String {
+        if let lt = from.firstIndex(of: "<"), let gt = from.firstIndex(of: ">"), lt < gt {
+            return String(from[from.index(after: lt)..<gt])
+        }
+        return from.trimmingCharacters(in: .whitespaces)
+    }
+
+    static func decodeEntities(_ s: String) -> String {
+        s.replacingOccurrences(of: "&#39;", with: "'")
+         .replacingOccurrences(of: "&quot;", with: "\"")
+         .replacingOccurrences(of: "&amp;", with: "&")
+         .replacingOccurrences(of: "&lt;", with: "<")
+         .replacingOccurrences(of: "&gt;", with: ">")
+    }
+
+    /// Rough plain text of an HTML body, for the AI and for quoting in replies.
+    static func plainText(_ html: String) -> String {
+        var s = html
+        for tag in ["style", "script", "head"] {
+            while let r = s.range(of: "<\(tag)[\\s\\S]*?</\(tag)>", options: [.regularExpression, .caseInsensitive]) {
+                s.removeSubrange(r)
+            }
+        }
+        s = s.replacingOccurrences(of: "<br\\s*/?>|</p>|</div>|</tr>|</li>", with: "\n", options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        s = decodeEntities(s).replacingOccurrences(of: "&nbsp;", with: " ")
+        s = s.replacingOccurrences(of: "\n\\s*\n\\s*\n+", with: "\n\n", options: .regularExpression)
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

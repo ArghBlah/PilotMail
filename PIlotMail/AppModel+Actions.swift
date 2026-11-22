@@ -1,0 +1,366 @@
+import Foundation
+import SwiftUI
+import SwiftData
+
+/// Everything you can *do*: Mail Pilot-style actions, merging, to-dos, tags, projects, sending, calendar edits.
+extension AppModel {
+
+    // MARK: - Conversation records
+
+    @discardableResult
+    func meta(_ conversation: Conversation) -> ConversationMeta {
+        if let m = metas[conversation.id] { return m }
+        let m = ConversationMeta(key: conversation.id)
+        m.cachedTitle = conversation.title
+        m.cachedFrom = conversation.from
+        context?.insert(m)
+        metas[conversation.id] = m
+        save()
+        return m
+    }
+
+    /// Applies a Gmail label change to every thread in the conversation.
+    private func relabel(_ conversation: Conversation, add: [String] = [], remove: [String] = []) async {
+        for key in memberKeys(conversation.id) {
+            guard let c = client(for: key) else { continue }
+            let threadID = String(key.split(separator: "|").last ?? "")
+            let account = String(key.split(separator: "|").first ?? "")
+            do {
+                var addIDs: [String] = [], removeIDs: [String] = []
+                for name in add { addIDs.append(try await resolve(name, account)) }
+                for name in remove { removeIDs.append(try await resolve(name, account)) }
+                try await GmailAPI(client: c).modify(threadID, add: addIDs, remove: removeIDs)
+            } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    /// "INBOX"/"UNREAD" pass through; the app's own label names become IDs; anything else is already an ID.
+    private func resolve(_ name: String, _ account: String) async throws -> String {
+        if name == Config.reminderLabelName || name == Config.setAsideLabelName {
+            return try await systemLabel(name, for: account)
+        }
+        return name
+    }
+
+    private func removeLocally(_ conversation: Conversation) {
+        let ids = Set(memberKeys(conversation.id))
+        inboxThreads.removeAll { ids.contains($0.id) }
+        reminderThreads.removeAll { ids.contains($0.id) }
+        setAsideThreads.removeAll { ids.contains($0.id) }
+    }
+
+    // MARK: - The action bar
+
+    /// Complete: done with it. Archives in Gmail. (Space)
+    func complete(_ c: Conversation) async {
+        let m = meta(c)
+        m.completed = true; m.setAside = false; m.remindAt = nil
+        save()
+        Notifier.cancel(id: "conv|\(c.id)")
+        removeLocally(c)
+        await relabel(c, remove: ["INBOX", Config.reminderLabelName, Config.setAsideLabelName])
+    }
+
+    /// Set Aside: out of the inbox, no date, waiting in the Set Aside tab. (S)
+    func setAside(_ c: Conversation) async {
+        let m = meta(c)
+        m.setAside = true; m.remindAt = nil; m.completed = false
+        save()
+        Notifier.cancel(id: "conv|\(c.id)")
+        removeLocally(c)
+        setAsideThreads += c.threads
+        await relabel(c, add: [Config.setAsideLabelName], remove: ["INBOX", Config.reminderLabelName])
+    }
+
+    /// Remind: out of the inbox until a date, then it comes back unread. (R, or 1–9 for days)
+    func remind(_ c: Conversation, at date: Date) async {
+        let m = meta(c)
+        m.remindAt = date; m.setAside = false; m.completed = false
+        m.cachedTitle = c.title; m.cachedFrom = c.from
+        save()
+        Notifier.schedule(id: "conv|\(c.id)", title: "Reminder: \(c.from)", body: c.title, at: date)
+        removeLocally(c)
+        reminderThreads += c.threads
+        await relabel(c, add: [Config.reminderLabelName], remove: ["INBOX", Config.setAsideLabelName])
+    }
+
+    /// Back to the inbox (undoes Set Aside / Remind / Complete).
+    func moveToInbox(_ c: Conversation) async {
+        let m = meta(c)
+        m.remindAt = nil; m.setAside = false; m.completed = false
+        save()
+        Notifier.cancel(id: "conv|\(c.id)")
+        removeLocally(c)
+        inboxThreads += c.threads
+        await relabel(c, add: ["INBOX"], remove: [Config.reminderLabelName, Config.setAsideLabelName])
+    }
+
+    /// Delete: moves to Gmail's Trash (recoverable there for 30 days). (Delete key)
+    func delete(_ c: Conversation) async {
+        removeLocally(c)
+        Notifier.cancel(id: "conv|\(c.id)")
+        for key in memberKeys(c.id) {
+            guard let client = client(for: key) else { continue }
+            do { try await GmailAPI(client: client).trash(String(key.split(separator: "|").last ?? "")) }
+            catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    /// Folder: files it under a Gmail label and archives it. (F)
+    func file(_ c: Conversation, labelID: String) async {
+        let m = meta(c)
+        m.completed = true
+        save()
+        removeLocally(c)
+        await relabel(c, add: [labelID], remove: ["INBOX", Config.reminderLabelName, Config.setAsideLabelName])
+    }
+
+    /// List: assigns the conversation to a project. (L)
+    func assign(_ c: Conversation, project: Project?) {
+        meta(c).projectID = project?.id
+        // To-dos from this conversation without a project follow along.
+        for t in openTodos(for: c.id) where t.projectID == nil { t.projectID = project?.id }
+        save()
+    }
+
+    func toggleTag(_ c: Conversation, _ tag: PilotTag) {
+        let m = meta(c)
+        if m.tagIDs.contains(tag.id) { m.tagIDs.removeAll { $0 == tag.id } } else { m.tagIDs.append(tag.id) }
+        save()
+    }
+
+    /// Runs every minute and before each refresh: reminders whose time has come go back to the inbox.
+    @discardableResult
+    func wakeReminders() async -> Bool {
+        let due = metas.values.filter { ($0.remindAt ?? .distantFuture) <= Date() }
+        guard !due.isEmpty else { return false }
+        for m in due {
+            m.remindAt = nil
+            for key in memberKeys(m.key) {
+                guard let c = client(for: key) else { continue }
+                let account = String(key.split(separator: "|").first ?? "")
+                let threadID = String(key.split(separator: "|").last ?? "")
+                do {
+                    let label = try await systemLabel(Config.reminderLabelName, for: account)
+                    try await GmailAPI(client: c).modify(threadID, add: ["INBOX", "UNREAD"], remove: [label])
+                } catch { errorMessage = error.localizedDescription }
+            }
+        }
+        save()
+        return true
+    }
+
+    // MARK: - Merging conversations
+
+    /// Shows several conversations as one. Gmail is not changed.
+    func merge(_ list: [Conversation], title: String? = nil) {
+        guard list.count > 1 else { return }
+        var keys: [String] = []
+        for c in list { for k in memberKeys(c.id) where !keys.contains(k) { keys.append(k) } }
+        let oldGroups = groups.filter { g in list.contains { $0.id == g.id } }
+        let oldest = list.min { $0.date < $1.date }!
+        let group = MergeGroup(title: title ?? oldest.title, memberKeys: keys)
+        context?.insert(group)
+        // Carry over project and tags from the first conversation that has them.
+        let gm = ConversationMeta(key: group.id)
+        if let src = list.compactMap({ metas[$0.id] }).first {
+            gm.projectID = src.projectID; gm.tagIDs = src.tagIDs; gm.notes = src.notes
+        }
+        context?.insert(gm)
+        metas[group.id] = gm
+        for g in oldGroups { context?.delete(g) }
+        groups.removeAll { g in oldGroups.contains { $0.id == g.id } }
+        groups.append(group)
+        save()
+    }
+
+    func unmerge(_ conversationKey: String) {
+        guard let g = groups.first(where: { $0.id == conversationKey }) else { return }
+        context?.delete(g)
+        groups.removeAll { $0.id == conversationKey }
+        save()
+    }
+
+    func renameGroup(_ conversationKey: String, to title: String) {
+        groups.first { $0.id == conversationKey }?.title = title
+        save()
+    }
+
+    /// Removes one thread from a merged group (it shows on its own again).
+    func detach(threadKey: String, from conversationKey: String) {
+        guard let g = groups.first(where: { $0.id == conversationKey }) else { return }
+        g.memberKeys.removeAll { $0 == threadKey }
+        if g.memberKeys.count < 2 { unmerge(conversationKey) } else { save() }
+    }
+
+    // MARK: - To-dos
+
+    @discardableResult
+    func addTodo(title: String, notes: String = "", priority: Priority = .normal, due: Date? = nil, remind: Date? = nil,
+                 tagIDs: [String] = [], projectID: String? = nil,
+                 conversation: Conversation? = nil, message: MailMessage? = nil) -> TodoItem {
+        let t = TodoItem(title: title)
+        t.notes = notes
+        t.priority = priority
+        t.dueDate = due
+        t.remindAt = remind
+        t.tagIDs = tagIDs
+        if let conversation {
+            // Tie it to the exact thread the message is in (so merging/unmerging never loses it).
+            t.conversationKey = message.map { "\($0.account)|\($0.threadID)" } ?? conversation.latest.id
+            t.conversationTitle = conversation.title
+            t.account = message?.account ?? conversation.latest.account
+            t.projectID = projectID ?? metas[conversation.id]?.projectID
+        } else {
+            t.projectID = projectID
+        }
+        t.messageID = message?.id
+        context?.insert(t)
+        todos.append(t)
+        save()
+        scheduleTodo(t)
+        return t
+    }
+
+    func toggleDone(_ t: TodoItem) {
+        t.done.toggle()
+        t.doneAt = t.done ? Date() : nil
+        save()
+        scheduleTodo(t)
+    }
+
+    func deleteTodo(_ t: TodoItem) {
+        Notifier.cancel(id: "todo-remind|\(t.id)")
+        Notifier.cancel(id: "todo-due|\(t.id)")
+        todos.removeAll { $0.id == t.id }
+        context?.delete(t)
+        save()
+    }
+
+    func scheduleTodo(_ t: TodoItem) {
+        if let r = t.remindAt, !t.done {
+            Notifier.schedule(id: "todo-remind|\(t.id)", title: "To-do reminder", body: t.title, at: r)
+        } else { Notifier.cancel(id: "todo-remind|\(t.id)") }
+        if let d = t.dueDate, !t.done {
+            Notifier.schedule(id: "todo-due|\(t.id)", title: "Due now", body: t.title, at: d)
+        } else { Notifier.cancel(id: "todo-due|\(t.id)") }
+    }
+
+    /// Finds the conversation a to-do came from (in any loaded list).
+    func conversation(for todo: TodoItem) -> Conversation? {
+        guard let key = todo.conversationKey else { return nil }
+        let all = conversations(from: inboxThreads + reminderThreads + setAsideThreads + (searchResults ?? []))
+        let target = groupKey(for: key) ?? key
+        return all.first { $0.id == target }
+    }
+
+    /// Jumps to a to-do's conversation: in the app if it's loaded, otherwise in Gmail on the web.
+    func open(_ todo: TodoItem) {
+        guard let key = todo.conversationKey else { return }
+        let target = groupKey(for: key) ?? key
+        let ids = Set(memberKeys(target))
+        if inboxThreads.contains(where: { ids.contains($0.id) }) { mailFilter = .inbox }
+        else if reminderThreads.contains(where: { ids.contains($0.id) }) { mailFilter = .upcoming }
+        else if setAsideThreads.contains(where: { ids.contains($0.id) }) { mailFilter = .setAside }
+        else {
+            let parts = key.split(separator: "|").map(String.init)
+            if parts.count == 2, let url = URL(string: "https://mail.google.com/mail/?authuser=\(parts[0])#all/\(parts[1])") {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        }
+        searchResults = nil
+        focusConversation = target
+    }
+
+    // MARK: - Tags & projects
+
+    @discardableResult
+    func createTag(_ name: String, colorHex: String) -> PilotTag {
+        if let existing = tags.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { return existing }
+        let t = PilotTag(name: name, colorHex: colorHex)
+        context?.insert(t)
+        tags.append(t)
+        tags.sort { $0.name.lowercased() < $1.name.lowercased() }
+        save()
+        return t
+    }
+
+    func deleteTag(_ tag: PilotTag) {
+        for m in metas.values { m.tagIDs.removeAll { $0 == tag.id } }
+        for t in todos { t.tagIDs.removeAll { $0 == tag.id } }
+        tags.removeAll { $0.id == tag.id }
+        context?.delete(tag)
+        save()
+    }
+
+    @discardableResult
+    func createProject(_ name: String, colorHex: String) -> Project {
+        let p = Project(name: name, colorHex: colorHex)
+        context?.insert(p)
+        projects.append(p)
+        projects.sort { $0.name.lowercased() < $1.name.lowercased() }
+        save()
+        return p
+    }
+
+    func deleteProject(_ p: Project) {
+        for m in metas.values where m.projectID == p.id { m.projectID = nil }
+        for t in todos where t.projectID == p.id { t.projectID = nil }
+        projects.removeAll { $0.id == p.id }
+        context?.delete(p)
+        save()
+    }
+
+    func tag(_ id: String) -> PilotTag? { tags.first { $0.id == id } }
+    func project(_ id: String?) -> Project? { id.flatMap { pid in projects.first { $0.id == pid } } }
+
+    // MARK: - Sending mail
+
+    func send(from account: String, to: String, cc: String, bcc: String, subject: String, body: String,
+              replyingTo: MailMessage?, attachments: [MIME.OutgoingAttachment]) async -> Bool {
+        guard let c = clients[account] else { errorMessage = "Not signed in to \(account)"; return false }
+        let raw = MIME.build(from: account, to: to, cc: cc, bcc: bcc, subject: subject, body: body,
+                             inReplyTo: replyingTo?.messageIDHeader, references: replyingTo?.references,
+                             attachments: attachments)
+        do {
+            try await GmailAPI(client: c).send(raw: raw, threadID: replyingTo?.threadID)
+            if let r = replyingTo { messageCache["\(r.account)|\(r.threadID)"] = nil }
+            return true
+        } catch {
+            errorMessage = "Couldn't send: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    // MARK: - Calendar editing
+
+    struct EditableCalendar: Identifiable {
+        let account: String
+        let cal: CalListEntry
+        var id: String { "\(account)|\(cal.id)" }
+    }
+
+    var editableCalendars: [EditableCalendar] {
+        accounts.flatMap { a in (calendars[a.email] ?? []).filter(\.canEdit).map { EditableCalendar(account: a.email, cal: $0) } }
+    }
+
+    func saveEvent(account: String, calendarID: String, eventID: String?, title: String,
+                   start: Date, end: Date, allDay: Bool, location: String, notes: String) async {
+        guard let c = clients[account] else { return }
+        let body = CalendarAPI.body(title: title, start: start, end: end, allDay: allDay, location: location, notes: notes)
+        do {
+            if let eventID { try await CalendarAPI(client: c).update(calendarID: calendarID, eventID: eventID, body) }
+            else { try await CalendarAPI(client: c).create(calendarID: calendarID, body) }
+            await refresh()
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func deleteEvent(_ ev: CalEvent) async {
+        guard let c = clients[ev.account] else { return }
+        do {
+            try await CalendarAPI(client: c).delete(calendarID: ev.calendarID, eventID: ev.eventID)
+            events.removeAll { $0.id == ev.id }
+        } catch { errorMessage = error.localizedDescription }
+    }
+}

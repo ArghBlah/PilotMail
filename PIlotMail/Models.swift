@@ -1,0 +1,121 @@
+import Foundation
+import SwiftData
+
+/// Your own tags, with a color you choose.
+@Model
+final class PilotTag {
+    @Attribute(.unique) var id: String
+    var name: String
+    var colorHex: String
+    init(name: String, colorHex: String) {
+        self.id = UUID().uuidString
+        self.name = name
+        self.colorHex = colorHex
+    }
+}
+
+/// A project ("List" in Mail Pilot terms): conversations and to-dos can belong to one.
+@Model
+final class Project {
+    @Attribute(.unique) var id: String
+    var name: String
+    var colorHex: String
+    var archived: Bool = false
+    var createdAt: Date = Date()
+    init(name: String, colorHex: String) {
+        self.id = UUID().uuidString
+        self.name = name
+        self.colorHex = colorHex
+    }
+}
+
+enum Priority: Int, CaseIterable, Identifiable {
+    case low = 0, normal = 1, high = 2
+    var id: Int { rawValue }
+    var label: String { ["Low", "Normal", "High"][rawValue] }
+    var symbol: String { ["arrow.down", "minus", "exclamationmark"][rawValue] }
+}
+
+/// One to-do. It may come from an email (remembering which conversation and message) or stand alone.
+@Model
+final class TodoItem {
+    @Attribute(.unique) var id: String
+    var title: String
+    var notes: String = ""
+    var priorityRaw: Int = 1
+    var createdAt: Date = Date()
+    var dueDate: Date?
+    var remindAt: Date?
+    var done: Bool = false
+    var doneAt: Date?
+    var tagIDs: [String] = []
+    var projectID: String?
+    var conversationKey: String?    // which conversation it belongs to
+    var conversationTitle: String = ""
+    var messageID: String?          // which email in that conversation it came from
+    var account: String = ""
+
+    init(title: String) {
+        self.id = UUID().uuidString
+        self.title = title
+    }
+
+    var priority: Priority {
+        get { Priority(rawValue: priorityRaw) ?? .normal }
+        set { priorityRaw = newValue.rawValue }
+    }
+    var isOverdue: Bool { !done && (dueDate ?? .distantFuture) < Date() }
+}
+
+/// What you've done with a conversation: reminder, set aside, complete, project, tags, notes.
+@Model
+final class ConversationMeta {
+    @Attribute(.unique) var key: String
+    var remindAt: Date?        // out of the inbox until this time
+    var setAside: Bool = false // out of the inbox with no date
+    var completed: Bool = false
+    var projectID: String?
+    var tagIDs: [String] = []
+    var notes: String = ""
+    var cachedTitle: String = ""
+    var cachedFrom: String = ""
+
+    init(key: String) { self.key = key }
+
+    var isWaiting: Bool { (remindAt ?? .distantPast) > Date() }
+}
+
+/// Several Gmail conversations shown as one (for when someone changes the subject line).
+/// Nothing in Gmail changes; this only groups them in this app.
+@Model
+final class MergeGroup {
+    @Attribute(.unique) var id: String
+    var title: String
+    var memberKeys: [String]   // "account|threadID"
+    init(title: String, memberKeys: [String]) {
+        self.id = "group|\(UUID().uuidString)"
+        self.title = title
+        self.memberKeys = memberKeys
+    }
+}
+
+/// A conversation in the list: one Gmail thread, or a merged group of them.
+struct Conversation: Identifiable, Hashable {
+    let id: String              // "account|threadID" or "group|…"
+    let threads: [MailThread]
+    let title: String
+
+    var isMerged: Bool { id.hasPrefix("group|") }
+    var latest: MailThread { threads.max { $0.date < $1.date }! }
+    var date: Date { latest.date }
+    var from: String { latest.from }
+    var snippet: String { latest.snippet }
+    var unread: Bool { threads.contains(where: \.unread) }
+    var messageCount: Int { threads.reduce(0) { $0 + $1.messageCount } }
+    var accounts: Set<String> { Set(threads.map(\.account)) }
+    var participants: [String] {
+        var out: [String] = []
+        for t in threads { for p in t.participants where !out.contains(p) { out.append(p) } }
+        return out
+    }
+}

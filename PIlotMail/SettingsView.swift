@@ -1,0 +1,169 @@
+import SwiftUI
+
+/// Settings window (⌘,): accounts, tags, projects, calendars, privacy.
+struct SettingsView: View {
+    var body: some View {
+        TabView {
+            AccountsSettings().tabItem { Label("Accounts", systemImage: "person.crop.circle") }
+            TagsSettings().tabItem { Label("Tags", systemImage: "tag") }
+            ProjectsSettings().tabItem { Label("Projects", systemImage: "folder") }
+            CalendarToggles().padding().tabItem { Label("Calendars", systemImage: "calendar") }
+            PrivacySettings().tabItem { Label("Privacy", systemImage: "hand.raised") }
+        }
+        .frame(width: 560, height: 480)
+    }
+}
+
+struct AccountsSettings: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section("Google accounts") {
+                ForEach($model.accounts) { $a in
+                    HStack {
+                        ColorMenu(hex: $a.colorHex)
+                        Text(a.email)
+                        Spacer()
+                        Toggle("In unified view", isOn: $a.includeInUnified).toggleStyle(.checkbox)
+                        Button("Remove", role: .destructive) { model.removeAccount(a.email) }
+                    }
+                }
+                Button("Add Google account…") { Task { await model.addAccount() } }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+struct TagsSettings: View {
+    @Environment(AppModel.self) private var model
+    @State private var name = ""
+    @State private var color = pilotPalette[1]
+    var body: some View {
+        Form {
+            Section("Your tags") {
+                ForEach(model.tags) { t in TagRow(tag: t) }
+                if model.tags.isEmpty { Text("No tags yet.").foregroundStyle(.secondary) }
+            }
+            Section("New tag") {
+                HStack {
+                    ColorMenu(hex: $color)
+                    TextField("Name, e.g. waiting-on, urgent, client-x", text: $name).onSubmit(add)
+                    Button("Add", action: add).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+    private func add() {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty else { return }
+        model.createTag(n, colorHex: color)
+        name = ""
+    }
+}
+
+struct TagRow: View {
+    @Environment(AppModel.self) private var model
+    @Bindable var tag: PilotTag
+    var body: some View {
+        HStack {
+            ColorMenu(hex: $tag.colorHex)
+            TextField("", text: $tag.name).onSubmit { model.save() }
+            Spacer()
+            Button(role: .destructive) { model.deleteTag(tag) } label: { Image(systemName: "trash") }
+                .buttonStyle(.borderless)
+        }
+        .onChange(of: tag.colorHex) { model.save() }
+    }
+}
+
+struct ProjectsSettings: View {
+    @Environment(AppModel.self) private var model
+    @State private var name = ""
+    @State private var color = pilotPalette[2]
+    var body: some View {
+        Form {
+            Section("Projects") {
+                ForEach(model.projects) { p in ProjectRow(project: p) }
+                if model.projects.isEmpty { Text("No projects yet.").foregroundStyle(.secondary) }
+            }
+            Section("New project") {
+                HStack {
+                    ColorMenu(hex: $color)
+                    TextField("Name", text: $name).onSubmit(add)
+                    Button("Add", action: add).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+    private func add() {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty else { return }
+        model.createProject(n, colorHex: color)
+        name = ""
+    }
+}
+
+struct ProjectRow: View {
+    @Environment(AppModel.self) private var model
+    @Bindable var project: Project
+    var body: some View {
+        HStack {
+            ColorMenu(hex: $project.colorHex)
+            TextField("", text: $project.name).onSubmit { model.save() }
+            Spacer()
+            Toggle("Archived", isOn: $project.archived).toggleStyle(.checkbox)
+            Button(role: .destructive) { model.deleteProject(project) } label: { Image(systemName: "trash") }
+                .buttonStyle(.borderless)
+        }
+        .onChange(of: project.colorHex) { model.save() }
+        .onChange(of: project.archived) { model.save() }
+    }
+}
+
+struct PrivacySettings: View {
+    @AppStorage("alwaysLoadRemote") private var alwaysLoadRemote = false
+    var body: some View {
+        Form {
+            Toggle("Always load remote images in emails", isOn: $alwaysLoadRemote)
+            Text("Off is safer: many marketing emails use invisible images to track when and where you open them. When it's off, each email shows a “Load images” button.")
+                .font(.caption).foregroundStyle(.secondary)
+            Divider()
+            Text("Emails are shown with their own scripts switched off, links open in your browser, and nothing from an email is stored. To-do suggestions are written on your Mac by Apple Intelligence and never sent anywhere.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// A color swatch: pick from the palette, or any color with the color wheel.
+struct ColorMenu: View {
+    @Binding var hex: String
+    var body: some View {
+        HStack(spacing: 4) {
+            Menu {
+                ForEach(pilotPalette, id: \.self) { h in
+                    Button(colorName(h)) { hex = h }
+                }
+            } label: {
+                Circle().fill(Color(hex: hex)).frame(width: 14, height: 14)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            ColorPicker("", selection: Binding(get: { Color(hex: hex) }, set: { hex = $0.hexString }), supportsOpacity: false)
+                .labelsHidden()
+                .frame(width: 28)
+        }
+    }
+}
+
+extension Color {
+    /// "#RRGGBB" for saving a color you picked.
+    var hexString: String {
+        let c = NSColor(self).usingColorSpace(.sRGB) ?? .gray
+        return String(format: "#%02X%02X%02X", Int(round(c.redComponent * 255)), Int(round(c.greenComponent * 255)), Int(round(c.blueComponent * 255)))
+    }
+}

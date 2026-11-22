@@ -1,0 +1,361 @@
+import SwiftUI
+
+/// Which picker sheet is open for the action bar shortcuts.
+enum ActionSheet: Identifiable {
+    case remind, project, folder, tags
+    var id: Int { hashValue }
+}
+
+struct MailView: View {
+    @Environment(AppModel.self) private var model
+    @State private var selection: Set<String> = []
+    @State private var sheet: ActionSheet?
+    @State private var showTodos = true
+
+    var body: some View {
+        let sections = model.mailSections()
+        let all = sections.flatMap(\.items)
+        let selected = all.filter { selection.contains($0.id) }
+
+        HSplitView {
+            MailList(sections: sections, selection: $selection, sheet: $sheet)
+                .frame(minWidth: 320, idealWidth: 380, maxWidth: 520)
+
+            Group {
+                if selected.count == 1, let c = selected.first {
+                    ThreadView(conversation: c, sheet: $sheet)
+                        .id(c.id)
+                        .inspector(isPresented: $showTodos) {
+                            ThreadTodos(conversation: c)
+                                .inspectorColumnWidth(min: 240, ideal: 290, max: 380)
+                        }
+                } else if selected.count > 1 {
+                    MultiSelection(conversations: selected) { selection = [] }
+                } else {
+                    ContentUnavailableView(model.accounts.isEmpty ? "Add a Google account to start" : "No conversation selected",
+                                           systemImage: "envelope.open",
+                                           description: Text("Tip: ⌘-click several conversations to merge them."))
+                }
+            }
+            .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .toolbar {
+            ToolbarItem {
+                Button { showTodos.toggle() } label: { Label("Thread to-dos", systemImage: "sidebar.right") }
+                    .help("Show or hide this conversation's to-dos")
+            }
+        }
+        .sheet(item: $sheet) { kind in
+            ActionPickerSheet(kind: kind, conversations: selected)
+        }
+        .onAppear(perform: takeFocus)
+        .onChange(of: model.focusConversation) { takeFocus() }
+    }
+
+    private func takeFocus() {
+        if let f = model.focusConversation {
+            selection = [f]
+            model.focusConversation = nil
+        }
+    }
+}
+
+// MARK: - The conversation list
+
+struct MailList: View {
+    @Environment(AppModel.self) private var model
+    let sections: [ConversationSection]
+    @Binding var selection: Set<String>
+    @Binding var sheet: ActionSheet?
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(spacing: 0) {
+            // Sort & filter bar
+            HStack(spacing: 8) {
+                Menu {
+                    Picker("Sort", selection: $model.mailSort) {
+                        ForEach(MailSort.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    Divider()
+                    Toggle("Unread only", isOn: $model.unreadOnly)
+                    Toggle("With open to-dos only", isOn: $model.withTodosOnly)
+                    Picker("Project", selection: $model.projectFilter) {
+                        Text("Any project").tag(String?.none)
+                        ForEach(model.projects) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                    Picker("Tag", selection: $model.tagFilter) {
+                        Text("Any tag").tag(String?.none)
+                        ForEach(model.tags) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                } label: {
+                    Label(filterSummary, systemImage: "line.3.horizontal.decrease.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                Spacer()
+                if model.searchResults != nil {
+                    Button("Clear search") { model.clearSearch() }.controlSize(.small)
+                }
+                if model.isSearching { ProgressView().controlSize(.small) }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            Divider()
+
+            if sections.allSatisfy({ $0.items.isEmpty }) {
+                ContentUnavailableView(emptyText, systemImage: "sparkles")
+            } else {
+                List(selection: $selection) {
+                    ForEach(sections) { s in
+                        Section(s.title) {
+                            ForEach(s.items) { c in
+                                ConversationRow(conversation: c).tag(c.id)
+                                    .contextMenu { RowMenu(conversation: c, selection: $selection, sheet: $sheet, all: sections.flatMap(\.items)) }
+                            }
+                        }
+                    }
+                }
+                .listStyle(.inset)
+                .onKeyPress(phases: .down) { press in handleKey(press) }
+            }
+        }
+    }
+
+    private var filterSummary: String {
+        var parts = [model.mailSort.rawValue]
+        if model.unreadOnly { parts.append("unread") }
+        if model.withTodosOnly { parts.append("to-dos") }
+        if let p = model.project(model.projectFilter) { parts.append(p.name) }
+        if let t = model.tagFilter.flatMap({ model.tag($0) }) { parts.append("#\(t.name)") }
+        return parts.joined(separator: " · ")
+    }
+
+    private var emptyText: String {
+        switch model.mailFilter {
+        case .inbox: return "Inbox zero. Nicely done."
+        case .today: return "Nothing needs you today"
+        case .setAside: return "Nothing set aside"
+        case .upcoming: return "No reminders coming up"
+        }
+    }
+
+    /// Mail Pilot keys: Space complete · S set aside · R remind · 1–9 remind in N days · L list · F folder · T tags · Delete
+    private func handleKey(_ press: KeyPress) -> KeyPress.Result {
+        let all = sections.flatMap(\.items)
+        let chosen = all.filter { selection.contains($0.id) }
+        guard !chosen.isEmpty else { return .ignored }
+        let next = nextSelection(after: chosen, in: all)
+        func run(_ action: @escaping (Conversation) async -> Void) {
+            selection = next
+            Task { for c in chosen { await action(c) } }
+        }
+        switch press.key {
+        case .space: run { await model.complete($0) }; return .handled
+        case .delete, .deleteForward: run { await model.delete($0) }; return .handled
+        default: break
+        }
+        switch press.characters.lowercased() {
+        case "s": run { await model.setAside($0) }
+        case "r": sheet = .remind
+        case "l": sheet = .project
+        case "f": sheet = .folder
+        case "t": sheet = .tags
+        case "i": run { await model.moveToInbox($0) }
+        case let d where d.count == 1 && ("1"..."9").contains(d):
+            let days = Int(d)!
+            let date = QuickTimes.morning(daysAhead: days)
+            run { await model.remind($0, at: date) }
+        default: return .ignored
+        }
+        return .handled
+    }
+
+    /// After acting on a conversation, select the next one so you can keep going.
+    private func nextSelection(after chosen: [Conversation], in all: [Conversation]) -> Set<String> {
+        guard let lastIndex = all.lastIndex(where: { c in chosen.contains { $0.id == c.id } }) else { return [] }
+        let remaining = all.suffix(from: lastIndex + 1).first { c in !chosen.contains { $0.id == c.id } }
+            ?? all.prefix(upTo: lastIndex).last { c in !chosen.contains { $0.id == c.id } }
+        return remaining.map { [$0.id] } ?? []
+    }
+}
+
+struct ConversationRow: View {
+    @Environment(AppModel.self) private var model
+    let conversation: Conversation
+
+    var body: some View {
+        let c = conversation
+        let meta = model.metas[c.id]
+        let todos = model.openTodos(for: c.id)
+        HStack(alignment: .top, spacing: 8) {
+            // Account color strip, unread dot
+            VStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(model.accountColor(c.latest.account))
+                    .frame(width: 4, height: 34)
+                Circle().fill(c.unread ? Color.accentColor : .clear).frame(width: 7, height: 7)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(c.participants.prefix(3).joined(separator: ", "))
+                        .fontWeight(c.unread ? .semibold : .regular)
+                        .lineLimit(1)
+                    if c.messageCount > 1 {
+                        Text("\(c.messageCount)").font(.caption2).padding(.horizontal, 5)
+                            .background(.quaternary, in: Capsule())
+                    }
+                    Spacer()
+                    Text(shortDate(c.date)).font(.caption).foregroundStyle(.secondary)
+                }
+                HStack(spacing: 4) {
+                    if c.isMerged { Image(systemName: "arrow.triangle.merge").font(.caption).foregroundStyle(.purple).help("Merged conversation") }
+                    Text(c.title).font(.callout).lineLimit(1)
+                }
+                Text(c.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                FlowChips(meta: meta, todoCount: todos.count, overdue: todos.contains(where: \.isOverdue))
+            }
+        }
+        .padding(.vertical, 3)
+    }
+
+    private func shortDate(_ d: Date) -> String {
+        Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened) : d.formatted(.dateTime.month(.abbreviated).day())
+    }
+}
+
+/// Small badges under a conversation: reminder, project, tags, to-dos.
+struct FlowChips: View {
+    @Environment(AppModel.self) private var model
+    let meta: ConversationMeta?
+    let todoCount: Int
+    let overdue: Bool
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let r = meta?.remindAt, r > Date() {
+                Chip(text: r.formatted(date: .abbreviated, time: .shortened), color: .purple, icon: "bell.fill")
+            }
+            if let p = model.project(meta?.projectID) {
+                Chip(text: p.name, color: Color(hex: p.colorHex), icon: "folder.fill")
+            }
+            ForEach(meta?.tagIDs ?? [], id: \.self) { id in
+                if let t = model.tag(id) { Chip(text: t.name, color: Color(hex: t.colorHex), icon: "tag.fill") }
+            }
+            if todoCount > 0 {
+                Chip(text: "\(todoCount) to-do\(todoCount == 1 ? "" : "s")", color: overdue ? .red : .orange, icon: "checklist")
+            }
+        }
+    }
+}
+
+struct Chip: View {
+    let text: String
+    let color: Color
+    let icon: String
+    var body: some View {
+        Label(text, systemImage: icon)
+            .font(.caption2)
+            .lineLimit(1)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(color.opacity(0.15), in: Capsule())
+            .foregroundStyle(color)
+    }
+}
+
+struct RowMenu: View {
+    @Environment(AppModel.self) private var model
+    let conversation: Conversation
+    @Binding var selection: Set<String>
+    @Binding var sheet: ActionSheet?
+    let all: [Conversation]
+
+    var body: some View {
+        let targets = selection.contains(conversation.id) ? all.filter { selection.contains($0.id) } : [conversation]
+        Button("Complete") { Task { for c in targets { await model.complete(c) } } }
+        Button("Set Aside") { Task { for c in targets { await model.setAside(c) } } }
+        Menu("Remind") {
+            ForEach(QuickTimes.all, id: \.name) { qt in
+                Button(qt.name) { Task { for c in targets { await model.remind(c, at: qt.date) } } }
+            }
+            Button("Pick a date…") { selection = Set(targets.map(\.id)); sheet = .remind }
+        }
+        Button("Move to Inbox") { Task { for c in targets { await model.moveToInbox(c) } } }
+        Divider()
+        Button("Add to project…") { selection = Set(targets.map(\.id)); sheet = .project }
+        Button("Tags…") { selection = Set(targets.map(\.id)); sheet = .tags }
+        Button("Move to folder…") { selection = Set(targets.map(\.id)); sheet = .folder }
+        Divider()
+        if targets.count > 1 {
+            Button("Merge \(targets.count) conversations") { model.merge(targets); selection = [] }
+        }
+        if conversation.isMerged {
+            Button("Unmerge") { model.unmerge(conversation.id) }
+        }
+        Link("Open in Gmail", destination: conversation.latest.webURL)
+        Divider()
+        Button("Delete", role: .destructive) { Task { for c in targets { await model.delete(c) } } }
+    }
+}
+
+/// Shown when several conversations are selected.
+struct MultiSelection: View {
+    @Environment(AppModel.self) private var model
+    let conversations: [Conversation]
+    let done: () -> Void
+    @State private var title = ""
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "arrow.triangle.merge").font(.system(size: 40)).foregroundStyle(.purple)
+            Text("\(conversations.count) conversations selected").font(.title2.bold())
+            Text("Merging shows them as one conversation in this app, for when someone changed the subject line. Nothing changes in Gmail, and you can unmerge any time.")
+                .multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 420)
+            TextField("Name for the merged conversation", text: $title)
+                .textFieldStyle(.roundedBorder).frame(width: 340)
+            Button("Merge conversations") {
+                model.merge(conversations, title: title.isEmpty ? nil : title)
+                done()
+            }
+            .buttonStyle(.borderedProminent)
+            HStack {
+                Button("Complete all") { Task { for c in conversations { await model.complete(c) } }; done() }
+                Button("Set aside all") { Task { for c in conversations { await model.setAside(c) } }; done() }
+            }
+        }
+        .padding(40)
+        .onAppear { title = conversations.min { $0.date < $1.date }?.title ?? "" }
+    }
+}
+
+/// The preset times offered for reminders and due dates.
+enum QuickTimes {
+    static func morning(daysAhead: Int) -> Date {
+        let cal = Calendar.current
+        let day = cal.date(byAdding: .day, value: daysAhead, to: cal.startOfDay(for: Date()))!
+        return cal.date(bySettingHour: 9, minute: 0, second: 0, of: day)!
+    }
+
+    static var all: [(name: String, date: Date)] {
+        let cal = Calendar.current
+        let now = Date()
+        func at(_ hour: Int, daysAhead: Int) -> Date {
+            let day = cal.date(byAdding: .day, value: daysAhead, to: cal.startOfDay(for: now))!
+            return cal.date(bySettingHour: hour, minute: 0, second: 0, of: day)!
+        }
+        var list: [(name: String, date: Date)] = [
+            ("In 1 hour", now.addingTimeInterval(3600)),
+            ("In 3 hours", now.addingTimeInterval(3 * 3600))
+        ]
+        if cal.component(.hour, from: now) < 17 { list.append(("This evening (6 PM)", at(18, daysAhead: 0))) }
+        list.append(("Tomorrow morning (9 AM)", at(9, daysAhead: 1)))
+        list.append(("Tomorrow afternoon (2 PM)", at(14, daysAhead: 1)))
+        let weekday = cal.component(.weekday, from: now) // 1 = Sunday
+        let toSaturday = (7 - weekday + 7) % 7
+        if toSaturday > 1 { list.append(("This weekend (Sat 9 AM)", at(9, daysAhead: toSaturday))) }
+        let toMonday = ((2 - weekday) + 7) % 7 == 0 ? 7 : ((2 - weekday) + 7) % 7
+        list.append(("Next week (Mon 9 AM)", at(9, daysAhead: toMonday)))
+        list.append(("In 1 week", at(9, daysAhead: 7)))
+        list.append(("In a month", cal.date(byAdding: .month, value: 1, to: at(9, daysAhead: 0))!))
+        return list
+    }
+}
