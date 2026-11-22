@@ -9,63 +9,100 @@ enum CascadeColor: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-/// One continuous, scrollable list of everything coming up, soonest first, across every calendar.
+/// One row in the cascade: a calendar event, a to-do's due date, or a to-do's reminder.
+struct CascadeEntry: Identifiable {
+    enum Kind {
+        case event(CalEvent)
+        case due(TodoItem)
+        case reminder(TodoItem)
+    }
+    let id: String
+    let start: Date
+    let end: Date
+    let allDay: Bool
+    let kind: Kind
+}
+
+/// One continuous, scrollable list of everything coming up, soonest first, across every calendar,
+/// with your to-dos' due dates and reminders mixed in.
 struct CascadeView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("allDayStyle") private var allDayStyle: AllDayStyle = .compact
     @AppStorage("cascadeColor") private var colorStyle: CascadeColor = .bar
     @AppStorage("keepFinished") private var keepFinished = true
+    @AppStorage("cascadeShowDue") private var showDue = true
+    @AppStorage("cascadeShowReminders") private var showReminders = true
     @State private var editing: CalEvent?
     @State private var creating = false
     @State private var showCalendars = false
     @State private var todoDraft: TodoDraft?
+    @State private var now = Date()
 
     var body: some View {
-        @Bindable var model = model
-        TimelineView(.periodic(from: .now, by: 30)) { timeline in
-            let now = timeline.date
-            let list = visible(now: now)
-            VStack(spacing: 0) {
-                controls
-                Divider()
-                if list.isEmpty {
-                    ContentUnavailableView("Nothing coming up", systemImage: "calendar",
-                                           description: Text(model.accounts.isEmpty ? "Add a Google account first." : "Enjoy the free time."))
-                } else {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 4) {
-                                ForEach(Array(list.enumerated()), id: \.element.id) { i, ev in
-                                    if showNowLine(before: i, in: list, now: now) { NowLine(now: now).id("now") }
-                                    CascadeRow(event: ev, now: now,
-                                               firstOfDay: i == 0 || !Calendar.current.isDate(list[i - 1].start, inSameDayAs: ev.start),
-                                               compact: ev.allDay && allDayStyle == .compact,
-                                               colorStyle: colorStyle)
-                                        .onTapGesture { editing = ev }
-                                        .contextMenu {
-                                            Button("Edit…") { editing = ev }
-                                            Button("Add a to-do for this") {
-                                                var d = TodoDraft(title: "Prepare for \(ev.title)")
-                                                d.due = ev.start
-                                                todoDraft = d
-                                            }
-                                            if let link = ev.htmlLink, let url = URL(string: link) { Link("Open in Google Calendar", destination: url) }
-                                            Divider()
-                                            Button("Delete event", role: .destructive) { Task { await model.deleteEvent(ev) } }
-                                        }
-                                }
-                                if !list.contains(where: { $0.end > now && !$0.allDay }) { NowLine(now: now).id("now") }
+        let list = entries(now: now)
+        VStack(spacing: 0) {
+            controls
+            Divider()
+            if list.isEmpty {
+                ContentUnavailableView("Nothing coming up", systemImage: "calendar",
+                                       description: Text(model.accounts.isEmpty ? "Add a Google account first." : "Enjoy the free time."))
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(list.enumerated()), id: \.element.id) { i, entry in
+                                if showNowLine(before: i, in: list, now: now) { NowLine(now: now).id("now") }
+                                let firstOfDay = i == 0 || !Calendar.current.isDate(list[i - 1].start, inSameDayAs: entry.start)
+                                row(entry, firstOfDay: firstOfDay)
                             }
-                            .padding(16)
+                            if !list.contains(where: { $0.end > now && !$0.allDay }) { NowLine(now: now).id("now") }
                         }
-                        .onAppear { proxy.scrollTo("now", anchor: .top) }
+                        .padding(16)
                     }
+                    .themedBackground()
+                    .onAppear { proxy.scrollTo("now", anchor: .top) }
                 }
+            }
+        }
+        // Update countdowns every 30 seconds. Stops by itself when you leave this view.
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                now = Date()
             }
         }
         .sheet(item: $editing) { EventEditor(event: $0) }
         .sheet(isPresented: $creating) { EventEditor(event: nil) }
         .sheet(item: $todoDraft) { TodoEditor(draft: $0) }
+    }
+
+    @ViewBuilder
+    private func row(_ entry: CascadeEntry, firstOfDay: Bool) -> some View {
+        switch entry.kind {
+        case .event(let ev):
+            CascadeRow(event: ev, now: now, firstOfDay: firstOfDay,
+                       compact: ev.allDay && allDayStyle == .compact, colorStyle: colorStyle)
+                .onTapGesture { editing = ev }
+                .contextMenu {
+                    Button("Edit…") { editing = ev }
+                    Button("Add a to-do for this") {
+                        var d = TodoDraft(title: "Prepare for \(ev.title)")
+                        d.due = ev.start
+                        todoDraft = d
+                    }
+                    if let link = ev.htmlLink, let url = URL(string: link) { Link("Open in Google Calendar", destination: url) }
+                    Divider()
+                    Button("Delete event", role: .destructive) { Task { await model.deleteEvent(ev) } }
+                }
+        case .due(let t):
+            CascadeTodoRow(todo: t, date: entry.start, isReminder: false, now: now, firstOfDay: firstOfDay) {
+                todoDraft = TodoDraft(editing: t)
+            }
+        case .reminder(let t):
+            CascadeTodoRow(todo: t, date: entry.start, isReminder: true, now: now, firstOfDay: firstOfDay) {
+                todoDraft = TodoDraft(editing: t)
+            }
+        }
     }
 
     private var controls: some View {
@@ -77,12 +114,17 @@ struct CascadeView: View {
             }
             .fixedSize()
             .onChange(of: model.cascadeMonths) { Task { await model.refresh() } }
-            Picker("All-day", selection: $allDayStyle) { ForEach(AllDayStyle.allCases) { Text($0.rawValue).tag($0) } }
-                .fixedSize()
-            Picker("Color", selection: $colorStyle) { ForEach(CascadeColor.allCases) { Text($0.rawValue).tag($0) } }
-                .fixedSize()
-            Toggle("Keep finished", isOn: $keepFinished).toggleStyle(.checkbox)
-                .help("Keep today's finished events visible (dimmed)")
+            Menu {
+                Toggle("To-do due dates", isOn: $showDue)
+                Toggle("To-do reminders", isOn: $showReminders)
+                Toggle("Today's finished events (dimmed)", isOn: $keepFinished)
+                Divider()
+                Picker("All-day events", selection: $allDayStyle) { ForEach(AllDayStyle.allCases) { Text($0.rawValue).tag($0) } }
+                Picker("Event color", selection: $colorStyle) { ForEach(CascadeColor.allCases) { Text($0.rawValue).tag($0) } }
+            } label: {
+                Label("Show", systemImage: "eye")
+            }
+            .fixedSize()
             Spacer()
             Button { showCalendars.toggle() } label: { Label("Calendars", systemImage: "line.3.horizontal.decrease.circle") }
                 .popover(isPresented: $showCalendars) { CalendarToggles().padding().frame(width: 320) }
@@ -92,22 +134,127 @@ struct CascadeView: View {
         .padding(.horizontal, 16).padding(.vertical, 10)
     }
 
-    private func visible(now: Date) -> [CalEvent] {
+    private func entries(now: Date) -> [CascadeEntry] {
         let startOfToday = Calendar.current.startOfDay(for: now)
+        let horizon = Calendar.current.date(byAdding: .month, value: model.cascadeMonths, to: startOfToday) ?? now
         let included = Set(model.includedAccounts.map(\.email))
-        return model.events.filter { ev in
-            guard included.contains(ev.account) else { return false }
-            if ev.allDay && allDayStyle == .hidden { return false }
-            if ev.end > now { return true }
-            return keepFinished && ev.end >= startOfToday && !ev.allDay
+        var out: [CascadeEntry] = model.events.compactMap { ev in
+            guard included.contains(ev.account) else { return nil }
+            if ev.allDay && allDayStyle == .hidden { return nil }
+            let keep = ev.end > now || (keepFinished && ev.end >= startOfToday && !ev.allDay)
+            return keep ? CascadeEntry(id: "e|\(ev.id)", start: ev.start, end: ev.end, allDay: ev.allDay, kind: .event(ev)) : nil
+        }
+        for t in model.todos where !t.done {
+            // Due dates stay visible once overdue, so nothing slips away.
+            if showDue, let d = t.dueDate, d <= horizon {
+                out.append(CascadeEntry(id: "d|\(t.id)", start: d, end: d, allDay: false, kind: .due(t)))
+            }
+            // Reminders show until their time has passed.
+            if showReminders, let r = t.remindAt, r > now, r <= horizon {
+                out.append(CascadeEntry(id: "r|\(t.id)", start: r, end: r, allDay: false, kind: .reminder(t)))
+            }
+        }
+        return out.sorted { $0.start < $1.start }
+    }
+
+    private func showNowLine(before i: Int, in list: [CascadeEntry], now: Date) -> Bool {
+        let e = list[i]
+        guard !e.allDay, e.end > now else { return false }
+        // First timed entry that hasn't finished yet.
+        return !list[..<i].contains { !$0.allDay && $0.end > now }
+    }
+}
+
+/// A to-do in the cascade. Due dates look like a checklist item; reminders get a dashed purple outline and a bell.
+struct CascadeTodoRow: View {
+    @Environment(AppModel.self) private var model
+    let todo: TodoItem
+    let date: Date
+    let isReminder: Bool
+    let now: Date
+    let firstOfDay: Bool
+    let edit: () -> Void
+
+    var body: some View {
+        let overdue = !isReminder && date < now
+        let color: Color = isReminder ? .purple : (overdue ? .red : .orange)
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .trailing, spacing: 0) {
+                if firstOfDay { Text(dayLabel).font(.caption.bold()) }
+                Text(date.formatted(date: .omitted, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(width: 92, alignment: .trailing)
+
+            HStack(alignment: .top, spacing: 8) {
+                Button { model.toggleDone(todo) } label: {
+                    Image(systemName: "circle").font(.title3).foregroundStyle(color)
+                }
+                .buttonStyle(.plain)
+                .help("Mark done")
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Image(systemName: isReminder ? "bell.fill" : "flag.fill").foregroundStyle(color).font(.caption)
+                        Text(isReminder ? "Reminder" : (overdue ? "Overdue" : "Due"))
+                            .font(.caption.bold()).foregroundStyle(color)
+                        PriorityBadge(priority: todo.priority)
+                        Text(todo.title).lineLimit(2)
+                        Spacer()
+                        Text(relative).font(.caption).foregroundStyle(overdue ? .red : .secondary)
+                    }
+                    HStack(spacing: 4) {
+                        if let p = model.project(todo.projectID) {
+                            Chip(text: p.name, color: Color(hex: p.colorHex), icon: "folder.fill")
+                        }
+                        ForEach(todo.tagIDs, id: \.self) { id in
+                            if let t = model.tag(id) { Chip(text: t.name, color: Color(hex: t.colorHex), icon: "tag.fill") }
+                        }
+                        if !todo.conversationTitle.isEmpty {
+                            Button { model.open(todo) } label: {
+                                Label(todo.conversationTitle, systemImage: "envelope").font(.caption).lineLimit(1)
+                            }
+                            .buttonStyle(.link)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(color.opacity(isReminder ? 0.08 : 0.06), in: RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(color.opacity(0.7), style: isReminder ? StrokeStyle(lineWidth: 1.5, dash: [5, 4]) : StrokeStyle(lineWidth: 1))
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: edit)
+        .contextMenu {
+            Button("Edit…", action: edit)
+            Button("Mark done") { model.toggleDone(todo) }
+            if !todo.conversationTitle.isEmpty { Button("Open conversation") { model.open(todo) } }
         }
     }
 
-    private func showNowLine(before i: Int, in list: [CalEvent], now: Date) -> Bool {
-        let ev = list[i]
-        guard !ev.allDay, ev.end > now else { return false }
-        // First timed event that hasn't finished yet.
-        return !list[..<i].contains { !$0.allDay && $0.end > now }
+    private var dayLabel: String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) { return "Today" }
+        if cal.isDateInTomorrow(date) { return "Tomorrow" }
+        if date < now { return "Earlier" }
+        return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+    }
+
+    private var relative: String {
+        let mins = Int(date.timeIntervalSince(now) / 60)
+        if mins < 0 {
+            let late = -mins
+            if late < 60 { return "\(late) min late" }
+            if late < 60 * 24 { return "\(late / 60) h late" }
+            return "\(late / (60 * 24)) days late"
+        }
+        if mins < 60 { return "in \(mins) min" }
+        if mins < 60 * 24 { return "in \(mins / 60) h \(mins % 60) m" }
+        let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: now),
+                                                   to: Calendar.current.startOfDay(for: date)).day ?? 0
+        return days == 1 ? "tomorrow" : "in \(days) days"
     }
 }
 
@@ -209,23 +356,25 @@ struct CascadeRow: View {
 }
 
 /// The animated glow on whatever is happening right now.
+/// Draws at about 20 frames a second for just this one row, and stops when the row scrolls off screen.
 struct HappeningBand: View {
     let color: Color
-    @State private var phase = false
     var body: some View {
-        GeometryReader { geo in
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(color, lineWidth: 2)
-                .overlay(
-                    LinearGradient(colors: [.clear, color.opacity(0.35), .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: geo.size.width / 3)
-                        .offset(x: phase ? geo.size.width : -geo.size.width / 3)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                    , alignment: .leading)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+        TimelineView(.animation(minimumInterval: 1.0 / 20)) { tl in
+            GeometryReader { geo in
+                let w = geo.size.width
+                let t = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4) / 2.4
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(color, lineWidth: 2)
+                    .background(alignment: .leading) {
+                        LinearGradient(colors: [.clear, color.opacity(0.35), .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: w / 3)
+                            .offset(x: -w / 3 + t * (w + w / 3))
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
         }
         .allowsHitTesting(false)
-        .onAppear { withAnimation(.linear(duration: 2.4).repeatForever(autoreverses: false)) { phase = true } }
     }
 }
 

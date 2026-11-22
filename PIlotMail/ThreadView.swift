@@ -33,7 +33,7 @@ struct ThreadView: View {
                 }
                 .padding(16)
             }
-            .background(Color(nsColor: .textBackgroundColor).opacity(0.4))
+            .themedBackground()
             Divider()
             ActionBar(conversation: conversation, sheet: $sheet,
                       addTodo: { if let last = messages.last { Task { await makeTodo(from: last) } } })
@@ -64,6 +64,22 @@ struct ThreadView: View {
                             .buttonStyle(.borderless).help("Rename merged conversation")
                     }
                 }
+                Spacer()
+                // Quick mail actions, like a traditional mail app.
+                HStack(spacing: 2) {
+                    Button { Task { await model.archive(conversation) } } label: { Image(systemName: "archivebox") }
+                        .help("Archive (E)")
+                    Button { Task { await model.spam(conversation) } } label: { Image(systemName: "xmark.octagon") }
+                        .help("Report spam (!)")
+                    Button { Task { await model.delete(conversation) } } label: { Image(systemName: "trash") }
+                        .help("Delete (⌫)")
+                    Button { Task { await model.setUnread(conversation, true) } } label: { Image(systemName: "envelope.badge") }
+                        .help("Mark as unread (U)")
+                    Button { Task { await model.moveToInbox(conversation) } } label: { Image(systemName: "tray") }
+                        .help("Move to Inbox (I)")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
             Text("\(conversation.messageCount) message\(conversation.messageCount == 1 ? "" : "s") · \(conversation.participants.joined(separator: ", "))")
                 .font(.callout).foregroundStyle(.secondary)
@@ -213,11 +229,13 @@ struct ActionBar: View {
     var body: some View {
         HStack(spacing: 6) {
             bar("Complete", "checkmark.circle", "Space") { Task { await model.complete(conversation) } }
+            bar("Archive", "archivebox", "E") { Task { await model.archive(conversation) } }
             bar("Set Aside", "tray.and.arrow.down", "S") { Task { await model.setAside(conversation) } }
             bar("Remind", "bell", "R · 1–9") { sheet = .remind }
             bar("List", "folder.badge.plus", "L") { sheet = .project }
             bar("Tags", "tag", "T") { sheet = .tags }
-            bar("Folder", "archivebox", "F") { sheet = .folder }
+            bar("Folder", "folder", "F") { sheet = .folder }
+            bar("Spam", "xmark.octagon", "!") { Task { await model.spam(conversation) } }
             bar("Delete", "trash", "⌫") { Task { await model.delete(conversation) } }
             Spacer()
             Button(action: addTodo) { Label("New to-do", systemImage: "plus.circle.fill") }

@@ -42,11 +42,43 @@ extension AppModel {
         return name
     }
 
-    private func removeLocally(_ conversation: Conversation) {
+    /// Takes a conversation off the lists it no longer belongs in.
+    /// `leavesFolder` is true when the action also removes it from whatever folder you're browsing
+    /// (delete, spam); archiving only removes it from a folder if that folder is the Inbox.
+    private func removeLocally(_ conversation: Conversation, leavesFolder: Bool = false) {
         let ids = Set(memberKeys(conversation.id))
         inboxThreads.removeAll { ids.contains($0.id) }
         reminderThreads.removeAll { ids.contains($0.id) }
         setAsideThreads.removeAll { ids.contains($0.id) }
+        if leavesFolder || currentFolder?.labelID == "INBOX" {
+            folderThreads.removeAll { ids.contains($0.id) }
+        }
+        if leavesFolder, var r = searchResults { r.removeAll { ids.contains($0.id) }; searchResults = r }
+    }
+
+    // MARK: - Archive, spam, unread
+
+    /// Archive: out of the inbox, kept in All Mail. Doesn't mark it "completed". (E)
+    func archive(_ c: Conversation) async {
+        let m = meta(c)
+        m.setAside = false; m.remindAt = nil
+        save()
+        Notifier.cancel(id: "conv|\(c.id)")
+        removeLocally(c)
+        await relabel(c, remove: ["INBOX", Config.reminderLabelName, Config.setAsideLabelName])
+    }
+
+    /// Report spam: moves it to Gmail's Spam folder, which also trains Gmail's filter. (!)
+    func spam(_ c: Conversation) async {
+        Notifier.cancel(id: "conv|\(c.id)")
+        removeLocally(c, leavesFolder: true)
+        await relabel(c, add: ["SPAM"], remove: ["INBOX", Config.reminderLabelName, Config.setAsideLabelName])
+    }
+
+    /// Mark as unread / read. (U)
+    func setUnread(_ c: Conversation, _ unread: Bool) async {
+        setUnreadLocally(c, unread: unread)
+        if unread { await relabel(c, add: ["UNREAD"]) } else { await relabel(c, remove: ["UNREAD"]) }
     }
 
     // MARK: - The action bar
@@ -84,20 +116,21 @@ extension AppModel {
         await relabel(c, add: [Config.reminderLabelName], remove: ["INBOX", Config.setAsideLabelName])
     }
 
-    /// Back to the inbox (undoes Set Aside / Remind / Complete).
+    /// Back to the inbox (undoes Set Aside / Remind / Complete / Archive, and rescues mail from Spam or Trash).
     func moveToInbox(_ c: Conversation) async {
         let m = meta(c)
         m.remindAt = nil; m.setAside = false; m.completed = false
         save()
         Notifier.cancel(id: "conv|\(c.id)")
-        removeLocally(c)
+        let wasInSpamOrTrash = ["SPAM", "TRASH"].contains(currentFolder?.labelID ?? "")
+        removeLocally(c, leavesFolder: wasInSpamOrTrash)
         inboxThreads += c.threads
-        await relabel(c, add: ["INBOX"], remove: [Config.reminderLabelName, Config.setAsideLabelName])
+        await relabel(c, add: ["INBOX"], remove: [Config.reminderLabelName, Config.setAsideLabelName, "SPAM", "TRASH"])
     }
 
     /// Delete: moves to Gmail's Trash (recoverable there for 30 days). (Delete key)
     func delete(_ c: Conversation) async {
-        removeLocally(c)
+        removeLocally(c, leavesFolder: true)
         Notifier.cancel(id: "conv|\(c.id)")
         for key in memberKeys(c.id) {
             guard let client = client(for: key) else { continue }
@@ -249,7 +282,7 @@ extension AppModel {
     /// Finds the conversation a to-do came from (in any loaded list).
     func conversation(for todo: TodoItem) -> Conversation? {
         guard let key = todo.conversationKey else { return nil }
-        let all = conversations(from: inboxThreads + reminderThreads + setAsideThreads + (searchResults ?? []))
+        let all = conversations(from: inboxThreads + reminderThreads + setAsideThreads + folderThreads + (searchResults ?? []))
         let target = groupKey(for: key) ?? key
         return all.first { $0.id == target }
     }

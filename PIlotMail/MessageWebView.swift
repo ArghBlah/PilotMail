@@ -39,13 +39,17 @@ struct MessageWebView: NSViewRepresentable {
 
     private func load(_ wv: WKWebView, _ c: Coordinator) {
         c.loadedSignature = signature
-        wv.loadHTMLString(document, baseURL: nil)
+        // Hand WebKit the exact bytes and say they're UTF-8, so nothing inside the email can change that.
+        wv.load(Data(document.utf8), mimeType: "text/html", characterEncodingName: "utf-8",
+                baseURL: URL(string: "about:blank")!)
     }
 
     private var document: String {
         var body = html
         // Belt and braces: strip scripts even though JavaScript is off.
         body = body.replacingOccurrences(of: "<script[\\s\\S]*?</script>", with: "", options: [.regularExpression, .caseInsensitive])
+        // The email's own charset declaration no longer applies: we've already decoded it.
+        body = body.replacingOccurrences(of: "<meta[^>]*charset[^>]*>", with: "", options: [.regularExpression, .caseInsensitive])
         for (cid, data) in inline {
             body = body.replacingOccurrences(of: "cid:\(cid)", with: "data:image/png;base64,\(data.base64EncodedString())")
         }

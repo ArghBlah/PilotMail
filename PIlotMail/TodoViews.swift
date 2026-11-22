@@ -393,6 +393,7 @@ struct TodoDashboard: View {
                     }
                 }
                 .listStyle(.inset)
+                .themedBackground()
             }
         }
         .sheet(item: $editing) { TodoEditor(draft: $0) }

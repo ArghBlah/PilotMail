@@ -5,12 +5,13 @@ struct SettingsView: View {
     var body: some View {
         TabView {
             AccountsSettings().tabItem { Label("Accounts", systemImage: "person.crop.circle") }
+            AppearanceSettings().tabItem { Label("Appearance", systemImage: "paintpalette") }
             TagsSettings().tabItem { Label("Tags", systemImage: "tag") }
             ProjectsSettings().tabItem { Label("Projects", systemImage: "folder") }
             CalendarToggles().padding().tabItem { Label("Calendars", systemImage: "calendar") }
             PrivacySettings().tabItem { Label("Privacy", systemImage: "hand.raised") }
         }
-        .frame(width: 560, height: 480)
+        .frame(width: 600, height: 520)
     }
 }
 

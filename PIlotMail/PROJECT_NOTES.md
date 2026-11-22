@@ -1,0 +1,60 @@
+# Pilot Mail: project notes
+
+Keep this file in the Xcode project and update it when something changes.
+When you start a new chat with an assistant, paste this file first, then the files you want changed.
+
+## What it is
+A native macOS (SwiftUI) mail client for several Google accounts (Workspace + personal Gmail),
+modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI writing the code.
+
+## Setup facts
+- Bundle ID: com.ErikSebelinRoss.PilotMail (must match the Google Cloud iOS OAuth client)
+- Google Cloud: External app, "In production" (unverified, personal use), Gmail API + Calendar API
+- Scopes: gmail.modify, calendar
+- Swift 5 language mode; App Sandbox with Outgoing Connections + User Selected File (Read/Write)
+- Mac only (iPhone/iPad/Vision destinations removed); macOS 14+ (to-do AI needs macOS 26 + Apple Intelligence)
+- Data: Gmail/Calendar stay in Google. To-dos, tags, projects, merges, notes stay on this Mac (SwiftData store "PilotMail2")
+
+## How things map to Gmail
+- Complete = archive + marked completed locally
+- Archive = remove INBOX label
+- Set Aside = label "Pilot/Set Aside", out of inbox
+- Remind = label "Pilot/Reminders" + local date; comes back to inbox (unread) when due, only while the app runs
+- Folder button = add a Gmail label + archive
+- Spam = SPAM label; Delete = Gmail Trash
+- Folders in the sidebar = Gmail's system folders + your labels (what IMAP shows as folders)
+- Merged conversations = local only (MergeGroup); Gmail is never changed
+
+## Files
+- PilotMailApp: app entry, windows. ContentView: window, sidebar, toolbar, search
+- Config, Keychain, GoogleAuth, Account: sign-in and authorized requests
+- GmailAPI, MIME: Gmail calls, decoding/encoding email. CalendarAPI: calendar calls
+- Models: SwiftData types. AppModel (+Actions): all logic
+- MailView, ThreadView, MessageWebView: mail list, conversation, safe HTML display
+- TodoViews: to-do editor, per-conversation panel, dashboard. ComposeView: writing mail
+- CascadeView, EventEditor: calendar (cascade also shows to-do due dates + reminders). SettingsView: settings. SearchQuery: AND/OR/NOT. TaskWriter: on-device AI
+- Theme: appearance (system/light/dark), preset color schemes, custom accent
+
+## Decisions
+- Email HTML: JavaScript off, remote content blocked until "Load images", links open in browser
+- Text is decoded as UTF-8 first if valid (many senders mislabel their charset)
+- Sidebar rows are plain buttons, not List selection (List selection stopped responding after visiting Calendar)
+- Main areas are switched with the toolbar switcher (top left) or ⌘1 / ⌘2 / ⌘3
+- To-do suggestions: Apple on-device model only; fallback is a simple rule
+
+## Known limits / ideas for later
+- Reminders only fire while the app is running
+- Lists load 75 inbox / 100 folder conversations per account (no "load more" yet)
+- No offline cache; no drafts saving; no rich-text compose
+- Ideas: menu-bar mini list, recurring to-dos, saved searches, rich-text replies, desktop widget
+
+## Change log
+- v1: to-do layer over Gmail + calendar list
+- v2: full mail client, action bar, tabs, Boolean search, merging, per-conversation to-dos, dashboard, cascade
+- v2.1: UTF-8 text fix, Check Mail button, Archive/Spam/Unread, Folders sidebar, Mail/To-dos/Calendar switcher fix
+- v2.2: one switcher (toolbar), working folder lists, to-dos in the Cascade, Appearance settings and color themes
+
+## Ideas under discussion
+- Capture to-dos from other apps: system-wide Services menu item + Shortcuts action + quick-capture hotkey (works in Messages, Slack, anywhere)
+- Slack: pull messages you mark with a chosen emoji reaction (needs a Slack app with a user token)
+- Apple Messages: no official API; reading its database needs Full Disk Access and no sandbox (not recommended)

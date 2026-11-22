@@ -34,6 +34,12 @@ final class AppModel {
     var isSearching = false
     var messageCache: [String: [MailMessage]] = [:]   // keyed by "account|threadID"
     var labels: [String: [GLabel]] = [:]               // per account, for the Folder button
+    var folders: [String: [MailFolder]] = [:]          // per account, for the sidebar
+    var currentFolder: MailFolder?                     // set while browsing a folder
+    var folderThreads: [MailThread] = []
+    var isLoadingFolder = false
+    var isCheckingMail = false
+    var lastChecked: Date?
     var mailFilter: MailFilter = .inbox
     var mailSort: MailSort = .newest
     var unreadOnly = false
@@ -84,13 +90,15 @@ final class AppModel {
         loadLocal()
         Notifier.requestPermission()
         Task { await refresh() }
-        // Every minute: bring back reminders that are due. Every 5 minutes: refresh from Google.
+        // Every minute: bring back due reminders. Every 2 minutes: check for new mail.
+        // Every 10 minutes: full refresh (calendar, folders, reminder lists).
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
                 self.tick += 1
                 let woke = await self.wakeReminders()
-                if woke || self.tick % 5 == 0 { await self.refresh() }
+                if woke || self.tick % 10 == 0 { await self.refresh() }
+                else if self.tick % 2 == 0 { await self.checkMail() }
             }
         }
     }
@@ -170,9 +178,11 @@ final class AppModel {
                 inbox += try await gmail.threads(labelID: "INBOX")
                 waiting += try await gmail.threads(labelID: reminderID, max: 100)
                 aside += try await gmail.threads(labelID: asideID, max: 100)
-                labels[a.email] = try await gmail.labels()
+                let allLabels = try await gmail.labels()
+                labels[a.email] = allLabels
                     .filter { $0.isUserLabel && !$0.name.hasPrefix("Pilot/") }
                     .sorted { $0.name.lowercased() < $1.name.lowercased() }
+                folders[a.email] = MailFolder.system(for: a.email) + MailFolder.user(allLabels, account: a.email)
 
                 let cal = CalendarAPI(client: c)
                 let cals = try await cal.calendars()
@@ -188,8 +198,55 @@ final class AppModel {
         reminderThreads = waiting
         setAsideThreads = aside
         events = newEvents.sorted { $0.start < $1.start }
+        lastChecked = Date()
         errorMessage = problems.isEmpty ? nil : problems.joined(separator: "\n")
         if !searchText.isEmpty { await runSearch() }
+        if let f = currentFolder { await openFolder(f) }
+    }
+
+    /// Quick check for new mail: just the inboxes (and the open folder). Used by the Check Mail button.
+    func checkMail() async {
+        guard !isCheckingMail && !isLoading else { return }
+        isCheckingMail = true
+        defer { isCheckingMail = false }
+        await wakeReminders()
+        var inbox: [MailThread] = []
+        var problems: [String] = []
+        for a in accounts {
+            guard let c = clients[a.email] else { continue }
+            do { inbox += try await GmailAPI(client: c).threads(labelID: "INBOX") }
+            catch { problems.append("\(a.email): \(error.localizedDescription)") }
+        }
+        // New messages in an open conversation should show up when it's reopened.
+        let changed = Set(inbox.filter { new in
+            !inboxThreads.contains { $0.id == new.id && $0.messageCount == new.messageCount }
+        }.map(\.id))
+        for key in changed { messageCache[key] = nil }
+        inboxThreads = inbox
+        lastChecked = Date()
+        if !problems.isEmpty { errorMessage = problems.joined(separator: "\n") }
+        if let f = currentFolder { await openFolder(f) }
+    }
+
+    // MARK: - Folders
+
+    /// Shows a Gmail folder/label (Inbox, Sent, Trash, your labels…) in the mail list.
+    func openFolder(_ folder: MailFolder) async {
+        if currentFolder?.id != folder.id { folderThreads = [] }
+        currentFolder = folder
+        searchResults = nil
+        guard let c = clients[folder.account] else { return }
+        isLoadingFolder = true
+        defer { isLoadingFolder = false }
+        do {
+            let threads = try await GmailAPI(client: c).threads(labelID: folder.labelID, max: 100)
+            if currentFolder?.id == folder.id { folderThreads = threads }
+        } catch { errorMessage = "\(folder.path): \(error.localizedDescription)" }
+    }
+
+    func closeFolder() {
+        currentFolder = nil
+        folderThreads = []
     }
 
     /// The ID of one of the app's own Gmail labels, creating it the first time.
@@ -268,6 +325,10 @@ final class AppModel {
 
     /// The list for the current tab (Inbox / Today / Set Aside / Upcoming), in sections.
     func mailSections(_ tab: MailFilter? = nil) -> [ConversationSection] {
+        if tab == nil, let f = currentFolder {
+            let title = "\(f.path) · \(f.account)"
+            return [ConversationSection(title: title, items: applyFilters(conversations(from: folderThreads)))]
+        }
         if tab == nil, let results = searchResults {
             return [ConversationSection(title: "\(results.count) search results", items: applyFilters(conversations(from: results)))]
         }
@@ -363,21 +424,22 @@ final class AppModel {
         for t in conversation.threads where t.unread {
             if let c = clients[t.account] { try? await GmailAPI(client: c).modify(t.threadID, remove: ["UNREAD"]) }
         }
-        markReadLocally(conversation)
+        setUnreadLocally(conversation, unread: false)
         return all.sorted { $0.date < $1.date }
     }
 
-    private func markReadLocally(_ conversation: Conversation) {
+    func setUnreadLocally(_ conversation: Conversation, unread: Bool) {
         let ids = Set(conversation.threads.map(\.id))
         func fix(_ list: inout [MailThread]) {
-            for i in list.indices where ids.contains(list[i].id) && list[i].unread {
+            for i in list.indices where ids.contains(list[i].id) && list[i].unread != unread {
                 let t = list[i]
                 list[i] = MailThread(account: t.account, threadID: t.threadID, subject: t.subject, from: t.from,
-                                     participants: t.participants, snippet: t.snippet, date: t.date, unread: false,
+                                     participants: t.participants, snippet: t.snippet, date: t.date, unread: unread,
                                      messageCount: t.messageCount, labelIDs: t.labelIDs)
             }
         }
-        fix(&inboxThreads); fix(&reminderThreads); fix(&setAsideThreads)
+        fix(&inboxThreads); fix(&reminderThreads); fix(&setAsideThreads); fix(&folderThreads)
+        if var r = searchResults { fix(&r); searchResults = r }
     }
 
     /// Downloads inline images so they can be shown inside the email.

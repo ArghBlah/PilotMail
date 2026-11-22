@@ -26,6 +26,36 @@ struct GLabel: Decodable, Hashable, Sendable {
     var isUserLabel: Bool { type == "user" }
 }
 
+/// A mailbox to browse: one of Gmail's built-in folders, or one of your labels (Gmail's version of IMAP folders).
+struct MailFolder: Hashable, Identifiable, Sendable {
+    var id: String { "\(account)|\(labelID ?? "ALL")" }
+    let account: String
+    let labelID: String?   // nil = All Mail
+    let name: String       // last part of the path, e.g. "Receipts"
+    let path: String       // full path, e.g. "Finances/Receipts"
+    let depth: Int
+    let icon: String
+
+    /// Gmail's built-in folders, in the order Gmail shows them.
+    static func system(for account: String) -> [MailFolder] {
+        [("INBOX", "Inbox", "tray"), ("STARRED", "Starred", "star"), ("IMPORTANT", "Important", "tag"),
+         ("SENT", "Sent", "paperplane"), ("DRAFT", "Drafts", "doc"), (nil, "All Mail", "archivebox"),
+         ("SPAM", "Spam", "xmark.octagon"), ("TRASH", "Trash", "trash")]
+            .map { MailFolder(account: account, labelID: $0.0, name: $0.1, path: $0.1, depth: 0, icon: $0.2) }
+    }
+
+    /// Your labels as a nested folder list ("Clients/Acme" shows indented under "Clients").
+    static func user(_ labels: [GLabel], account: String) -> [MailFolder] {
+        labels.filter { $0.isUserLabel && !$0.name.hasPrefix("Pilot/") }
+            .sorted { $0.name.lowercased() < $1.name.lowercased() }
+            .map { l in
+                let parts = l.name.split(separator: "/").map(String.init)
+                return MailFolder(account: account, labelID: l.id, name: parts.last ?? l.name, path: l.name,
+                                  depth: max(0, parts.count - 1), icon: "folder")
+            }
+    }
+}
+
 // MARK: - Gmail JSON shapes
 
 private struct ThreadList: Decodable, Sendable { let threads: [ThreadRef]? }
@@ -56,6 +86,7 @@ struct GmailAPI {
     func threads(labelID: String? = nil, query: String? = nil, max: Int = Config.inboxPageSize) async throws -> [MailThread] {
         var q: [(String, String)] = [("maxResults", "\(max)")]
         if let labelID { q.append(("labelIds", labelID)) }
+        if labelID == "SPAM" || labelID == "TRASH" { q.append(("includeSpamTrash", "true")) }
         if let query, !query.isEmpty { q.append(("q", query)) }
         let refs = try await client.get(ThreadList.self, "\(base)/threads", query: q).threads ?? []
         // Fetch summaries 10 at a time (fast, but stays under Gmail's rate limit).

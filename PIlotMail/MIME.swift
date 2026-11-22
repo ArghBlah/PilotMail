@@ -167,6 +167,9 @@ enum MIME {
     }
 
     static func string(from data: Data, contentType: String?) -> String {
+        // Most mail is UTF-8, and many senders label it wrongly (e.g. "iso-8859-1").
+        // Decoding UTF-8 as Latin-1 is what turns "½" into "Â½", so valid UTF-8 always wins.
+        if let s = String(data: data, encoding: .utf8) { return s }
         if let ct = contentType?.lowercased(), let r = ct.range(of: "charset=") {
             let cs = ct[r.upperBound...].split(separator: ";").first.map(String.init)?
                 .trimmingCharacters(in: CharacterSet(charactersIn: "\" ")) ?? "utf-8"
@@ -176,7 +179,7 @@ enum MIME {
                 if let s = String(data: data, encoding: enc) { return s }
             }
         }
-        return String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+        return String(data: data, encoding: .windowsCP1252) ?? String(decoding: data, as: UTF8.self)
     }
 
     static func textToHTML(_ text: String) -> String {

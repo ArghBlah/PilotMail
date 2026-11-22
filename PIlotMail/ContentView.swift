@@ -2,7 +2,16 @@ import SwiftUI
 import SwiftData
 
 enum SidebarItem: Hashable {
-    case mail, todos, calendar, project(String), tag(String)
+    case mail, todos, calendar, project(String), tag(String), folder(String)
+
+    /// Which of the three main areas this belongs to (for the switcher at the top of the window).
+    var area: AppMode {
+        switch self {
+        case .mail, .folder: return .mail
+        case .calendar: return .calendar
+        default: return .todos
+        }
+    }
 }
 
 struct ContentView: View {
@@ -12,22 +21,38 @@ struct ContentView: View {
     @State private var sidebar: SidebarItem? = .mail
     @State private var showSearchHelp = false
 
+    private var current: SidebarItem { sidebar ?? .mail }
+
     var body: some View {
         @Bindable var model = model
         NavigationSplitView {
             Sidebar(selection: $sidebar)
-                .navigationSplitViewColumnWidth(min: 200, ideal: 230)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 240)
         } detail: {
-            switch sidebar ?? .mail {
-            case .mail: MailView()
-            case .todos: TodoDashboard(projectID: nil, tagID: nil)
-            case .calendar: CascadeView()
-            case .project(let id): TodoDashboard(projectID: id, tagID: nil)
-            case .tag(let id): TodoDashboard(projectID: nil, tagID: id)
-            }
+            detail
+                .id(current)   // build each area fresh, so switching back always works
         }
         .toolbar {
-            if sidebar == .mail {
+            ToolbarItem(placement: .navigation) {
+                // Always-visible switcher between the three main areas.
+                Picker("Area", selection: Binding(
+                    get: { current.area },
+                    set: { area in
+                        switch area {
+                        case .mail: sidebar = .mail
+                        case .todos: sidebar = .todos
+                        case .calendar: sidebar = .calendar
+                        }
+                    })) {
+                    Label("Mail", systemImage: "tray.2").tag(AppMode.mail)
+                    Label("To-dos", systemImage: "checklist").tag(AppMode.todos)
+                    Label("Calendar", systemImage: "calendar").tag(AppMode.calendar)
+                }
+                .pickerStyle(.segmented)
+                .labelStyle(.iconOnly)
+                .help("Switch between Mail (⌘1), To-dos (⌘2) and Calendar (⌘3)")
+            }
+            if current == .mail {
                 ToolbarItem(placement: .principal) {
                     Picker("View", selection: $model.mailFilter) {
                         ForEach(MailFilter.allCases) { f in
@@ -41,27 +66,48 @@ struct ContentView: View {
                 }
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                Button { Task { await model.checkMail() } } label: {
+                    if model.isCheckingMail || model.isLoading {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("Check Mail", systemImage: "tray.and.arrow.down")
+                    }
+                }
+                .labelStyle(.titleAndIcon)
+                .keyboardShortcut("r", modifiers: [.command])
+                .help(lastCheckedText + " · ⌘R checks mail, ⇧⌘R refreshes everything")
+                Button { Task { await model.refresh() } } label: { Label("Refresh everything", systemImage: "arrow.clockwise") }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
                 Button { openWindow(value: ComposeDraft.new(from: model.includedAccounts.first?.email ?? model.accounts.first?.email ?? "")) } label: {
                     Label("New Message", systemImage: "square.and.pencil")
                 }
                 .keyboardShortcut("n", modifiers: [.command])
-                Button { Task { await model.refresh() } } label: {
-                    if model.isLoading { ProgressView().controlSize(.small) } else { Label("Refresh", systemImage: "arrow.clockwise") }
-                }
-                .keyboardShortcut("r", modifiers: [.command])
-                if sidebar == .mail {
+                if current.area == .mail {
                     Button { showSearchHelp.toggle() } label: { Label("Search help", systemImage: "questionmark.circle") }
                         .popover(isPresented: $showSearchHelp) { SearchHelp() }
                 }
             }
         }
-        .searchable(text: $model.searchText, placement: .toolbar, prompt: sidebar == .mail ? "Search all mail (AND, OR, NOT)" : "Search")
+        .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all mail (AND, OR, NOT)")
         .onSubmit(of: .search) {
-            if sidebar != .mail { sidebar = .mail }
+            sidebar = .mail
             Task { await model.runSearch() }
         }
         .onChange(of: model.searchText) { if model.searchText.isEmpty { model.clearSearch() } }
         .onChange(of: model.focusConversation) { if model.focusConversation != nil { sidebar = .mail } }
+        .onChange(of: sidebar) {
+            if case .folder = current {} else { model.closeFolder() }
+        }
+        .background {
+            // Keyboard shortcuts for the switcher.
+            Group {
+                Button("") { sidebar = .mail }.keyboardShortcut("1", modifiers: .command)
+                Button("") { sidebar = .todos }.keyboardShortcut("2", modifiers: .command)
+                Button("") { sidebar = .calendar }.keyboardShortcut("3", modifiers: .command)
+            }
+            .opacity(0)
+            .allowsHitTesting(false)
+        }
         .safeAreaInset(edge: .bottom) {
             if let err = model.errorMessage {
                 HStack {
@@ -75,6 +121,27 @@ struct ContentView: View {
             }
         }
         .onAppear { model.start(context: context) }
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch current {
+        case .mail: MailView()
+        case .todos: TodoDashboard(projectID: nil, tagID: nil)
+        case .calendar: CascadeView()
+        case .project(let id): TodoDashboard(projectID: id, tagID: nil)
+        case .tag(let id): TodoDashboard(projectID: nil, tagID: id)
+        case .folder(let id):
+            if let f = model.folders.values.flatMap({ $0 }).first(where: { $0.id == id }) {
+                MailView().task(id: id) { await model.openFolder(f) }
+            } else {
+                ContentUnavailableView("Folder not found", systemImage: "folder.badge.questionmark")
+            }
+        }
+    }
+
+    private var lastCheckedText: String {
+        guard let d = model.lastChecked else { return "Not checked yet" }
+        return "Last checked \(d.formatted(date: .omitted, time: .shortened))"
     }
 }
 
@@ -109,24 +176,19 @@ struct Sidebar: View {
     @Environment(AppModel.self) private var model
     @Binding var selection: SidebarItem?
     @State private var newProject = ""
+    @AppStorage("expandedFolderAccounts") private var expandedRaw = ""
 
+    /// Rows are plain buttons (not list selection), so they always respond, whatever view is showing.
     var body: some View {
         @Bindable var model = model
-        List(selection: $selection) {
-            Section {
-                Label("Mail", systemImage: "tray.2").tag(SidebarItem.mail)
-                    .badge(model.count(.inbox))
-                Label("To-dos", systemImage: "checklist").tag(SidebarItem.todos)
-                    .badge(model.todos.filter { !$0.done }.count)
-                Label("Calendar", systemImage: "calendar.day.timeline.left").tag(SidebarItem.calendar)
-            }
-
+        List {
             Section("Projects") {
                 ForEach(model.projects.filter { !$0.archived }) { p in
-                    Label { Text(p.name) } icon: { Image(systemName: "folder.fill").foregroundStyle(Color(hex: p.colorHex)) }
-                        .badge(model.todos.filter { !$0.done && $0.projectID == p.id }.count)
-                        .tag(SidebarItem.project(p.id))
-                        .contextMenu { Button("Delete project", role: .destructive) { model.deleteProject(p) } }
+                    row(.project(p.id)) {
+                        Label { Text(p.name) } icon: { Image(systemName: "folder.fill").foregroundStyle(Color(hex: p.colorHex)) }
+                            .badge(model.todos.filter { !$0.done && $0.projectID == p.id }.count)
+                    }
+                    .contextMenu { Button("Delete project", role: .destructive) { model.deleteProject(p) } }
                 }
                 TextField("New project…", text: $newProject)
                     .textFieldStyle(.plain)
@@ -140,8 +202,31 @@ struct Sidebar: View {
             if !model.tags.isEmpty {
                 Section("Tags") {
                     ForEach(model.tags) { t in
-                        Label { Text(t.name) } icon: { Image(systemName: "tag.fill").foregroundStyle(Color(hex: t.colorHex)) }
-                            .tag(SidebarItem.tag(t.id))
+                        row(.tag(t.id)) {
+                            Label { Text(t.name) } icon: { Image(systemName: "tag.fill").foregroundStyle(Color(hex: t.colorHex)) }
+                        }
+                    }
+                }
+            }
+
+            // One collapsible section per account. Click the account name to open or close it.
+            ForEach(model.accounts) { a in
+                Section(isExpanded: expanded(a.email)) {
+                    if let list = model.folders[a.email], !list.isEmpty {
+                        ForEach(list) { f in
+                            row(.folder(f.id)) {
+                                Label(f.name, systemImage: f.icon)
+                                    .padding(.leading, CGFloat(f.depth) * 12)
+                                    .help(f.path)
+                            }
+                        }
+                    } else {
+                        Text("Loading folders…").font(.caption).foregroundStyle(.secondary)
+                    }
+                } header: {
+                    HStack(spacing: 6) {
+                        Circle().fill(Color(hex: a.colorHex)).frame(width: 8, height: 8)
+                        Text(a.email).lineLimit(1).truncationMode(.middle)
                     }
                 }
             }
@@ -163,5 +248,30 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
+    }
+
+    /// A sidebar row that highlights when it's the current view.
+    private func row<Content: View>(_ item: SidebarItem, @ViewBuilder _ content: () -> Content) -> some View {
+        Button { selection = item } label: {
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 2)
+        .padding(.horizontal, 6)
+        .background(selection == item ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+    }
+
+    /// Remembers which accounts' folder lists are open (saved between launches).
+    private func expanded(_ email: String) -> Binding<Bool> {
+        Binding(
+            get: { expandedRaw.split(separator: "\n").map(String.init).contains(email) },
+            set: { open in
+                var set = Set(expandedRaw.split(separator: "\n").map(String.init))
+                if open { set.insert(email) } else { set.remove(email) }
+                expandedRaw = set.sorted().joined(separator: "\n")
+            })
     }
 }

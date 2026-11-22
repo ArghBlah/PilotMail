@@ -18,13 +18,14 @@ struct PilotMailApp: App {
             ContentView()
                 .environment(model)
                 .frame(minWidth: 1100, minHeight: 650)
+                .themedWindow()
         }
         .modelContainer(container)
 
         // Each message you write opens in its own window.
         WindowGroup("New Message", for: ComposeDraft.self) { $draft in
             if let d = draft {
-                ComposeView(draft: d).environment(model)
+                ComposeView(draft: d).environment(model).themedWindow()
             }
         }
         .defaultSize(width: 680, height: 640)
@@ -33,6 +34,7 @@ struct PilotMailApp: App {
             SettingsView()
                 .environment(model)
                 .modelContainer(container)
+                .themedWindow()
         }
     }
 }

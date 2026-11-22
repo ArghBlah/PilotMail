@@ -97,13 +97,24 @@ struct MailList: View {
                 if model.searchResults != nil {
                     Button("Clear search") { model.clearSearch() }.controlSize(.small)
                 }
-                if model.isSearching { ProgressView().controlSize(.small) }
+                if model.isSearching || model.isLoadingFolder || model.isCheckingMail { ProgressView().controlSize(.small) }
+                if let d = model.lastChecked {
+                    Text("Checked \(d.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Button { Task { await model.checkMail() } } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.borderless)
+                    .help("Check for new mail (⌘R)")
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             Divider()
 
             if sections.allSatisfy({ $0.items.isEmpty }) {
-                ContentUnavailableView(emptyText, systemImage: "sparkles")
+                if model.isLoadingFolder {
+                    ProgressView("Loading folder…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ContentUnavailableView(emptyText, systemImage: "sparkles")
+                }
             } else {
                 List(selection: $selection) {
                     ForEach(sections) { s in
@@ -116,6 +127,7 @@ struct MailList: View {
                     }
                 }
                 .listStyle(.inset)
+                .themedBackground()
                 .onKeyPress(phases: .down) { press in handleKey(press) }
             }
         }
@@ -131,6 +143,7 @@ struct MailList: View {
     }
 
     private var emptyText: String {
+        if let f = model.currentFolder { return "\(f.name) is empty" }
         switch model.mailFilter {
         case .inbox: return "Inbox zero. Nicely done."
         case .today: return "Nothing needs you today"
@@ -139,7 +152,8 @@ struct MailList: View {
         }
     }
 
-    /// Mail Pilot keys: Space complete · S set aside · R remind · 1–9 remind in N days · L list · F folder · T tags · Delete
+    /// Mail Pilot keys: Space complete · E archive · S set aside · R remind · 1–9 remind in N days · L list · F folder · T tags
+    /// · U unread · ! spam · I inbox · Delete
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
         let all = sections.flatMap(\.items)
         let chosen = all.filter { selection.contains($0.id) }
@@ -156,6 +170,11 @@ struct MailList: View {
         }
         switch press.characters.lowercased() {
         case "s": run { await model.setAside($0) }
+        case "e": run { await model.archive($0) }
+        case "!": run { await model.spam($0) }
+        case "u":
+            let makeUnread = !chosen.allSatisfy(\.unread)
+            Task { for c in chosen { await model.setUnread(c, makeUnread) } }
         case "r": sheet = .remind
         case "l": sheet = .project
         case "f": sheet = .folder
@@ -272,6 +291,7 @@ struct RowMenu: View {
     var body: some View {
         let targets = selection.contains(conversation.id) ? all.filter { selection.contains($0.id) } : [conversation]
         Button("Complete") { Task { for c in targets { await model.complete(c) } } }
+        Button("Archive") { Task { for c in targets { await model.archive(c) } } }
         Button("Set Aside") { Task { for c in targets { await model.setAside(c) } } }
         Menu("Remind") {
             ForEach(QuickTimes.all, id: \.name) { qt in
@@ -280,6 +300,11 @@ struct RowMenu: View {
             Button("Pick a date…") { selection = Set(targets.map(\.id)); sheet = .remind }
         }
         Button("Move to Inbox") { Task { for c in targets { await model.moveToInbox(c) } } }
+        if targets.allSatisfy(\.unread) {
+            Button("Mark as Read") { Task { for c in targets { await model.setUnread(c, false) } } }
+        } else {
+            Button("Mark as Unread") { Task { for c in targets { await model.setUnread(c, true) } } }
+        }
         Divider()
         Button("Add to project…") { selection = Set(targets.map(\.id)); sheet = .project }
         Button("Tags…") { selection = Set(targets.map(\.id)); sheet = .tags }
@@ -293,6 +318,7 @@ struct RowMenu: View {
         }
         Link("Open in Gmail", destination: conversation.latest.webURL)
         Divider()
+        Button("Report Spam") { Task { for c in targets { await model.spam(c) } } }
         Button("Delete", role: .destructive) { Task { for c in targets { await model.delete(c) } } }
     }
 }
