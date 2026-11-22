@@ -209,24 +209,45 @@ struct Sidebar: View {
                 }
             }
 
-            // One collapsible section per account. Click the account name to open or close it.
-            ForEach(model.accounts) { a in
-                Section(isExpanded: expanded(a.email)) {
-                    if let list = model.folders[a.email], !list.isEmpty {
-                        ForEach(list) { f in
+            // Folders: one row per account. Click it to open or close that account's folders.
+            Section("Folders") {
+                ForEach(model.accounts) { a in
+                    let open = expanded(a.email)
+                    Button {
+                        open.wrappedValue.toggle()
+                        if open.wrappedValue && (model.folders[a.email]?.count ?? 0) <= MailFolder.system(for: a.email).count {
+                            Task { await model.loadFolders(a.email) }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.bold())
+                                .rotationEffect(.degrees(open.wrappedValue ? 90 : 0))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 12)
+                            Circle().fill(Color(hex: a.colorHex)).frame(width: 8, height: 8)
+                            Text(a.email).lineLimit(1).truncationMode(.middle)
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if open.wrappedValue {
+                        ForEach(model.folders[a.email] ?? MailFolder.system(for: a.email)) { f in
                             row(.folder(f.id)) {
                                 Label(f.name, systemImage: f.icon)
-                                    .padding(.leading, CGFloat(f.depth) * 12)
+                                    .padding(.leading, 18 + CGFloat(f.depth) * 12)
                                     .help(f.path)
                             }
                         }
-                    } else {
-                        Text("Loading folders…").font(.caption).foregroundStyle(.secondary)
-                    }
-                } header: {
-                    HStack(spacing: 6) {
-                        Circle().fill(Color(hex: a.colorHex)).frame(width: 8, height: 8)
-                        Text(a.email).lineLimit(1).truncationMode(.middle)
+                        if let err = model.folderErrors[a.email] {
+                            HStack {
+                                Text("Labels didn't load: \(err)").font(.caption2).foregroundStyle(.orange).lineLimit(2)
+                                Button("Retry") { Task { await model.loadFolders(a.email) } }.controlSize(.mini)
+                            }
+                            .padding(.leading, 18)
+                        }
                     }
                 }
             }

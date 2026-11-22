@@ -22,6 +22,10 @@ struct ConversationSection: Identifiable {
 @MainActor
 @Observable
 final class AppModel {
+    /// The one shared copy, so the main window, quick capture and Shortcuts all see the same data.
+    static let shared = AppModel()
+    private var started = false
+
     // Accounts
     var accounts: [Account] = [] { didSet { saveAccounts() } }
 
@@ -35,6 +39,7 @@ final class AppModel {
     var messageCache: [String: [MailMessage]] = [:]   // keyed by "account|threadID"
     var labels: [String: [GLabel]] = [:]               // per account, for the Folder button
     var folders: [String: [MailFolder]] = [:]          // per account, for the sidebar
+    var folderErrors: [String: String] = [:]           // per account, shown in the sidebar if labels can't load
     var currentFolder: MailFolder?                     // set while browsing a folder
     var folderThreads: [MailThread] = []
     var isLoadingFolder = false
@@ -80,14 +85,14 @@ final class AppModel {
     // MARK: - Startup
 
     func start(context: ModelContext) {
-        guard self.context == nil else { return }
-        self.context = context
+        prepareStorage(context)
+        guard !started else { return }
+        started = true
         if let data = UserDefaults.standard.data(forKey: "accounts"),
            let saved = try? JSONDecoder().decode([Account].self, from: data) {
             accounts = saved
         }
         for a in accounts { clients[a.email] = GoogleClient(email: a.email) }
-        loadLocal()
         Notifier.requestPermission()
         Task { await refresh() }
         // Every minute: bring back due reminders. Every 2 minutes: check for new mail.
@@ -105,6 +110,14 @@ final class AppModel {
 
     private func saveAccounts() {
         if let data = try? JSONEncoder().encode(accounts) { UserDefaults.standard.set(data, forKey: "accounts") }
+    }
+
+    /// Opens your saved to-dos, tags and projects. Safe to call more than once.
+    /// Quick capture and Shortcuts use this, since they can run before any window has opened.
+    func prepareStorage(_ context: ModelContext? = nil) {
+        guard self.context == nil else { return }
+        self.context = context ?? PilotStore.container.mainContext
+        loadLocal()
     }
 
     func loadLocal() {
@@ -172,18 +185,18 @@ final class AppModel {
         for a in accounts {
             guard let c = clients[a.email] else { continue }
             let gmail = GmailAPI(client: c)
+            // Folders load first and on their own, so a problem elsewhere can't leave the list empty.
+            await loadFolders(a.email)
             do {
                 let reminderID = try await systemLabel(Config.reminderLabelName, for: a.email)
                 let asideID = try await systemLabel(Config.setAsideLabelName, for: a.email)
                 inbox += try await gmail.threads(labelID: "INBOX")
                 waiting += try await gmail.threads(labelID: reminderID, max: 100)
                 aside += try await gmail.threads(labelID: asideID, max: 100)
-                let allLabels = try await gmail.labels()
-                labels[a.email] = allLabels
-                    .filter { $0.isUserLabel && !$0.name.hasPrefix("Pilot/") }
-                    .sorted { $0.name.lowercased() < $1.name.lowercased() }
-                folders[a.email] = MailFolder.system(for: a.email) + MailFolder.user(allLabels, account: a.email)
-
+            } catch {
+                problems.append("\(a.email) mail: \(error.localizedDescription)")
+            }
+            do {
                 let cal = CalendarAPI(client: c)
                 let cals = try await cal.calendars()
                 calendars[a.email] = cals
@@ -191,7 +204,7 @@ final class AppModel {
                     newEvents += (try? await cal.events(in: entry, from: from, to: to)) ?? []
                 }
             } catch {
-                problems.append("\(a.email): \(error.localizedDescription)")
+                problems.append("\(a.email) calendar: \(error.localizedDescription)")
             }
         }
         inboxThreads = inbox
@@ -230,6 +243,21 @@ final class AppModel {
 
     // MARK: - Folders
 
+    /// Gmail's built-in folders are always listed; your labels are added when they load.
+    func loadFolders(_ email: String) async {
+        if folders[email] == nil { folders[email] = MailFolder.system(for: email) }
+        guard let c = clients[email] else { folderErrors[email] = "Not signed in"; return }
+        do {
+            let allLabels = try await GmailAPI(client: c).labels()
+            labels[email] = allLabels
+                .filter { $0.isUserLabel && !$0.name.hasPrefix("Pilot/") }
+                .sorted { $0.name.lowercased() < $1.name.lowercased() }
+            folders[email] = MailFolder.system(for: email) + MailFolder.user(allLabels, account: email)
+            folderErrors[email] = nil
+        } catch {
+            folderErrors[email] = error.localizedDescription
+        }
+    }
     /// Shows a Gmail folder/label (Inbox, Sent, Trash, your labels…) in the mail list.
     func openFolder(_ folder: MailFolder) async {
         if currentFolder?.id != folder.id { folderThreads = [] }

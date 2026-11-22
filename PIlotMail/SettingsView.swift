@@ -6,12 +6,13 @@ struct SettingsView: View {
         TabView {
             AccountsSettings().tabItem { Label("Accounts", systemImage: "person.crop.circle") }
             AppearanceSettings().tabItem { Label("Appearance", systemImage: "paintpalette") }
+            CaptureSettings().tabItem { Label("Capture", systemImage: "square.and.arrow.down.on.square") }
             TagsSettings().tabItem { Label("Tags", systemImage: "tag") }
             ProjectsSettings().tabItem { Label("Projects", systemImage: "folder") }
             CalendarToggles().padding().tabItem { Label("Calendars", systemImage: "calendar") }
             PrivacySettings().tabItem { Label("Privacy", systemImage: "hand.raised") }
         }
-        .frame(width: 600, height: 520)
+        .frame(width: 640, height: 560)
     }
 }
 
