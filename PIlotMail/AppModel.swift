@@ -61,6 +61,24 @@ final class AppModel {
     var cascadeMonths: Int = max(1, UserDefaults.standard.integer(forKey: "cascadeMonths") == 0 ? 3 : UserDefaults.standard.integer(forKey: "cascadeMonths")) {
         didSet { UserDefaults.standard.set(cascadeMonths, forKey: "cascadeMonths") }
     }
+    /// Calendar events you've ticked off (kept on this Mac).
+    var completedEvents: [String: CompletedEvent] = {
+        guard let data = UserDefaults.standard.data(forKey: "completedEvents"),
+              let list = try? JSONDecoder().decode([CompletedEvent].self, from: data) else { return [:] }
+        return Dictionary(list.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+    }() {
+        didSet {
+            if let data = try? JSONEncoder().encode(Array(completedEvents.values)) {
+                UserDefaults.standard.set(data, forKey: "completedEvents")
+            }
+        }
+    }
+    /// Show events from the calendars set up in Apple's Calendar app (iCloud, Exchange, etc.).
+    var useAppleCalendar = UserDefaults.standard.bool(forKey: "useAppleCalendar") {
+        didSet { UserDefaults.standard.set(useAppleCalendar, forKey: "useAppleCalendar") }
+    }
+    var appleCalendars: [AppleCalendarInfo] = []
+    var appleCalendarStatus = ""
 
     // Your organizing layer (saved on this Mac)
     var metas: [String: ConversationMeta] = [:]
@@ -210,6 +228,7 @@ final class AppModel {
         inboxThreads = inbox
         reminderThreads = waiting
         setAsideThreads = aside
+        newEvents += await loadAppleEvents(from: from, to: to)
         events = newEvents.sorted { $0.start < $1.start }
         lastChecked = Date()
         errorMessage = problems.isEmpty ? nil : problems.joined(separator: "\n")
@@ -239,6 +258,20 @@ final class AppModel {
         lastChecked = Date()
         if !problems.isEmpty { errorMessage = problems.joined(separator: "\n") }
         if let f = currentFolder { await openFolder(f) }
+    }
+
+    // MARK: - Apple Calendar
+
+    func loadAppleEvents(from: Date, to: Date) async -> [CalEvent] {
+        guard useAppleCalendar else { appleCalendars = []; return [] }
+        guard await AppleCalendar.requestAccess() else {
+            appleCalendarStatus = AppleCalendar.statusText
+            return []
+        }
+        appleCalendarStatus = AppleCalendar.statusText
+        AppleCalendar.hideGoogleDuplicatesOnce(&hiddenCalendars)
+        appleCalendars = AppleCalendar.calendars()
+        return AppleCalendar.events(from: from, to: to, hidden: hiddenCalendars)
     }
 
     // MARK: - Folders
@@ -340,14 +373,17 @@ final class AppModel {
         }
     }
 
+    /// To-dos still on your lists (done ones included, crossed out, until you clear them).
+    var liveTodos: [TodoItem] { todos.filter(\.isLive) }
+
     func openTodos(for conversationKey: String) -> [TodoItem] {
         let keys = Set(memberKeys(conversationKey) + [conversationKey])
-        return todos.filter { !$0.done && keys.contains($0.conversationKey ?? "") }
+        return liveTodos.filter { !$0.done && keys.contains($0.conversationKey ?? "") }
     }
 
     func allTodos(for conversationKey: String) -> [TodoItem] {
         let keys = Set(memberKeys(conversationKey) + [conversationKey])
-        return todos.filter { keys.contains($0.conversationKey ?? "") }
+        return liveTodos.filter { keys.contains($0.conversationKey ?? "") }
             .sorted { ($0.done ? 1 : 0, $0.createdAt) < ($1.done ? 1 : 0, $1.createdAt) }
     }
 

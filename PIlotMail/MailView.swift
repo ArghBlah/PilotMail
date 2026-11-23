@@ -10,25 +10,26 @@ struct MailView: View {
     @Environment(AppModel.self) private var model
     @State private var selection: Set<String> = []
     @State private var sheet: ActionSheet?
-    @State private var showTodos = true
+    @AppStorage("showThreadTodos") private var showTodos = true
+    // Column widths only change when you drag a divider, and are remembered between launches.
+    @AppStorage("mailListWidth") private var listWidth: Double = 380
+    @AppStorage("todoPanelWidth") private var todoWidth: Double = 290
 
     var body: some View {
         let sections = model.mailSections()
         let all = sections.flatMap(\.items)
         let selected = all.filter { selection.contains($0.id) }
 
-        HSplitView {
+        HStack(spacing: 0) {
             MailList(sections: sections, selection: $selection, sheet: $sheet)
-                .frame(minWidth: 320, idealWidth: 380, maxWidth: 520)
+                .frame(width: listWidth)
+
+            ColumnDivider(width: $listWidth, range: 280...640, growsRight: true)
 
             Group {
                 if selected.count == 1, let c = selected.first {
                     ThreadView(conversation: c, sheet: $sheet)
                         .id(c.id)
-                        .inspector(isPresented: $showTodos) {
-                            ThreadTodos(conversation: c)
-                                .inspectorColumnWidth(min: 240, ideal: 290, max: 380)
-                        }
                 } else if selected.count > 1 {
                     MultiSelection(conversations: selected) { selection = [] }
                 } else {
@@ -37,7 +38,21 @@ struct MailView: View {
                                            description: Text("Tip: ⌘-click several conversations to merge them."))
                 }
             }
-            .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+
+            if showTodos {
+                ColumnDivider(width: $todoWidth, range: 220...420, growsRight: false)
+                Group {
+                    if selected.count == 1, let c = selected.first {
+                        ThreadTodos(conversation: c).id(c.id)
+                    } else {
+                        ContentUnavailableView("To-dos", systemImage: "checklist",
+                                               description: Text("Open a conversation to see and add its to-dos."))
+                    }
+                }
+                .frame(width: todoWidth)
+                .frame(maxHeight: .infinity, alignment: .top)
+            }
         }
         .toolbar {
             ToolbarItem {
@@ -383,5 +398,36 @@ enum QuickTimes {
         list.append(("In 1 week", at(9, daysAhead: 7)))
         list.append(("In a month", cal.date(byAdding: .month, value: 1, to: at(9, daysAhead: 0))!))
         return list
+    }
+}
+
+/// A thin draggable line between columns. Widths only change when you drag it.
+struct ColumnDivider: View {
+    @Binding var width: Double
+    let range: ClosedRange<Double>
+    /// True if dragging right makes the column on the left wider; false for a column on the right.
+    let growsRight: Bool
+    @State private var startWidth: Double?
+
+    var body: some View {
+        Rectangle()
+            .fill(Color(nsColor: .separatorColor))
+            .frame(width: 1)
+            .padding(.horizontal, 3)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { g in
+                        let start = startWidth ?? width
+                        if startWidth == nil { startWidth = width }
+                        let delta = growsRight ? g.translation.width : -g.translation.width
+                        width = min(max(start + delta, range.lowerBound), range.upperBound)
+                    }
+                    .onEnded { _ in startWidth = nil }
+            )
+            .help("Drag to resize")
     }
 }

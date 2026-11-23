@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 
 enum SidebarItem: Hashable {
-    case mail, todos, calendar, project(String), tag(String), folder(String)
+    case mail, todos, calendar, archive, project(String), tag(String), folder(String)
 
     /// Which of the three main areas this belongs to (for the switcher at the top of the window).
     var area: AppMode {
@@ -27,7 +27,7 @@ struct ContentView: View {
         @Bindable var model = model
         NavigationSplitView {
             Sidebar(selection: $sidebar)
-                .navigationSplitViewColumnWidth(min: 200, ideal: 240)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 360)
         } detail: {
             detail
                 .id(current)   // build each area fresh, so switching back always works
@@ -76,6 +76,10 @@ struct ContentView: View {
                 .labelStyle(.titleAndIcon)
                 .keyboardShortcut("r", modifiers: [.command])
                 .help(lastCheckedText + " · ⌘R checks mail, ⇧⌘R refreshes everything")
+                Button { model.clearCompleted() } label: { Label("Clear Completed", systemImage: "checkmark.circle.badge.xmark") }
+                    .disabled(model.completedToClear == 0)
+                    .keyboardShortcut("k", modifiers: [.command, .option])
+                    .help("Clear Completed (⌥⌘K): moves crossed-out items to Completed & Deleted, where you can restore them")
                 Button { Task { await model.refresh() } } label: { Label("Refresh everything", systemImage: "arrow.clockwise") }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                 Button { openWindow(value: ComposeDraft.new(from: model.includedAccounts.first?.email ?? model.accounts.first?.email ?? "")) } label: {
@@ -128,6 +132,7 @@ struct ContentView: View {
         case .mail: MailView()
         case .todos: TodoDashboard(projectID: nil, tagID: nil)
         case .calendar: CascadeView()
+        case .archive: ArchiveView()
         case .project(let id): TodoDashboard(projectID: id, tagID: nil)
         case .tag(let id): TodoDashboard(projectID: nil, tagID: id)
         case .folder(let id):
@@ -182,11 +187,17 @@ struct Sidebar: View {
     var body: some View {
         @Bindable var model = model
         List {
+            Section {
+                row(.archive) {
+                    Label("Completed & Deleted", systemImage: "archivebox")
+                }
+            }
+
             Section("Projects") {
                 ForEach(model.projects.filter { !$0.archived }) { p in
                     row(.project(p.id)) {
                         Label { Text(p.name) } icon: { Image(systemName: "folder.fill").foregroundStyle(Color(hex: p.colorHex)) }
-                            .badge(model.todos.filter { !$0.done && $0.projectID == p.id }.count)
+                            .badge(model.liveTodos.filter { !$0.done && $0.projectID == p.id }.count)
                     }
                     .contextMenu { Button("Delete project", role: .destructive) { model.deleteProject(p) } }
                 }

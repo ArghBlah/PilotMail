@@ -106,8 +106,10 @@ final class QuickCapture {
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             panel = p
         }
-        panel?.contentView = NSHostingView(rootView: view)
-        panel?.setContentSize(NSSize(width: 520, height: 300))
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = [.preferredContentSize]   // the box grows/shrinks with its contents
+        panel?.contentView = host
+        panel?.setContentSize(host.fittingSize)
         panel?.center()
         panel?.makeKeyAndOrderFront(nil)
     }
@@ -134,6 +136,8 @@ struct QuickCaptureView: View {
     @State private var projectID: String?
     @State private var usingCopied = false
     @State private var writing = false
+    @State private var customOpen = false
+    @State private var customDate = QuickTimes.morning(daysAhead: 1)
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -167,24 +171,47 @@ struct QuickCaptureView: View {
                 }
             }
 
+            // Two short rows, so nothing can push the box wider than it is.
             HStack(spacing: 10) {
+                Text("Priority").font(.callout).foregroundStyle(.secondary).frame(width: 56, alignment: .leading)
                 Picker("", selection: $priority) {
                     ForEach(Priority.allCases) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 190)
-                Menu {
-                    ForEach(QuickTimes.all, id: \.name) { qt in Button(qt.name) { due = qt.date } }
-                    if due != nil { Divider(); Button("No due date") { due = nil } }
-                } label: {
-                    Label(due.map { "Due \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "Due…", systemImage: "flag")
-                }
-                .fixedSize()
+                .labelsHidden()
+                .frame(width: 200)
+                Spacer(minLength: 0)
                 Picker("", selection: $projectID) {
                     Text("No project").tag(String?.none)
                     ForEach(model.projects.filter { !$0.archived }) { Text($0.name).tag(Optional($0.id)) }
                 }
-                .frame(width: 140)
+                .labelsHidden()
+                .frame(width: 150)
+            }
+
+            HStack(spacing: 10) {
+                Text("Due").font(.callout).foregroundStyle(.secondary).frame(width: 56, alignment: .leading)
+                Menu {
+                    ForEach(QuickTimes.all, id: \.name) { qt in Button(qt.name) { due = qt.date; customOpen = false } }
+                    Divider()
+                    Button("Custom…") {
+                        customDate = due ?? QuickTimes.morning(daysAhead: 1)
+                        customOpen = true
+                    }
+                    if due != nil { Divider(); Button("No due date") { due = nil; customOpen = false } }
+                } label: {
+                    Text(due.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "None")
+                        .lineLimit(1)
+                }
+                .frame(width: 200)
+                if customOpen {
+                    DatePicker("", selection: $customDate)
+                        .labelsHidden()
+                        .datePickerStyle(.field)
+                        .onChange(of: customDate) { due = customDate }
+                        .onAppear { due = customDate }
+                }
+                Spacer(minLength: 0)
             }
 
             HStack {
@@ -197,7 +224,8 @@ struct QuickCaptureView: View {
             }
         }
         .padding(18)
-        .frame(width: 520)
+        .frame(width: 520, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear { focused = true }
     }
 
@@ -232,7 +260,7 @@ struct AddPilotTodoIntent: AppIntent {
     static var title: LocalizedStringResource = "Add Pilot To-do"
     static var description = IntentDescription("Adds a to-do to Pilot Mail. Long text is kept in the notes and summarized into a short title.")
 
-    @Parameter(title: "Text") var text: String
+    @Parameter(title: "Text") var text: String?
     @Parameter(title: "Due date") var due: Date?
 
     static var parameterSummary: some ParameterSummary {
@@ -243,8 +271,13 @@ struct AddPilotTodoIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let model = AppModel.shared
         model.prepareStorage()
-        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return .result(dialog: "There was no text to add.") }
+        let clean = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // No text came through (e.g. the Text field was left as a placeholder): open the capture box instead.
+        guard !clean.isEmpty else {
+            QuickCapture.shared.show()
+            return .result(dialog: "No text was passed in, so I opened the quick to-do box.")
+        }
+
         var title = clean
         var notes = ""
         if clean.count > 90 || clean.contains("\n") {
@@ -300,8 +333,8 @@ struct CaptureSettings: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("1. Open the **Shortcuts** app and click **+** to make a new shortcut.")
                     Text("2. Search the actions for **Add Pilot To-do** and add it.")
-                    Text("3. Click the **ⓘ** (Details) button and tick **Use as Quick Action** and **Services Menu**.")
-                    Text("4. At the top, set it to receive **Text** from **Quick Actions**, then set the action's Text to **Shortcut Input**.")
+                    Text("3. Click the **⚙︎ gear** (or **ⓘ**) at the top right and tick **Use as Quick Action** and **Services Menu**.")
+                    Text("4. Set it to receive **Text** from **Quick Actions**. Then click the blue **Text** inside the Pilot action and choose **Shortcut Input**. This step matters: if it still says “Text”, nothing gets passed in.")
                     Text("5. Name it **Add to Pilot To-dos**.")
                     Text("Now select text in Messages, Slack or anywhere, right-click, and choose **Services → Add to Pilot To-dos**.")
                         .padding(.top, 4)

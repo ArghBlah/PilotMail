@@ -137,14 +137,25 @@ struct CascadeView: View {
     private func entries(now: Date) -> [CascadeEntry] {
         let startOfToday = Calendar.current.startOfDay(for: now)
         let horizon = Calendar.current.date(byAdding: .month, value: model.cascadeMonths, to: startOfToday) ?? now
-        let included = Set(model.includedAccounts.map(\.email))
+        var included = Set(model.includedAccounts.map(\.email))
+        if model.useAppleCalendar { included.insert(AppleCalendar.accountKey) }
         var out: [CascadeEntry] = model.events.compactMap { ev in
-            guard included.contains(ev.account) else { return nil }
+            guard included.contains(ev.account), !model.isCleared(ev) else { return nil }
             if ev.allDay && allDayStyle == .hidden { return nil }
-            let keep = ev.end > now || (keepFinished && ev.end >= startOfToday && !ev.allDay)
+            // Ticked-off events stay (crossed out) until you clear them.
+            let keep = ev.end > now || model.isCompleted(ev) || (keepFinished && ev.end >= startOfToday && !ev.allDay)
             return keep ? CascadeEntry(id: "e|\(ev.id)", start: ev.start, end: ev.end, allDay: ev.allDay, kind: .event(ev)) : nil
         }
-        for t in model.todos where !t.done {
+        for t in model.liveTodos {
+            if t.done {
+                // Finished to-dos show once, crossed out, until you clear them.
+                if showDue, let d = t.dueDate {
+                    out.append(CascadeEntry(id: "d|\(t.id)", start: d, end: d, allDay: false, kind: .due(t)))
+                } else if showReminders, let r = t.remindAt {
+                    out.append(CascadeEntry(id: "r|\(t.id)", start: r, end: r, allDay: false, kind: .reminder(t)))
+                }
+                continue
+            }
             // Due dates stay visible once overdue, so nothing slips away.
             if showDue, let d = t.dueDate, d <= horizon {
                 out.append(CascadeEntry(id: "d|\(t.id)", start: d, end: d, allDay: false, kind: .due(t)))
@@ -176,8 +187,9 @@ struct CascadeTodoRow: View {
     let edit: () -> Void
 
     var body: some View {
-        let overdue = !isReminder && date < now
-        let color: Color = isReminder ? .purple : (overdue ? .red : .orange)
+        let done = todo.done
+        let overdue = !isReminder && date < now && !done
+        let color: Color = done ? .secondary : (isReminder ? .purple : (overdue ? .red : .orange))
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .trailing, spacing: 0) {
                 if firstOfDay { Text(dayLabel).font(.caption.bold()) }
@@ -187,20 +199,21 @@ struct CascadeTodoRow: View {
 
             HStack(alignment: .top, spacing: 8) {
                 Button { model.toggleDone(todo) } label: {
-                    Image(systemName: "circle").font(.title3).foregroundStyle(color)
+                    Image(systemName: done ? "checkmark.circle.fill" : "circle").font(.title3)
+                        .foregroundStyle(done ? Color.green : color)
                 }
                 .buttonStyle(.plain)
-                .help("Mark done")
+                .help(done ? "Mark not done" : "Mark done")
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Image(systemName: isReminder ? "bell.fill" : "flag.fill").foregroundStyle(color).font(.caption)
-                        Text(isReminder ? "Reminder" : (overdue ? "Overdue" : "Due"))
+                        Text(done ? "Done" : (isReminder ? "Reminder" : (overdue ? "Overdue" : "Due")))
                             .font(.caption.bold()).foregroundStyle(color)
                         PriorityBadge(priority: todo.priority)
-                        Text(todo.title).lineLimit(2)
+                        Text(todo.title).lineLimit(2).strikethrough(done)
                         Spacer()
-                        Text(relative).font(.caption).foregroundStyle(overdue ? .red : .secondary)
+                        if !done { Text(relative).font(.caption).foregroundStyle(overdue ? .red : .secondary) }
                     }
                     HStack(spacing: 4) {
                         if let p = model.project(todo.projectID) {
@@ -224,12 +237,13 @@ struct CascadeTodoRow: View {
                 RoundedRectangle(cornerRadius: 8)
                     .strokeBorder(color.opacity(0.7), style: isReminder ? StrokeStyle(lineWidth: 1.5, dash: [5, 4]) : StrokeStyle(lineWidth: 1))
             }
+            .opacity(done ? 0.5 : 1)
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: edit)
         .contextMenu {
             Button("Edit…", action: edit)
-            Button("Mark done") { model.toggleDone(todo) }
+            Button(done ? "Mark not done" : "Mark done") { model.toggleDone(todo) }
             if !todo.conversationTitle.isEmpty { Button("Open conversation") { model.open(todo) } }
         }
     }
@@ -281,7 +295,8 @@ struct CascadeRow: View {
 
     var body: some View {
         let color = Color(hex: event.calendarColor)
-        let happening = !event.allDay && event.start <= now && event.end > now
+        let done = model.isCompleted(event)
+        let happening = !event.allDay && event.start <= now && event.end > now && !done
         let finished = event.end <= now
         HStack(alignment: .top, spacing: 10) {
             // Date column (bold on the first event of each day)
@@ -296,15 +311,27 @@ struct CascadeRow: View {
             .frame(width: 92, alignment: .trailing)
 
             HStack(alignment: .top, spacing: 8) {
+                // Tick off any event, even plain calendar items. Only saved on this Mac.
+                Button { model.toggleCompleted(event) } label: {
+                    Image(systemName: done ? "checkmark.square.fill" : "square")
+                        .font(compact ? .body : .title3)
+                        .foregroundStyle(done ? Color.green : .secondary)
+                }
+                .buttonStyle(.plain)
+                .help(done ? "Mark not done" : "Mark done")
                 if colorStyle == .bar {
                     RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 4)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
                         Text(event.title).font(compact ? .callout : .body.weight(.medium)).lineLimit(1)
+                            .strikethrough(done)
                         if event.allDay { Text("all day").font(.caption2).foregroundStyle(.secondary) }
+                        if event.account == AppleCalendar.accountKey {
+                            Image(systemName: "apple.logo").font(.caption2).foregroundStyle(.secondary).help("Apple Calendar")
+                        }
                         Spacer()
-                        Text(relative).font(.caption).foregroundStyle(happening ? .red : .secondary)
+                        Text(done ? "done" : relative).font(.caption).foregroundStyle(happening ? .red : .secondary)
                     }
                     if !compact {
                         HStack(spacing: 8) {
@@ -327,7 +354,7 @@ struct CascadeRow: View {
                     .fill(colorStyle == .tint ? color.opacity(0.14) : Color(nsColor: .controlBackgroundColor))
             }
             .overlay { if happening { HappeningBand(color: color) } }
-            .opacity(finished ? 0.45 : 1)
+            .opacity(done ? 0.5 : (finished ? 0.45 : 1))
         }
         .contentShape(Rectangle())
     }
@@ -379,28 +406,52 @@ struct HappeningBand: View {
 }
 
 /// Per-calendar show/hide switches (also in Settings).
+/// Per-calendar show/hide switches (also in Settings), plus the Apple Calendar connection.
 struct CalendarToggles: View {
     @Environment(AppModel.self) private var model
+
     var body: some View {
+        @Bindable var model = model
         VStack(alignment: .leading, spacing: 10) {
             ForEach(model.accounts) { a in
                 Text(a.email).font(.caption.bold()).foregroundStyle(.secondary)
                 ForEach(model.calendars[a.email] ?? [], id: \.id) { cal in
-                    let key = "\(a.email)|\(cal.id)"
-                    Toggle(isOn: Binding(
-                        get: { !model.hiddenCalendars.contains(key) },
-                        set: { show in
-                            if show { model.hiddenCalendars.remove(key) } else { model.hiddenCalendars.insert(key) }
-                            Task { await model.refresh() }
-                        })) {
-                        HStack {
-                            Circle().fill(Color(hex: cal.backgroundColor ?? "#888888")).frame(width: 10, height: 10)
-                            Text(cal.name).lineLimit(1)
-                        }
-                    }
-                    .toggleStyle(.checkbox)
+                    toggle(key: "\(a.email)|\(cal.id)", name: cal.name, color: cal.backgroundColor ?? "#888888")
+                }
+            }
+            Divider()
+            Toggle(isOn: $model.useAppleCalendar) {
+                Label("Show Apple Calendar (iCloud, Exchange and others)", systemImage: "apple.logo")
+            }
+            .toggleStyle(.checkbox)
+            .onChange(of: model.useAppleCalendar) { Task { await model.refresh() } }
+            if model.useAppleCalendar {
+                if !model.appleCalendarStatus.isEmpty && model.appleCalendarStatus != "Connected" {
+                    Text(model.appleCalendarStatus).font(.caption).foregroundStyle(.orange)
+                }
+                ForEach(model.appleCalendars) { cal in
+                    toggle(key: "\(AppleCalendar.accountKey)|\(cal.id)", name: "\(cal.title)  ·  \(cal.source)", color: cal.colorHex)
+                }
+                if model.appleCalendars.contains(where: { $0.source.lowercased().contains("google") }) {
+                    Text("Google calendars that also appear in Apple Calendar start hidden here so nothing shows twice.")
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
             }
         }
+    }
+
+    private func toggle(key: String, name: String, color: String) -> some View {
+        Toggle(isOn: Binding(
+            get: { !model.hiddenCalendars.contains(key) },
+            set: { show in
+                if show { model.hiddenCalendars.remove(key) } else { model.hiddenCalendars.insert(key) }
+                Task { await model.refresh() }
+            })) {
+            HStack {
+                Circle().fill(Color(hex: color)).frame(width: 10, height: 10)
+                Text(name).lineLimit(1)
+            }
+        }
+        .toggleStyle(.checkbox)
     }
 }

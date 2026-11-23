@@ -21,7 +21,7 @@ struct EventEditor: View {
             if event == nil {
                 Picker("Calendar", selection: $calendarKey) {
                     ForEach(model.editableCalendars) { pair in
-                        Text("\(pair.cal.name)  (\(pair.account))").tag("\(pair.account)|\(pair.cal.id)")
+                        Text("\(pair.cal.name)  (\(pair.accountLabel))").tag("\(pair.account)|\(pair.cal.id)")
                     }
                 }
             }

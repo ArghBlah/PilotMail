@@ -262,13 +262,6 @@ extension AppModel {
         scheduleTodo(t)
     }
 
-    func deleteTodo(_ t: TodoItem) {
-        Notifier.cancel(id: "todo-remind|\(t.id)")
-        Notifier.cancel(id: "todo-due|\(t.id)")
-        todos.removeAll { $0.id == t.id }
-        context?.delete(t)
-        save()
-    }
 
     func scheduleTodo(_ t: TodoItem) {
         if let r = t.remindAt, !t.done {
@@ -372,14 +365,31 @@ extension AppModel {
         let account: String
         let cal: CalListEntry
         var id: String { "\(account)|\(cal.id)" }
+        var accountLabel: String { account == AppleCalendar.accountKey ? "Apple Calendar" : account }
     }
 
     var editableCalendars: [EditableCalendar] {
-        accounts.flatMap { a in (calendars[a.email] ?? []).filter(\.canEdit).map { EditableCalendar(account: a.email, cal: $0) } }
+        let google = accounts.flatMap { a in
+            (calendars[a.email] ?? []).filter(\.canEdit).map { EditableCalendar(account: a.email, cal: $0) }
+        }
+        let apple = appleCalendars.filter(\.editable).map { c in
+            EditableCalendar(account: AppleCalendar.accountKey,
+                             cal: CalListEntry(id: c.id, summary: "\(c.title) (\(c.source))", summaryOverride: nil,
+                                               backgroundColor: c.colorHex, accessRole: "owner", selected: nil))
+        }
+        return google + apple
     }
 
     func saveEvent(account: String, calendarID: String, eventID: String?, title: String,
                    start: Date, end: Date, allDay: Bool, location: String, notes: String) async {
+        if account == AppleCalendar.accountKey {
+            do {
+                try AppleCalendar.save(calendarID: calendarID, eventID: eventID, title: title, start: start, end: end,
+                                       allDay: allDay, location: location, notes: notes)
+                await refresh()
+            } catch { errorMessage = "Apple Calendar: \(error.localizedDescription)" }
+            return
+        }
         guard let c = clients[account] else { return }
         let body = CalendarAPI.body(title: title, start: start, end: end, allDay: allDay, location: location, notes: notes)
         do {
@@ -390,10 +400,81 @@ extension AppModel {
     }
 
     func deleteEvent(_ ev: CalEvent) async {
-        guard let c = clients[ev.account] else { return }
         do {
-            try await CalendarAPI(client: c).delete(calendarID: ev.calendarID, eventID: ev.eventID)
+            if ev.account == AppleCalendar.accountKey {
+                try AppleCalendar.delete(eventID: ev.eventID)
+            } else {
+                guard let c = clients[ev.account] else { return }
+                try await CalendarAPI(client: c).delete(calendarID: ev.calendarID, eventID: ev.eventID)
+            }
             events.removeAll { $0.id == ev.id }
         } catch { errorMessage = error.localizedDescription }
     }
+
+    // MARK: - Ticking off calendar events
+
+    func isCompleted(_ ev: CalEvent) -> Bool { completedEvents["e|\(ev.id)"] != nil }
+
+    func toggleCompleted(_ ev: CalEvent) {
+        let key = "e|\(ev.id)"
+        if completedEvents[key] != nil { completedEvents[key] = nil }
+        else {
+            completedEvents[key] = CompletedEvent(key: key, title: ev.title, start: ev.start,
+                                                  calendarName: ev.calendarName, completedAt: Date())
+        }
+    }
+
+    // MARK: - Completed & deleted to-dos
+
+    /// Deleting is reversible: the to-do moves to Recently Deleted.
+    func deleteTodo(_ t: TodoItem) {
+        Notifier.cancel(id: "todo-remind|\(t.id)")
+        Notifier.cancel(id: "todo-due|\(t.id)")
+        t.deletedAt = Date()
+        save()
+    }
+
+    /// Brings back a deleted or cleared to-do.
+    func restore(_ t: TodoItem) {
+        t.deletedAt = nil
+        t.clearedAt = nil
+        save()
+        scheduleTodo(t)
+    }
+
+    /// Removes it for good (only from Recently Deleted).
+    func deleteForever(_ t: TodoItem) {
+        todos.removeAll { $0.id == t.id }
+        context?.delete(t)
+        save()
+    }
+
+    func emptyRecentlyDeleted() {
+        for t in todos where t.deletedAt != nil { context?.delete(t) }
+        todos.removeAll { $0.deletedAt != nil }
+        save()
+    }
+
+    /// How many finished items are still showing (crossed out) in your lists and the Cascade.
+    var completedToClear: Int {
+        todos.filter { $0.isLive && $0.done }.count + completedEvents.values.filter { $0.clearedAt == nil }.count
+    }
+
+    /// "Clear Completed": moves crossed-out items to the Completed list, where you can look back or restore them.
+    func clearCompleted() {
+        let now = Date()
+        for t in todos where t.isLive && t.done { t.clearedAt = now }
+        save()
+        var updated = completedEvents
+        for (k, v) in updated where v.clearedAt == nil { updated[k]?.clearedAt = now }
+        completedEvents = updated
+    }
+
+    /// Puts a cleared calendar tick back in the Cascade (or un-ticks it entirely).
+    func restoreEvent(_ key: String, untick: Bool) {
+        if untick { completedEvents[key] = nil } else { completedEvents[key]?.clearedAt = nil }
+    }
+
+    /// Ticked-off events stay in the Cascade until cleared.
+    func isCleared(_ ev: CalEvent) -> Bool { completedEvents["e|\(ev.id)"]?.clearedAt != nil }
 }

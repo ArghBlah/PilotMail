@@ -9,7 +9,7 @@ struct SettingsView: View {
             CaptureSettings().tabItem { Label("Capture", systemImage: "square.and.arrow.down.on.square") }
             TagsSettings().tabItem { Label("Tags", systemImage: "tag") }
             ProjectsSettings().tabItem { Label("Projects", systemImage: "folder") }
-            CalendarToggles().padding().tabItem { Label("Calendars", systemImage: "calendar") }
+            ScrollView { CalendarToggles().padding() }.tabItem { Label("Calendars", systemImage: "calendar") }
             PrivacySettings().tabItem { Label("Privacy", systemImage: "hand.raised") }
         }
         .frame(width: 640, height: 560)

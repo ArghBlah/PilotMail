@@ -232,6 +232,7 @@ struct TodoRow: View {
             }
             Spacer(minLength: 0)
         }
+        .opacity(todo.done ? 0.5 : 1)
         .contentShape(Rectangle())
         .onTapGesture(count: 2, perform: edit)
         .contextMenu {
@@ -334,7 +335,7 @@ struct TodoDashboard: View {
     let tagID: String?
     @AppStorage("todoGrouping") private var grouping: TodoGrouping = .due
     @AppStorage("todoSort") private var sort: TodoSort = .due
-    @State private var showDone = false
+    @AppStorage("hideDoneTodos") private var hideDone = false
     @State private var filter = ""
     @State private var quick = ""
     @State private var editing: TodoDraft?
@@ -367,7 +368,11 @@ struct TodoDashboard: View {
                         .fixedSize()
                     Picker("Sort", selection: $sort) { ForEach(TodoSort.allCases) { Text($0.rawValue).tag($0) } }
                         .fixedSize()
-                    Toggle("Show done", isOn: $showDone).toggleStyle(.checkbox)
+                    Toggle("Hide done", isOn: $hideDone).toggleStyle(.checkbox)
+                        .help("Done to-dos stay crossed out until you clear them. Tick this to hide them for now.")
+                    Button { model.clearCompleted() } label: { Label("Clear completed (\(model.completedToClear))", systemImage: "checkmark.circle.badge.xmark") }
+                        .disabled(model.completedToClear == 0)
+                        .help("Moves crossed-out items to the Completed list, where you can look back or restore them")
                     Spacer()
                     TextField("Filter (AND, OR, NOT)", text: $filter).textFieldStyle(.roundedBorder).frame(width: 220)
                 }
@@ -416,10 +421,10 @@ struct TodoDashboard: View {
     }
 
     private var filtered: [TodoItem] {
-        var list = model.todos
+        var list = model.liveTodos
         if let projectID { list = list.filter { $0.projectID == projectID } }
         if let tagID { list = list.filter { $0.tagIDs.contains(tagID) } }
-        if !showDone { list = list.filter { !$0.done } }
+        if hideDone { list = list.filter { !$0.done } }
         if let expr = SearchExpr.parse(filter) {
             list = list.filter { t in
                 let tagNames = t.tagIDs.compactMap { model.tag($0)?.name }.joined(separator: " ")

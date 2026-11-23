@@ -34,7 +34,9 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - TodoViews: to-do editor, per-conversation panel, dashboard. ComposeView: writing mail
 - CascadeView, EventEditor: calendar (cascade also shows to-do due dates + reminders). SettingsView: settings. SearchQuery: AND/OR/NOT. TaskWriter: on-device AI
 - Theme: appearance (system/light/dark), preset color schemes, custom accent
-- QuickCapture: global hotkey (Carbon, default ⌃⌥T), floating capture box, "Add Pilot To-do" Shortcuts action, open-at-login
+- QuickCapture: global hotkey (Carbon, default ⌃⌥T), floating capture box (with Custom date), "Add Pilot To-do" Shortcuts action, open-at-login
+- AppleCalendar: EventKit (Apple Calendar app calendars), account key "apple"
+- ArchiveView: Completed & Recently Deleted (restore, delete for good)
 
 ## Decisions
 - Email HTML: JavaScript off, remote content blocked until "Load images", links open in browser
@@ -45,6 +47,10 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - AppModel.shared + PilotStore.container are shared so quick capture and Shortcuts work before a window opens
 - Right-click capture is a user-made Shortcut (Quick Action → Services) calling AddPilotTodoIntent; no Info.plist editing needed
 - To-do suggestions: Apple on-device model only; fallback is a simple rule
+- Done items stay crossed out + faded until "Clear Completed" (⌥⌘K); then they move to Completed. Deleting a to-do is soft (Recently Deleted)
+- Ticking off calendar events is local only (stored in UserDefaults "completedEvents"); Google/Apple events are unchanged
+- Mail view columns are fixed widths (saved) changed only by dragging the dividers; no HSplitView/inspector
+- Apple Calendar needs: App Sandbox → Calendar, and Info "Privacy - Calendars Full Access Usage Description"
 
 ## Known limits / ideas for later
 - Reminders only fire while the app is running
@@ -58,6 +64,7 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - v2.1: UTF-8 text fix, Check Mail button, Archive/Spam/Unread, Folders sidebar, Mail/To-dos/Calendar switcher fix
 - v2.2: one switcher (toolbar), working folder lists, to-dos in the Cascade, Appearance settings and color themes
 - v2.3: quick capture (hotkey, copied text, Shortcuts action, right-click via Quick Action), open at login, folder list fix
+- v2.4: quick capture layout fix + Custom date, tick off calendar events, done items stay crossed out, Clear Completed, Completed & Recently Deleted, Apple Calendar, fixed column widths
 
 ## Ideas under discussion
 - (Built in v2.3) Capture to-dos from other apps via hotkey, copied text, Shortcuts action

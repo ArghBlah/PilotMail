@@ -48,6 +48,8 @@ final class TodoItem {
     var remindAt: Date?
     var done: Bool = false
     var doneAt: Date?
+    var clearedAt: Date?     // "Clear completed" moves done items to the Completed list
+    var deletedAt: Date?     // deleting moves it to Recently Deleted, where it can be restored
     var tagIDs: [String] = []
     var projectID: String?
     var conversationKey: String?    // which conversation it belongs to
@@ -65,6 +67,19 @@ final class TodoItem {
         set { priorityRaw = newValue.rawValue }
     }
     var isOverdue: Bool { !done && (dueDate ?? .distantFuture) < Date() }
+    /// Still on your lists (not cleared away, not deleted). Done items stay visible, crossed out, until you clear them.
+    var isLive: Bool { clearedAt == nil && deletedAt == nil }
+}
+
+/// A calendar event you've ticked off. Google and Apple calendars have no "done", so this lives on this Mac.
+struct CompletedEvent: Codable, Hashable, Identifiable {
+    var id: String { key }
+    let key: String          // the event's id in the app
+    let title: String
+    let start: Date
+    let calendarName: String
+    var completedAt: Date
+    var clearedAt: Date?
 }
 
 /// What you've done with a conversation: reminder, set aside, complete, project, tags, notes.
