@@ -1,8 +1,518 @@
-//
-//  FocusViews.swift
-//  PIlotMail
-//
-//  Created by Erik Sebellin-Ross on 11/23/26.
-//
+import SwiftUI
+import AppKit
 
-import Foundation
+/// "Just one thing": covers the window and shows only what to do now.
+struct FocusView: View {
+    @Environment(AppModel.self) private var model
+    @State private var focus = PilotFocus.shared
+
+    var body: some View {
+        @Bindable var focus = focus
+        VStack(spacing: 0) {
+            HStack {
+                Picker("", selection: $focus.mode) {
+                    ForEach(PilotFocus.FocusMode.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 300)
+                Spacer()
+                TimeContext()
+                Spacer()
+                Button { focus.close() } label: { Label("Leave focus", systemImage: "xmark.circle") }
+                    .keyboardShortcut(.cancelAction)
+                    .help("Leave focus mode (Esc)")
+            }
+            .padding(14)
+            Divider()
+
+            HStack(alignment: .top, spacing: 0) {
+                Group {
+                    switch focus.mode {
+                    case .todo: TodoFocusPane()
+                    case .email: EmailFocusPane()
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                Divider()
+                VStack(alignment: .leading, spacing: 16) {
+                    TimerPanel()
+                    Divider()
+                    DoneTodayList(compact: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(16)
+                .frame(width: 290)
+            }
+        }
+        .themedBackground()
+    }
+}
+
+/// "Standup in 47 min" — so time doesn't sneak up on you.
+struct TimeContext: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+            HStack(spacing: 6) {
+                if let now = model.currentEvent {
+                    Image(systemName: "calendar.badge.clock").foregroundStyle(.orange)
+                    Text("Now: **\(now.title)** until \(now.end.formatted(date: .omitted, time: .shortened))")
+                } else if let next = model.nextEvent {
+                    let mins = Int(next.start.timeIntervalSince(ctx.date) / 60)
+                    Image(systemName: "calendar").foregroundStyle(mins <= 15 ? .orange : .secondary)
+                    if Calendar.current.isDateInToday(next.start) {
+                        Text("**\(next.title)** in \(mins < 60 ? "\(mins) min" : duration(TimeInterval(mins * 60)))")
+                    } else {
+                        Text("Nothing else on your calendar today")
+                    }
+                } else {
+                    Text("Nothing else on your calendar today").foregroundStyle(.secondary)
+                }
+            }
+            .font(.callout)
+        }
+    }
+}
+
+// MARK: - One to-do
+
+struct TodoFocusPane: View {
+    @Environment(AppModel.self) private var model
+    @State private var focus = PilotFocus.shared
+    @State private var editingNote = false
+
+    private var queue: [TodoItem] { model.focusQueue(skipping: focus.skipped) }
+    private var current: TodoItem? {
+        if let t = model.todo(id: focus.currentTodoID), !t.done, t.isLive { return t }
+        return queue.first
+    }
+
+    var body: some View {
+        Group {
+            if let t = current {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if !t.resumeNote.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label("Where you left off", systemImage: "bookmark.fill").font(.caption.bold()).foregroundStyle(.orange)
+                                Text(t.resumeNote).font(.title3)
+                                if let d = t.resumeNoteAt {
+                                    Text(d.formatted(.relative(presentation: .named))).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                        }
+
+                        Text(t.title).font(.system(size: 30, weight: .bold)).textSelection(.enabled)
+
+                        HStack(spacing: 6) {
+                            PriorityBadge(priority: t.priority)
+                            if let d = t.dueDate {
+                                Chip(text: "Due \(d.formatted(date: .abbreviated, time: .shortened))", color: t.isOverdue ? .red : .orange, icon: "flag.fill")
+                            }
+                            if let p = model.project(t.projectID) {
+                                Chip(text: p.name, color: Color(hex: p.colorHex), icon: "folder.fill")
+                            }
+                            if t.focusSeconds >= 60 {
+                                Chip(text: "\(duration(t.focusSeconds)) so far", color: .purple, icon: "timer")
+                            }
+                        }
+                        if !t.notes.isEmpty {
+                            Text(t.notes).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                        if !t.conversationTitle.isEmpty {
+                            Button { focus.close(); model.open(t) } label: {
+                                Label("Open the email: \(t.conversationTitle)", systemImage: "envelope")
+                            }
+                            .buttonStyle(.link)
+                        }
+
+                        HStack(spacing: 10) {
+                            if focus.isActive && focus.timerTodoID == t.id && !focus.phase.isBreak {
+                                Label("Timer running", systemImage: "timer").foregroundStyle(.purple)
+                            } else {
+                                Button { focus.startFocus(todo: t) } label: {
+                                    Label("Start \(focus.focusMinutes) min", systemImage: "play.fill").frame(minWidth: 120)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.large)
+                                .keyboardShortcut(.defaultAction)
+                            }
+                            Button {
+                                if focus.timerTodoID == t.id && focus.isActive { focus.stop(record: true) }
+                                model.toggleDone(t)
+                                t.resumeNote = ""
+                                model.save()
+                                focus.currentTodoID = nil
+                            } label: { Label("Done", systemImage: "checkmark").frame(minWidth: 80) }
+                                .controlSize(.large)
+                                .keyboardShortcut(.return, modifiers: .command)
+                            Button {
+                                focus.skipped.insert(t.id)
+                                focus.currentTodoID = nil
+                                focus.askResumeFor = t.focusSeconds > 0 || !t.resumeNote.isEmpty ? t.id : nil
+                            } label: { Label("Not now", systemImage: "arrow.uturn.right").frame(minWidth: 80) }
+                                .controlSize(.large)
+                                .help("Skip it for now. It comes back next time you open focus mode.")
+                            Button { focus.askResumeFor = t.id } label: { Label("Where was I…", systemImage: "bookmark") }
+                                .controlSize(.large)
+                                .help("Write down the next step, so it's easy to pick up again")
+                        }
+                        .padding(.top, 6)
+
+                        let rest = queue.filter { $0.id != t.id }.count
+                        Text(rest == 0 ? "This is the last one. 🎉" : "\(rest) more after this — hidden for now.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        if !focus.skipped.isEmpty {
+                            Button("Bring back the \(focus.skipped.count) I skipped") { focus.skipped = [] }.buttonStyle(.link)
+                        }
+                    }
+                    .padding(32)
+                    .frame(maxWidth: 720, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                }
+                .onAppear { focus.currentTodoID = t.id }
+                .onChange(of: t.id) { focus.currentTodoID = t.id }
+            } else {
+                ContentUnavailableView {
+                    Label("Nothing left to do", systemImage: "sun.max")
+                } description: {
+                    Text(focus.skipped.isEmpty ? "Every to-do is done. Enjoy it." : "You've skipped the rest for now.")
+                } actions: {
+                    if !focus.skipped.isEmpty { Button("Bring back the ones I skipped") { focus.skipped = [] } }
+                    Button("Reply to emails instead") { focus.mode = .email }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Emails, one by one
+
+struct EmailFocusPane: View {
+    @Environment(AppModel.self) private var model
+    @State private var focus = PilotFocus.shared
+    @State private var sheet: ActionSheet?
+
+    var body: some View {
+        let queue = model.focusEmails(skipping: focus.skippedEmails)
+        if let c = queue.first {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Email 1 of \(queue.count)").font(.headline)
+                    Text("Set Aside, then inbox emails with open to-dos, oldest first").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button { Task { await model.complete(c) } } label: { Label("Complete & next", systemImage: "checkmark") }
+                        .buttonStyle(.borderedProminent)
+                    Button { focus.skippedEmails.insert(c.id) } label: { Label("Not now", systemImage: "arrow.uturn.right") }
+                }
+                .padding(12)
+                Divider()
+                ThreadView(conversation: c, sheet: $sheet)
+                    .id(c.id)
+            }
+            .sheet(item: $sheet) { kind in ActionPickerSheet(kind: kind, conversations: [c]) }
+        } else {
+            ContentUnavailableView {
+                Label("No emails waiting", systemImage: "tray")
+            } description: {
+                Text("Nothing in Set Aside, and no inbox emails with open to-dos.")
+            } actions: {
+                if !focus.skippedEmails.isEmpty { Button("Bring back the ones I skipped") { focus.skippedEmails = [] } }
+                Button("Work on a to-do instead") { focus.mode = .todo }
+            }
+        }
+    }
+}
+
+// MARK: - Timer
+
+struct TimerPanel: View {
+    @State private var focus = PilotFocus.shared
+    @AppStorage("pomodoroOn") private var pomodoro = true
+    @AppStorage("focusMinutes") private var focusMinutes = 25
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text(focus.phase.label).font(.headline)
+                if pomodoro { Text("Round \(focus.round)").font(.caption).foregroundStyle(.secondary) }
+                Spacer()
+                Toggle("Pomodoro", isOn: $pomodoro).toggleStyle(.switch).controlSize(.mini)
+                    .help("Pomodoro: \(focus.focusMinutes) min focus, \(focus.shortBreakMinutes) min break, a longer break every \(focus.roundsBeforeLong) rounds. Change the times in Settings → Focus.")
+            }
+            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                let left = focus.remaining(at: ctx.date)
+                ZStack {
+                    Circle().stroke(.quaternary, lineWidth: 10)
+                    Circle()
+                        .trim(from: 0, to: focus.length > 0 ? left / focus.length : 0)
+                        .stroke(focus.phase.isBreak ? Color.green : Color.purple, style: StrokeStyle(lineWidth: 10, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(.linear(duration: 1), value: left)
+                    VStack(spacing: 2) {
+                        Text(clock(left)).font(.system(size: 34, weight: .semibold, design: .rounded)).monospacedDigit()
+                        if !focus.timerTitle.isEmpty && focus.isActive && !focus.phase.isBreak {
+                            Text(focus.timerTitle).font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center)
+                        }
+                    }
+                    .padding(20)
+                }
+                .frame(width: 170, height: 170)
+            }
+
+            HStack {
+                if focus.isRunning {
+                    Button { focus.pause() } label: { Label("Pause", systemImage: "pause.fill") }
+                } else if focus.pausedLeft != nil {
+                    Button { focus.resume() } label: { Label("Resume", systemImage: "play.fill") }
+                } else if focus.phase.isBreak {
+                    Button { focus.startBreak(long: focus.phase == .longBreak) } label: { Label("Start break", systemImage: "cup.and.saucer") }
+                } else {
+                    Menu {
+                        ForEach([5, 10, 15, 25, 45, 60, 90], id: \.self) { m in
+                            Button("\(m) minutes") { focus.startFocus(minutes: m, todo: AppModel.shared.todo(id: focus.currentTodoID)) }
+                        }
+                    } label: { Label("Start \(focusMinutes) min", systemImage: "play.fill") } primaryAction: {
+                        focus.startFocus(todo: AppModel.shared.todo(id: focus.currentTodoID))
+                    }
+                    .fixedSize()
+                }
+                if focus.isActive {
+                    if focus.phase.isBreak {
+                        Button("Skip break") { focus.skipBreak() }
+                    } else {
+                        Button { focus.stop(record: true) } label: { Label("Stop", systemImage: "stop.fill") }
+                    }
+                }
+            }
+            Text("Focused today: \(duration(focus.focusedToday))").font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// Shows in the toolbar while a timer runs, so it's visible everywhere. Click it to return to focus mode.
+struct TimerPill: View {
+    @State private var focus = PilotFocus.shared
+    var body: some View {
+        if focus.isActive || focus.phase.isBreak {
+            Button { focus.open(focus.mode) } label: {
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    HStack(spacing: 4) {
+                        Image(systemName: focus.phase.isBreak ? "cup.and.saucer.fill" : (focus.isRunning ? "timer" : "pause.circle"))
+                        Text(clock(focus.remaining(at: ctx.date))).monospacedDigit()
+                    }
+                    .foregroundStyle(focus.phase.isBreak ? .green : .purple)
+                }
+            }
+            .help(focus.phase.isBreak ? "On a break. Click to open focus mode." : "Focusing on “\(focus.timerTitle)”. Click to open focus mode.")
+        }
+    }
+}
+
+// MARK: - Prompts
+
+/// "Where was I?" — the very next step, written when you stop, shown first when you come back.
+struct ResumeNoteSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var todo: TodoItem
+    @State private var text = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Where were you?", systemImage: "bookmark.fill").font(.title3.bold())
+            Text(todo.title).foregroundStyle(.secondary)
+            Text("Write the very next step, so it's easy to start again. For example: “Reply to Sam's question about page 3.”")
+                .font(.callout)
+            TextField("Next step…", text: $text, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(2...5)
+                .onSubmit(save)
+            HStack {
+                if !todo.resumeNote.isEmpty {
+                    Button("Clear note", role: .destructive) { todo.resumeNote = ""; todo.resumeNoteAt = nil; model.save(); dismiss() }
+                }
+                Spacer()
+                Button("Skip") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save", action: save).keyboardShortcut(.defaultAction)
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .onAppear { text = todo.resumeNote }
+    }
+
+    private func save() {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        todo.resumeNote = t
+        todo.resumeNoteAt = Date()
+        model.save()
+        dismiss()
+    }
+}
+
+/// After a focus stretch ends: what you got done, and whether you finished.
+struct StretchDoneSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let record: FocusRecord
+    @State private var note = ""
+    @State private var next = ""
+
+    var body: some View {
+        let todo = model.todo(id: record.todoID)
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Nice — \(duration(record.end.timeIntervalSince(record.start))) of focus", systemImage: "sparkles").font(.title3.bold())
+            if let todo { Text(todo.title).foregroundStyle(.secondary) }
+            TextField("What did you get done? (optional)", text: $note, axis: .vertical)
+                .textFieldStyle(.roundedBorder).lineLimit(1...4)
+            if let todo, !todo.done {
+                TextField("Not finished? The next step (optional)", text: $next, axis: .vertical)
+                    .textFieldStyle(.roundedBorder).lineLimit(1...4)
+            }
+            HStack {
+                if let todo, !todo.done {
+                    Button { save(); model.toggleDone(todo); todo.resumeNote = ""; model.save(); dismiss() } label: {
+                        Label("I finished it", systemImage: "checkmark")
+                    }
+                }
+                Spacer()
+                Button("Save") { save(); dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            Text(PilotFocus.shared.phase.isBreak ? "Your break has started." : "")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(20)
+        .frame(width: 440)
+    }
+
+    private func save() {
+        let n = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !n.isEmpty { PilotFocus.shared.setNote(n, for: record.id) }
+        let s = next.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !s.isEmpty, let t = model.todo(id: record.todoID) {
+            t.resumeNote = s
+            t.resumeNoteAt = Date()
+            model.save()
+        }
+    }
+}
+
+// MARK: - Done today
+
+struct DoneTodayList: View {
+    @Environment(AppModel.self) private var model
+    var compact = false
+    @State private var focus = PilotFocus.shared
+
+    var body: some View {
+        let items = model.doneToday
+        let sessions = focus.records.filter { Calendar.current.isDateInToday($0.end) }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Done today", systemImage: "checkmark.seal.fill").font(.headline).foregroundStyle(.green)
+                Spacer()
+                Text("\(items.count)").font(.headline.monospacedDigit())
+            }
+            if items.isEmpty && sessions.isEmpty {
+                Text("Things you finish today show up here.").font(.callout).foregroundStyle(.secondary)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(items) { i in
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: i.icon).foregroundStyle(.green)
+                            Text(i.title).lineLimit(compact ? 2 : nil)
+                            Spacer(minLength: 4)
+                            Text(i.at.formatted(date: .omitted, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .font(.callout)
+                    }
+                    if !sessions.isEmpty {
+                        Divider().padding(.vertical, 2)
+                        Text("Focus: \(sessions.count) stretch\(sessions.count == 1 ? "" : "es"), \(duration(focus.focusedToday))")
+                            .font(.caption.bold()).foregroundStyle(.purple)
+                        ForEach(sessions.reversed()) { s in
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("\(s.title) · \(Int(s.minutes.rounded())) min").font(.caption)
+                                if !s.note.isEmpty { Text(s.note).font(.caption).foregroundStyle(.secondary) }
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: compact ? 360 : 220)
+        }
+    }
+}
+
+/// The strip at the top of To-dos: "✓ 5 done today · 1 h 15 min focused".
+struct DoneTodayStrip: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage("showDoneToday") private var show = false
+    @State private var focus = PilotFocus.shared
+
+    var body: some View {
+        let n = model.doneToday.count
+        VStack(alignment: .leading, spacing: 8) {
+            Button { withAnimation(.easeOut(duration: 0.15)) { show.toggle() } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right").font(.caption.bold()).rotationEffect(.degrees(show ? 90 : 0))
+                    Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+                    Text(n == 0 ? "Nothing done yet today, and that's fine" : "\(n) done today")
+                    if focus.focusedToday >= 60 { Text("· \(duration(focus.focusedToday)) focused").foregroundStyle(.purple) }
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if show { DoneTodayList().padding(.leading, 18) }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .background(Color.green.opacity(0.06))
+    }
+}
+
+// MARK: - Settings → Focus
+
+struct FocusSettings: View {
+    @AppStorage("pomodoroOn") private var pomodoro = true
+    @AppStorage("focusMinutes") private var focusMinutes = 25
+    @AppStorage("shortBreakMinutes") private var shortBreak = 5
+    @AppStorage("longBreakMinutes") private var longBreak = 15
+    @AppStorage("roundsBeforeLong") private var rounds = 4
+    @AppStorage("autoStartBreaks") private var autoBreaks = true
+    @AppStorage("timerSound") private var sound = "Glass"
+
+    var body: some View {
+        Form {
+            Section("Focus timer") {
+                Stepper("Focus length: \(focusMinutes) min", value: $focusMinutes, in: 5...120, step: 5)
+                Toggle("Pomodoro (focus, break, repeat)", isOn: $pomodoro)
+                if pomodoro {
+                    Stepper("Short break: \(shortBreak) min", value: $shortBreak, in: 1...30)
+                    Stepper("Long break: \(longBreak) min", value: $longBreak, in: 5...60, step: 5)
+                    Stepper("Long break after every \(rounds) rounds", value: $rounds, in: 2...8)
+                    Toggle("Start breaks automatically", isOn: $autoBreaks)
+                }
+                Picker("Sound when time's up", selection: $sound) {
+                    ForEach(["Glass", "Hero", "Ping", "Purr", "Submarine", "Tink", "Blow", "Bottle"], id: \.self) { Text($0).tag($0) }
+                }
+                .onChange(of: sound) { NSSound(named: NSSound.Name(sound))?.play() }
+            }
+            Section {
+                Text("Open focus mode with the target button in the toolbar (⇧⌘F). It shows one to-do at a time, picked from what's overdue, due soon, high priority, or half-finished. Switch to “Emails to reply to” to work through Set Aside one email at a time. Time you spend with the timer is saved on each to-do, for learning time estimates in a later update.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}

@@ -43,6 +43,7 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - InsightsView: Settings → Insights (to-do stats with Swift Charts, project/tag/priority breakdowns, mailbox counts, calendar hours)
 
 - MailService: the shared mail interface (+ GmailAPI conformance). IMAPService: IMAP account logic. IMAPSession: IMAP commands. MailSocket: TLS connection + SMTP sending. RawMIME: parses raw emails into Gmail's shape. IMAPAccountViews: Add iCloud account sheet
+- FocusEngine: PilotFocus (focus mode state + timer + focus records in UserDefaults "focusRecords"), focus queue scoring, Done today. FocusViews: focus screen, timer panel, toolbar TimerPill, Where-was-I and stretch-done sheets, Done today list/strip, Settings → Focus
 ## Decisions
 - Email HTML: JavaScript off, remote content blocked until "Load images", links open in browser
 - Text is decoded as UTF-8 first if valid (many senders mislabel their charset)
@@ -70,6 +71,7 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - POP3 deliberately not supported (no folders, read state doesn't sync)
 - Marking one message unread sets keepUnread so the 5-second timer doesn't undo it
 ## Known limits / ideas for later
+- Focus timer only runs while Pilot Mail is open (the menu bar companion in Phase 2 helps keep it visible)
 - Reminders only fire while the app is running
 - Lists load 75 inbox / 100 folder conversations per account (no "load more" yet)
 - IMAP: no preview line (snippet) under each conversation in the list; your replies live in Sent, not inside the conversation; no push (checks every 2 minutes)
@@ -86,8 +88,17 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - v2.5: Gmail sign-in fix, emails saved on this Mac (instant opening), click-to-expand to-dos, Completed & Deleted moved into To-dos as tabs
 - v2.6: read after 5 seconds, signatures, delayed send + Send Later + Outbox, mail download ranges, Insights
 - v2.7: iCloud Mail (IMAP + SMTP), mark single messages read/unread, compose fields left-aligned with labels that hide when you click in
+- v2.7.1: Sendable fix, iCloud sign-in tries more username/password forms (worked)
+- v3.0 (Phase 1, Focus): focus mode (one to-do / emails one by one), focus + Pomodoro timer, "Where was I?" notes, Done today
 
 ## Ideas under discussion
 - (Built in v2.3) Capture to-dos from other apps via hotkey, copied text, Shortcuts action
 - Slack: pull messages you mark with a chosen emoji reaction (needs a Slack app with a user token)
 - Apple Messages: no official API; reading its database needs Full Disk Access and no sandbox (not recommended)
+
+## Roadmap (agreed Nov 2026)
+- Phase 1 / v3.0 Focus: DONE (focus mode, timer + Pomodoro, Where was I, Done today)
+- Phase 2 / v3.1 Always visible: menu bar companion (task, timer, next event, transition warnings), morning + evening check-ins, gentle overdue ("Needs a new date"), "Break it down" with on-device AI
+- Phase 3 / v3.2 Routines and time: repeating to-dos and routines (ask: tick off repeating calendar events, or move routines off the calendar?), time estimates that learn (uses TodoItem.focusSeconds), drag to-do onto calendar
+- Phase 4 / v3.3 Calm email: batched delivery with times per weekday + VIP senders/threads + Deliver now, waiting-on tracking, stalled-project alerts, Newsletters tab with one-click unsubscribe
+- Later: energy and context tags; calm view for dreaded emails (AI summary + starter reply)

@@ -227,6 +227,11 @@ struct TodoRow: View {
                             if let t = model.tag(id) { Chip(text: t.name, color: Color(hex: t.colorHex), icon: "tag.fill") }
                         }
                     }
+                    if !todo.resumeNote.isEmpty && !todo.done {
+                        Label(todo.resumeNote, systemImage: "bookmark.fill")
+                            .font(.caption).foregroundStyle(.orange).lineLimit(2)
+                            .help("Where you left off")
+                    }
                     if showThread && !todo.conversationTitle.isEmpty {
                         Button { model.open(todo) } label: {
                             Label(todo.conversationTitle, systemImage: "envelope").font(.caption).lineLimit(1)
@@ -257,6 +262,12 @@ struct TodoRow: View {
         .contextMenu {
             Button(expanded ? "Close" : "Open") { expanded.toggle() }
             Button("Edit in window…", action: edit)
+            if !todo.done {
+                Button("Focus on This") { PilotFocus.shared.open(.todo, todo: todo) }
+                Button("Start Focus Timer") { PilotFocus.shared.startFocus(todo: todo) }
+                Button("Where Was I…") { PilotFocus.shared.askResumeFor = todo.id }
+            }
+            Divider()
             Menu("Priority") { ForEach(Priority.allCases) { p in Button(p.label) { todo.priority = p; model.save() } } }
             Menu("Due") {
                 ForEach(QuickTimes.all, id: \.name) { qt in Button(qt.name) { todo.dueDate = qt.date; model.save(); model.scheduleTodo(todo) } }
@@ -464,6 +475,8 @@ struct TodoDashboard: View {
                 .background(Color.green.opacity(0.1))
             }
             Divider()
+
+            if page == .open { DoneTodayStrip(); Divider() }
 
             switch page {
             case .open: openList

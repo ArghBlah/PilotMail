@@ -86,7 +86,7 @@ extension AppModel {
     /// Complete: done with it. Archives in Gmail. (Space)
     func complete(_ c: Conversation) async {
         let m = meta(c)
-        m.completed = true; m.setAside = false; m.remindAt = nil
+        m.completed = true; m.completedAt = Date(); m.setAside = false; m.remindAt = nil
         save()
         Notifier.cancel(id: "conv|\(c.id)")
         removeLocally(c)

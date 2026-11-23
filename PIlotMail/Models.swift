@@ -56,6 +56,9 @@ final class TodoItem {
     var conversationTitle: String = ""
     var messageID: String?          // which email in that conversation it came from
     var account: String = ""
+    var resumeNote: String = ""     // "Where was I?": the next step, written when you stopped
+    var resumeNoteAt: Date?
+    var focusSeconds: Double = 0    // time spent on it with the focus timer
 
     init(title: String) {
         self.id = UUID().uuidString
@@ -89,6 +92,7 @@ final class ConversationMeta {
     var remindAt: Date?        // out of the inbox until this time
     var setAside: Bool = false // out of the inbox with no date
     var completed: Bool = false
+    var completedAt: Date?     // for the Done today list
     var projectID: String?
     var tagIDs: [String] = []
     var notes: String = ""

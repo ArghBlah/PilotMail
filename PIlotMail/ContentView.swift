@@ -20,6 +20,7 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var sidebar: SidebarItem? = .mail
     @State private var showSearchHelp = false
+    @State private var focus = PilotFocus.shared
 
     private var current: SidebarItem { sidebar ?? .mail }
 
@@ -27,10 +28,12 @@ struct ContentView: View {
         @Bindable var model = model
         NavigationSplitView {
             Sidebar(selection: $sidebar)
+                .disabled(focus.isOpen)   // so keys like Space can't act on hidden mail while you focus
                 .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 360)
         } detail: {
             detail
                 .id(current)   // build each area fresh, so switching back always works
+                .disabled(focus.isOpen)
         }
         .toolbar {
             ToolbarItem(placement: .navigation) {
@@ -66,6 +69,12 @@ struct ContentView: View {
                 }
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                TimerPill()
+                Button { PilotFocus.shared.isOpen ? PilotFocus.shared.close() : PilotFocus.shared.open(current == .mail ? .email : .todo) } label: {
+                    Label("Focus", systemImage: "scope")
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .help("Focus mode (⇧⌘F): just one thing at a time")
                 OutboxButton()
                 Button { Task { await model.checkMail() } } label: {
                     if model.isCheckingMail || model.isLoading {
@@ -129,6 +138,20 @@ struct ContentView: View {
             }
         }
         .onAppear { model.start(context: context) }
+        .overlay {
+            if focus.isOpen {
+                FocusView()
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: focus.isOpen)
+        .sheet(isPresented: Binding(get: { focus.askResumeFor != nil && focus.finishedStretch == nil },
+                                    set: { if !$0 { focus.askResumeFor = nil } })) {
+            if let t = model.todo(id: focus.askResumeFor) { ResumeNoteSheet(todo: t) }
+        }
+        .sheet(item: Binding(get: { focus.finishedStretch }, set: { focus.finishedStretch = $0 })) { r in
+            StretchDoneSheet(record: r)
+        }
         .sheet(isPresented: Binding(get: { model.askDownloadFor != nil }, set: { if !$0 { model.askDownloadFor = nil } })) {
             if let email = model.askDownloadFor { DownloadChoiceSheet(email: email) }
         }
