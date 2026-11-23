@@ -125,9 +125,9 @@ final class Outgoing {
         guard let model else { return }
         let due = outbox.filter { $0.sendAt <= Date() }
         for item in due {
-            guard let c = model.clients[item.account] else { continue }
+            guard let svc = model.mail(item.account) else { continue }
             do {
-                try await GmailAPI(client: c).send(raw: item.raw, threadID: item.threadID)
+                try await svc.send(raw: item.raw, threadID: item.threadID)
                 outbox.removeAll { $0.id == item.id }
                 try? FileManager.default.removeItem(at: Outgoing.folder.appendingPathComponent("\(item.id).json"))
                 if justQueued?.id == item.id { justQueued = nil }

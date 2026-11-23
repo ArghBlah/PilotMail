@@ -4,7 +4,7 @@ Keep this file in the Xcode project and update it when something changes.
 When you start a new chat with an assistant, paste this file first, then the files you want changed.
 
 ## What it is
-A native macOS (SwiftUI) mail client for several Google accounts (Workspace + personal Gmail),
+A native macOS (SwiftUI) mail client for several Google accounts (Workspace + personal Gmail) plus iCloud Mail (IMAP),
 modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI writing the code.
 
 ## Setup facts
@@ -42,6 +42,7 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - Outgoing: signatures (per-account defaults), delayed send (Undo bar), Send Later, Outbox (Application Support/PilotMail/Outbox)
 - InsightsView: Settings → Insights (to-do stats with Swift Charts, project/tag/priority breakdowns, mailbox counts, calendar hours)
 
+- MailService: the shared mail interface (+ GmailAPI conformance). IMAPService: IMAP account logic. IMAPSession: IMAP commands. MailSocket: TLS connection + SMTP sending. RawMIME: parses raw emails into Gmail's shape. IMAPAccountViews: Add iCloud account sheet
 ## Decisions
 - Email HTML: JavaScript off, remote content blocked until "Load images", links open in browser
 - Text is decoded as UTF-8 first if valid (many senders mislabel their charset)
@@ -62,9 +63,16 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - Compose keeps your text, signature and quoted text separate; sent as text + signature + quote. Switching From swaps the signature unless picked by hand
 - Mailbox size in GB is not available from the Gmail API (needs Drive scope); Insights shows message counts instead
 
+- Every mail call goes through MailService (Gmail = GmailAPI, IMAP = IMAPService), using Gmail-style label IDs; IMAP turns them into folder moves and flags
+- IMAP: Archive = "Archive" folder, Set Aside / Reminders = "Pilot/Set Aside" / "Pilot/Reminders" folders, Spam = Junk, Trash = Deleted Messages
+- IMAP conversations are rebuilt from References / In-Reply-To (thread ID = first message's Message-ID); only messages in the same folder are grouped
+- iCloud needs an app-specific password (Keychain key "imap:<email>"); IMAP login tries the name before @, then the full address; SMTP 587 STARTTLS
+- POP3 deliberately not supported (no folders, read state doesn't sync)
+- Marking one message unread sets keepUnread so the 5-second timer doesn't undo it
 ## Known limits / ideas for later
 - Reminders only fire while the app is running
 - Lists load 75 inbox / 100 folder conversations per account (no "load more" yet)
+- IMAP: no preview line (snippet) under each conversation in the list; your replies live in Sent, not inside the conversation; no push (checks every 2 minutes)
 - Inline images are not cached (downloaded again when shown); no drafts saving; no rich-text compose
 - Ideas: menu-bar mini list, recurring to-dos, saved searches, rich-text replies, desktop widget
 
@@ -77,6 +85,7 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - v2.4: quick capture layout fix + Custom date, tick off calendar events, done items stay crossed out, Clear Completed, Completed & Recently Deleted, Apple Calendar, fixed column widths
 - v2.5: Gmail sign-in fix, emails saved on this Mac (instant opening), click-to-expand to-dos, Completed & Deleted moved into To-dos as tabs
 - v2.6: read after 5 seconds, signatures, delayed send + Send Later + Outbox, mail download ranges, Insights
+- v2.7: iCloud Mail (IMAP + SMTP), mark single messages read/unread, compose fields left-aligned with labels that hide when you click in
 
 ## Ideas under discussion
 - (Built in v2.3) Capture to-dos from other apps via hotkey, copied text, Shortcuts action

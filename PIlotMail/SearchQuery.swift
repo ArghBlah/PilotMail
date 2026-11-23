@@ -38,6 +38,64 @@ indirect enum SearchExpr {
         }
     }
 
+    /// IMAP's search syntax (for iCloud and other IMAP accounts). Covers the common Gmail-style filters.
+    var imap: String {
+        switch self {
+        case .word(let w): return SearchExpr.imapKey(w)
+        case .not(let e): return "NOT \(e.imapGrouped)"
+        case .and(let es): return es.map(\.imapGrouped).joined(separator: " ")
+        case .or(let es):
+            // IMAP's OR takes exactly two: OR a (OR b c)
+            guard var out = es.last?.imapGrouped else { return "ALL" }
+            for e in es.dropLast().reversed() { out = "OR \(e.imapGrouped) \(out)" }
+            return out
+        }
+    }
+    private var imapGrouped: String {
+        if case .and(let es) = self, es.count > 1 { return "(\(imap))" }
+        return imap
+    }
+
+    private static func imapKey(_ word: String) -> String {
+        func q(_ s: String) -> String {
+            let t = s.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            return "\"" + t.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        }
+        guard !word.hasPrefix("\""), let colon = word.firstIndex(of: ":") else { return "TEXT \(q(word))" }
+        let field = word[..<colon].lowercased()
+        let value = String(word[word.index(after: colon)...])
+        func date(_ v: String) -> String {
+            let parts = v.split(whereSeparator: { $0 == "/" || $0 == "-" }).compactMap { Int($0) }
+            guard parts.count == 3 else { return q(v) }
+            let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+            return "\(parts[2])-\(months[max(0, min(11, parts[1] - 1))])-\(parts[0])"
+        }
+        switch field {
+        case "from": return "FROM \(q(value))"
+        case "to": return "TO \(q(value))"
+        case "cc": return "CC \(q(value))"
+        case "bcc": return "BCC \(q(value))"
+        case "subject": return "SUBJECT \(q(value))"
+        case "after", "since", "newer": return "SINCE \(date(value))"
+        case "before", "older": return "BEFORE \(date(value))"
+        case "larger", "smaller":
+            let v = value.uppercased()
+            let mult = v.hasSuffix("M") ? 1_000_000 : v.hasSuffix("K") ? 1_000 : 1
+            let n = (Int(v.trimmingCharacters(in: CharacterSet(charactersIn: "MK"))) ?? 0) * mult
+            return "\(field == "larger" ? "LARGER" : "SMALLER") \(n)"
+        case "is":
+            switch value.lowercased() {
+            case "unread": return "UNSEEN"
+            case "read": return "SEEN"
+            case "starred", "flagged": return "FLAGGED"
+            default: return "ALL"
+            }
+        case "has":
+            return value.lowercased().hasPrefix("attachment") ? "HEADER Content-Type \"multipart/mixed\"" : "ALL"
+        default: return "TEXT \(q(value))"
+        }
+    }
+
     /// Local matching against any text (case-insensitive). "field:value" words match on the value.
     func matches(_ text: String) -> Bool {
         switch self {

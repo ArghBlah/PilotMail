@@ -98,6 +98,9 @@ final class AppModel {
     var askDownloadFor: String?
 
     var clients: [String: GoogleClient] = [:]
+    var imapServices: [String: IMAPService] = [:]        // iCloud and other IMAP accounts
+    /// Conversations where you just marked a message unread, so the 5-second timer doesn't undo it.
+    var keepUnread: Set<String> = []
     var systemLabels: [String: [String: String]] = [:]   // account -> label name -> ID
     var context: ModelContext?
     private var timer: Timer?
@@ -113,7 +116,7 @@ final class AppModel {
            let saved = try? JSONDecoder().decode([Account].self, from: data) {
             accounts = saved
         }
-        for a in accounts { clients[a.email] = GoogleClient(email: a.email) }
+        for a in accounts { connect(a) }
         Notifier.requestPermission()
         Task.detached(priority: .background) { MessageCache.prune(keepDownloads: true) }
         Outgoing.shared.start(model: self)
@@ -179,7 +182,12 @@ final class AppModel {
 
     func removeAccount(_ email: String) {
         Keychain.delete(email)
+        Keychain.delete(IMAPSettings.keychainKey(email))
         clients[email] = nil
+        imapServices[email] = nil
+        folders[email] = nil
+        labels[email] = nil
+        systemLabels[email] = nil
         accounts.removeAll { $0.email == email }
         inboxThreads.removeAll { $0.account == email }
         reminderThreads.removeAll { $0.account == email }
@@ -191,6 +199,44 @@ final class AppModel {
     func account(_ email: String) -> Account? { accounts.first { $0.email == email } }
     func accountColor(_ email: String) -> Color { Color(hex: account(email)?.colorHex ?? "#6C757D") }
     var includedAccounts: [Account] { accounts.filter(\.includeInUnified) }
+
+    /// Sets up the connection for an account (Google sign-in, or IMAP server + Keychain password).
+    private func connect(_ a: Account) {
+        if let s = a.imap { imapServices[a.email] = IMAPService(email: a.email, settings: s) }
+        else { clients[a.email] = GoogleClient(email: a.email) }
+    }
+
+    /// Mail for an account, whichever kind it is.
+    func mail(_ account: String) -> MailService? {
+        if let s = imapServices[account] { return s }
+        return clients[account].map { GmailAPI(client: $0) }
+    }
+
+    /// Mail for a thread key ("account|threadID").
+    func mail(forKey threadKey: String) -> MailService? {
+        mail(String(threadKey.split(separator: "|").first ?? ""))
+    }
+
+    /// Adds an iCloud (or other IMAP) account after checking the password works for both receiving and sending.
+    /// Returns the address, or nil if it was already added (then only its settings are updated).
+    @discardableResult
+    func addIMAPAccount(email: String, settings: IMAPSettings, password: String) async throws -> String? {
+        let email = email.trimmingCharacters(in: .whitespaces).lowercased()
+        let password = password.trimmingCharacters(in: .whitespaces)
+        try await IMAPService.test(email: email, settings: settings, password: password)
+        Keychain.save(password, for: IMAPSettings.keychainKey(email))
+        var isNew = false
+        if let i = accounts.firstIndex(where: { $0.email == email }) {
+            accounts[i].imap = settings
+        } else {
+            let color = pilotPalette[accounts.count % pilotPalette.count]
+            accounts.append(Account(email: email, colorHex: color, includeInUnified: true, imap: settings))
+            isNew = true
+        }
+        connect(account(email)!)
+        Task { await refresh() }
+        return isNew ? email : nil
+    }
 
     // MARK: - Loading from Google
 
@@ -207,19 +253,20 @@ final class AppModel {
         let to = Calendar.current.date(byAdding: .month, value: cascadeMonths, to: from)!
 
         for a in accounts {
-            guard let c = clients[a.email] else { continue }
-            let gmail = GmailAPI(client: c)
+            guard let gmail = mail(a.email) else { continue }
             // Folders load first and on their own, so a problem elsewhere can't leave the list empty.
             await loadFolders(a.email)
             do {
                 let reminderID = try await systemLabel(Config.reminderLabelName, for: a.email)
                 let asideID = try await systemLabel(Config.setAsideLabelName, for: a.email)
-                inbox += try await gmail.threads(labelID: "INBOX")
-                waiting += try await gmail.threads(labelID: reminderID, max: 100)
-                aside += try await gmail.threads(labelID: asideID, max: 100)
+                inbox += try await gmail.threads(labelID: "INBOX", query: nil, max: Config.inboxPageSize)
+                waiting += try await gmail.threads(labelID: reminderID, query: nil, max: 100)
+                aside += try await gmail.threads(labelID: asideID, query: nil, max: 100)
             } catch {
                 problems.append("\(a.email) mail: \(error.localizedDescription)")
             }
+            // Calendars come from Google accounts. (iCloud calendars show through Apple Calendar.)
+            guard let c = clients[a.email] else { continue }
             do {
                 let cal = CalendarAPI(client: c)
                 let cals = try await cal.calendars()
@@ -252,8 +299,8 @@ final class AppModel {
         var inbox: [MailThread] = []
         var problems: [String] = []
         for a in accounts {
-            guard let c = clients[a.email] else { continue }
-            do { inbox += try await GmailAPI(client: c).threads(labelID: "INBOX") }
+            guard let svc = mail(a.email) else { continue }
+            do { inbox += try await svc.threads(labelID: "INBOX", query: nil, max: Config.inboxPageSize) }
             catch { problems.append("\(a.email): \(error.localizedDescription)") }
         }
         // New messages in an open conversation should show up when it's reopened.
@@ -284,31 +331,39 @@ final class AppModel {
 
     // MARK: - Folders
 
-    /// Gmail's built-in folders are always listed; your labels are added when they load.
+    /// Built-in folders are always listed; your labels / folders are added when they load.
     func loadFolders(_ email: String) async {
-        if folders[email] == nil { folders[email] = MailFolder.system(for: email) }
-        guard let c = clients[email] else { folderErrors[email] = "Not signed in"; return }
+        if folders[email] == nil { folders[email] = defaultFolders(email) }
+        guard let svc = mail(email) else { folderErrors[email] = "Not signed in"; return }
         do {
-            let allLabels = try await GmailAPI(client: c).labels()
-            labels[email] = allLabels
+            folders[email] = try await svc.folders()
+            labels[email] = try await svc.labels()
                 .filter { $0.isUserLabel && !$0.name.hasPrefix("Pilot/") }
                 .sorted { $0.name.lowercased() < $1.name.lowercased() }
-            folders[email] = MailFolder.system(for: email) + MailFolder.user(allLabels, account: email)
             folderErrors[email] = nil
         } catch {
             folderErrors[email] = error.localizedDescription
         }
     }
-    /// Shows a Gmail folder/label (Inbox, Sent, Trash, your labels…) in the mail list.
+
+    /// What the sidebar shows before an account's folders have loaded.
+    func defaultFolders(_ email: String) -> [MailFolder] {
+        if account(email)?.isIMAP == true {
+            return [MailFolder(account: email, labelID: "INBOX", name: "Inbox", path: "Inbox", depth: 0, icon: "tray")]
+        }
+        return MailFolder.system(for: email)
+    }
+
+    /// Shows a folder/label (Inbox, Sent, Trash, your labels…) in the mail list.
     func openFolder(_ folder: MailFolder) async {
         if currentFolder?.id != folder.id { folderThreads = [] }
         currentFolder = folder
         searchResults = nil
-        guard let c = clients[folder.account] else { return }
+        guard let svc = mail(folder.account) else { return }
         isLoadingFolder = true
         defer { isLoadingFolder = false }
         do {
-            let threads = try await GmailAPI(client: c).threads(labelID: folder.labelID, max: 100)
+            let threads = try await svc.threads(labelID: folder.labelID, query: nil, max: 100)
             if currentFolder?.id == folder.id { folderThreads = threads }
         } catch { errorMessage = "\(folder.path): \(error.localizedDescription)" }
     }
@@ -318,22 +373,18 @@ final class AppModel {
         folderThreads = []
     }
 
-    /// The ID of one of the app's own Gmail labels, creating it the first time.
+    /// The ID of one of the app's own labels (Gmail) or folders (IMAP), creating it the first time.
     func systemLabel(_ name: String, for email: String) async throws -> String {
         if let id = systemLabels[email]?[name] { return id }
-        guard let c = clients[email] else { throw APIError.notSignedIn(email) }
-        let id = try await GmailAPI(client: c).labelID(named: name)
+        guard let svc = mail(email) else { throw APIError.notSignedIn(email) }
+        let id = try await svc.labelID(named: name)
         systemLabels[email, default: [:]][name] = id
         return id
     }
 
-    func client(for threadKey: String) -> GoogleClient? {
-        clients[String(threadKey.split(separator: "|").first ?? "")]
-    }
-
     // MARK: - Search
 
-    /// Runs a Boolean search across every included account in Gmail.
+    /// Runs a Boolean search across every included account.
     func runSearch() async {
         let text = searchText.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty, let expr = SearchExpr.parse(text) else { searchResults = nil; return }
@@ -341,8 +392,8 @@ final class AppModel {
         defer { isSearching = false }
         var out: [MailThread] = []
         for a in includedAccounts {
-            guard let c = clients[a.email] else { continue }
-            do { out += try await GmailAPI(client: c).threads(query: expr.gmail, max: 50) }
+            guard let svc = mail(a.email) else { continue }
+            do { out += try await svc.search(expr, max: 50) }
             catch { errorMessage = "Search in \(a.email): \(error.localizedDescription)" }
         }
         searchResults = out.sorted { $0.date > $1.date }
@@ -496,14 +547,39 @@ final class AppModel {
     /// Marks a conversation as read, but only if it stays on screen for 5 seconds.
     /// If you click away sooner, the task is cancelled and it stays unread.
     func markReadAfterViewing(_ conversation: Conversation) async {
+        keepUnread.remove(conversation.id)
         let unread = conversation.threads.filter(\.unread)
         guard !unread.isEmpty else { return }
         try? await Task.sleep(for: .seconds(5))
-        guard !Task.isCancelled else { return }
+        // Cancelled = you clicked away. keepUnread = you marked a message unread while reading.
+        guard !Task.isCancelled, !keepUnread.contains(conversation.id) else { return }
         setUnreadLocally(conversation, unread: false)
         for t in unread {
-            if let c = clients[t.account] { try? await GmailAPI(client: c).modify(t.threadID, remove: ["UNREAD"]) }
+            try? await mail(t.account)?.modify(t.threadID, add: [], remove: ["UNREAD"])
+            updateCachedMessages(t.id) { $0.unread = false }
         }
+    }
+
+    /// Marks one message (not the whole conversation) as unread or read.
+    func setMessageUnread(_ message: MailMessage, in conversation: Conversation, unread: Bool) async {
+        let key = "\(message.account)|\(message.threadID)"
+        updateCachedMessages(key) { if $0.id == message.id { $0.unread = unread } }
+        if unread {
+            keepUnread.insert(conversation.id)
+            setUnreadLocally(conversation, unread: true)
+        } else if !(messageCache[key]?.contains(where: \.unread) ?? false) {
+            setUnreadLocally(conversation, unread: false)
+        }
+        do { try await mail(message.account)?.setMessageUnread(message, unread) }
+        catch { errorMessage = "Couldn't change read status: \(error.localizedDescription)" }
+    }
+
+    /// Changes the saved copy of a conversation's messages (in memory and on disk).
+    private func updateCachedMessages(_ key: String, _ change: (inout MailMessage) -> Void) {
+        guard var msgs = messageCache[key] ?? MessageCache.load(key) else { return }
+        for i in msgs.indices { change(&msgs[i]) }
+        messageCache[key] = msgs
+        MessageCache.save(key, msgs)
     }
 
     /// The saved copy, if it has the same number of messages Gmail reports (nil = needs downloading).
@@ -518,10 +594,10 @@ final class AppModel {
 
     @discardableResult
     private func downloadMessages(_ key: String) async -> [MailMessage]? {
-        guard let c = client(for: key) else { return nil }
+        guard let svc = mail(forKey: key) else { return nil }
         let threadID = String(key.split(separator: "|").last ?? "")
         do {
-            let msgs = try await GmailAPI(client: c).messages(threadID: threadID)
+            let msgs = try await svc.messages(threadID: threadID)
             messageCache[key] = msgs
             MessageCache.save(key, msgs)
             return msgs
@@ -559,10 +635,10 @@ final class AppModel {
 
     /// Downloads inline images so they can be shown inside the email.
     func loadInlineImages(_ message: MailMessage) async -> [String: Data] {
-        guard let c = clients[message.account] else { return [:] }
+        guard let svc = mail(message.account) else { return [:] }
         var out: [String: Data] = [:]
         for (cid, info) in message.inline {
-            if let d = try? await GmailAPI(client: c).attachment(messageID: info.messageID, attachmentID: info.attachmentID) {
+            if let d = try? await svc.attachment(messageID: info.messageID, attachmentID: info.attachmentID) {
                 out[cid] = d
             }
         }
@@ -570,8 +646,8 @@ final class AppModel {
     }
 
     func downloadAttachment(_ a: AttachmentInfo, account: String) async -> Data? {
-        guard let c = clients[account] else { return nil }
-        do { return try await GmailAPI(client: c).attachment(messageID: a.messageID, attachmentID: a.attachmentID) }
+        guard let svc = mail(account) else { return nil }
+        do { return try await svc.attachment(messageID: a.messageID, attachmentID: a.attachmentID) }
         catch { errorMessage = error.localizedDescription; return nil }
     }
 }

@@ -49,7 +49,7 @@ struct MailMessage: Identifiable, Hashable, Sendable, Codable {
     let subject: String
     let date: Date
     let snippet: String
-    let unread: Bool
+    var unread: Bool             // can change when you mark one message read or unread
     let messageIDHeader: String // RFC "Message-ID", used to thread replies
     let references: String
     let replyTo: String

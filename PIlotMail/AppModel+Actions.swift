@@ -22,14 +22,14 @@ extension AppModel {
     /// Applies a Gmail label change to every thread in the conversation.
     private func relabel(_ conversation: Conversation, add: [String] = [], remove: [String] = []) async {
         for key in memberKeys(conversation.id) {
-            guard let c = client(for: key) else { continue }
+            guard let svc = mail(forKey: key) else { continue }
             let threadID = String(key.split(separator: "|").last ?? "")
             let account = String(key.split(separator: "|").first ?? "")
             do {
                 var addIDs: [String] = [], removeIDs: [String] = []
                 for name in add { addIDs.append(try await resolve(name, account)) }
                 for name in remove { removeIDs.append(try await resolve(name, account)) }
-                try await GmailAPI(client: c).modify(threadID, add: addIDs, remove: removeIDs)
+                try await svc.modify(threadID, add: addIDs, remove: removeIDs)
             } catch { errorMessage = error.localizedDescription }
         }
     }
@@ -133,8 +133,8 @@ extension AppModel {
         removeLocally(c, leavesFolder: true)
         Notifier.cancel(id: "conv|\(c.id)")
         for key in memberKeys(c.id) {
-            guard let client = client(for: key) else { continue }
-            do { try await GmailAPI(client: client).trash(String(key.split(separator: "|").last ?? "")) }
+            guard let svc = mail(forKey: key) else { continue }
+            do { try await svc.trash(String(key.split(separator: "|").last ?? "")) }
             catch { errorMessage = error.localizedDescription }
         }
     }
@@ -170,12 +170,12 @@ extension AppModel {
         for m in due {
             m.remindAt = nil
             for key in memberKeys(m.key) {
-                guard let c = client(for: key) else { continue }
+                guard let svc = mail(forKey: key) else { continue }
                 let account = String(key.split(separator: "|").first ?? "")
                 let threadID = String(key.split(separator: "|").last ?? "")
                 do {
                     let label = try await systemLabel(Config.reminderLabelName, for: account)
-                    try await GmailAPI(client: c).modify(threadID, add: ["INBOX", "UNREAD"], remove: [label])
+                    try await svc.modify(threadID, add: ["INBOX", "UNREAD"], remove: [label])
                 } catch { errorMessage = error.localizedDescription }
             }
         }
@@ -290,7 +290,9 @@ extension AppModel {
         else if setAsideThreads.contains(where: { ids.contains($0.id) }) { mailFilter = .setAside }
         else {
             let parts = key.split(separator: "|").map(String.init)
-            if parts.count == 2, let url = URL(string: "https://mail.google.com/mail/?authuser=\(parts[0])#all/\(parts[1])") {
+            if parts.count == 2, let a = account(parts[0]), a.isIMAP {
+                NSWorkspace.shared.open(a.webMailURL)
+            } else if parts.count == 2, let url = URL(string: "https://mail.google.com/mail/?authuser=\(parts[0])#all/\(parts[1])") {
                 NSWorkspace.shared.open(url)
             }
             return
@@ -345,12 +347,12 @@ extension AppModel {
 
     func send(from account: String, to: String, cc: String, bcc: String, subject: String, body: String,
               replyingTo: MailMessage?, attachments: [MIME.OutgoingAttachment]) async -> Bool {
-        guard let c = clients[account] else { errorMessage = "Not signed in to \(account)"; return false }
+        guard let svc = mail(account) else { errorMessage = "Not signed in to \(account)"; return false }
         let raw = MIME.build(from: account, to: to, cc: cc, bcc: bcc, subject: subject, body: body,
                              inReplyTo: replyingTo?.messageIDHeader, references: replyingTo?.references,
                              attachments: attachments)
         do {
-            try await GmailAPI(client: c).send(raw: raw, threadID: replyingTo?.threadID)
+            try await svc.send(raw: raw, threadID: replyingTo?.threadID)
             if let r = replyingTo {
                 messageCache["\(r.account)|\(r.threadID)"] = nil
                 MessageCache.remove("\(r.account)|\(r.threadID)")

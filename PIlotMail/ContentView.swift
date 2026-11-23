@@ -189,6 +189,7 @@ struct Sidebar: View {
     @Binding var selection: SidebarItem?
     @State private var newProject = ""
     @AppStorage("expandedFolderAccounts") private var expandedRaw = ""
+    @State private var showAddIMAP = false
 
     /// Rows are plain buttons (not list selection), so they always respond, whatever view is showing.
     var body: some View {
@@ -227,7 +228,7 @@ struct Sidebar: View {
                     let open = expanded(a.email)
                     Button {
                         open.wrappedValue.toggle()
-                        if open.wrappedValue && (model.folders[a.email]?.count ?? 0) <= MailFolder.system(for: a.email).count {
+                        if open.wrappedValue && (model.folders[a.email]?.count ?? 0) <= model.defaultFolders(a.email).count {
                             Task { await model.loadFolders(a.email) }
                         }
                     } label: {
@@ -246,7 +247,7 @@ struct Sidebar: View {
                     .buttonStyle(.plain)
 
                     if open.wrappedValue {
-                        ForEach(model.folders[a.email] ?? MailFolder.system(for: a.email)) { f in
+                        ForEach(model.folders[a.email] ?? model.defaultFolders(a.email)) { f in
                             row(.folder(f.id)) {
                                 Label(f.name, systemImage: f.icon)
                                     .padding(.leading, 18 + CGFloat(f.depth) * 12)
@@ -278,9 +279,14 @@ struct Sidebar: View {
                     Label("Add Google account…", systemImage: "person.crop.circle.badge.plus")
                 }
                 .buttonStyle(.borderless)
+                Button { showAddIMAP = true } label: {
+                    Label("Add iCloud account…", systemImage: "icloud")
+                }
+                .buttonStyle(.borderless)
             }
         }
         .listStyle(.sidebar)
+        .sheet(isPresented: $showAddIMAP) { AddIMAPAccountSheet() }
     }
 
     /// A sidebar row that highlights when it's the current view.

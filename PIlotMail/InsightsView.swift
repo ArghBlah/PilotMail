@@ -281,11 +281,11 @@ struct InsightsView: View {
         loadingMail = true
         defer { loadingMail = false }
         for a in model.accounts {
-            guard let c = model.clients[a.email] else { continue }
-            let gmail = GmailAPI(client: c)
+            guard let svc = model.mail(a.email) else { continue }
             var s = MailStats()
-            if let p = try? await gmail.profile() { s.messages = p.messagesTotal; s.threads = p.threadsTotal }
-            if let i = try? await gmail.labelStats("INBOX") { s.inbox = i.threadsTotal; s.inboxUnread = i.threadsUnread }
+            if let c = try? await svc.counts() {
+                s.messages = c.messages; s.threads = c.threads; s.inbox = c.inbox; s.inboxUnread = c.inboxUnread
+            }
             mail[a.email] = s
         }
     }

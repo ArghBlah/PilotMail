@@ -28,7 +28,8 @@ struct ThreadView: View {
                                     toggle: { if expanded.contains(m.id) { expanded.remove(m.id) } else { expanded.insert(m.id) } },
                                     reply: { all in openWindow(value: ComposeDraft.reply(to: m, all: all, me: m.account)) },
                                     forward: { openWindow(value: ComposeDraft.forward(m, me: m.account)) },
-                                    addTodo: { Task { await makeTodo(from: m) } })
+                                    addTodo: { Task { await makeTodo(from: m) } },
+                                    toggleUnread: { Task { await toggleUnread(m) } })
                     }
                 }
                 .padding(16)
@@ -46,6 +47,9 @@ struct ThreadView: View {
             expanded = Set(messages.suffix(1).map(\.id) + messages.filter(\.unread).map(\.id))
             // Counts as read only after 5 seconds on screen (cancelled if you click away first).
             await model.markReadAfterViewing(conversation)
+            if !Task.isCancelled && !model.keepUnread.contains(conversation.id) {
+                for i in messages.indices { messages[i].unread = false }
+            }
         }
         .sheet(item: $todoDraft) { draft in
             TodoEditor(draft: draft)
@@ -108,6 +112,14 @@ struct ThreadView: View {
         messages.first { "\($0.account)|\($0.threadID)" == key }?.subject ?? key
     }
 
+    /// Marks one message unread (or read again). The rest of the conversation is left alone.
+    private func toggleUnread(_ m: MailMessage) async {
+        let newValue = !m.unread
+        if let i = messages.firstIndex(where: { $0.id == m.id }) { messages[i].unread = newValue }
+        if newValue { expanded.remove(m.id) }   // collapse it, like Mail does
+        await model.setMessageUnread(m, in: conversation, unread: newValue)
+    }
+
     /// Writes a suggested to-do from the message (or from what you highlighted in it), then lets you edit it.
     private func makeTodo(from m: MailMessage) async {
         let highlighted = await registry.selectedText(in: m.id).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -135,6 +147,7 @@ struct MessageCard: View {
     let reply: (_ all: Bool) -> Void
     let forward: () -> Void
     let addTodo: () -> Void
+    let toggleUnread: () -> Void
 
     @State private var height: CGFloat = 80
     @State private var allowRemote = UserDefaults.standard.bool(forKey: "alwaysLoadRemote")
@@ -148,7 +161,10 @@ struct MessageCard: View {
                         .overlay(Text(String(message.fromName.prefix(1)).uppercased()).font(.caption.bold()).foregroundStyle(.white))
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
-                            Text(message.fromName).fontWeight(.semibold)
+                            if message.unread {
+                                Circle().fill(Color.accentColor).frame(width: 7, height: 7).help("Unread")
+                            }
+                            Text(message.fromName).fontWeight(message.unread ? .bold : .semibold)
                             Spacer()
                             Text(message.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
                         }
@@ -163,6 +179,9 @@ struct MessageCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .contextMenu {
+                Button(message.unread ? "Mark This Message as Read" : "Mark This Message as Unread", action: toggleUnread)
+            }
 
             if expanded {
                 if !allowRemote && message.html.range(of: "src=[\"']?https?:", options: .regularExpression) != nil {
@@ -193,6 +212,10 @@ struct MessageCard: View {
                     Button { reply(false) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
                     Button { reply(true) } label: { Label("Reply All", systemImage: "arrowshape.turn.up.left.2") }
                     Button(action: forward) { Label("Forward", systemImage: "arrowshape.turn.up.right") }
+                    Button(action: toggleUnread) {
+                        Label(message.unread ? "Mark Read" : "Mark Unread", systemImage: message.unread ? "envelope.open" : "envelope.badge")
+                    }
+                    .help("Changes just this message, not the whole conversation")
                     Spacer()
                     Button(action: addTodo) { Label("Add to-do from this email", systemImage: "checklist.checked") }
                         .help("Tip: highlight a sentence first to turn just that request into a to-do")
@@ -325,7 +348,7 @@ struct ActionPickerSheet: View {
                 HStack { Spacer(); Button("Done") { dismiss() }.buttonStyle(.borderedProminent) }
 
             case .folder:
-                Text("Move to folder (Gmail label)").font(.headline)
+                Text("Move to folder").font(.headline)
                 let accounts = Set(conversations.flatMap(\.accounts))
                 if accounts.count > 1 {
                     Text("These conversations are in different accounts; choose one at a time.").foregroundStyle(.secondary)

@@ -42,16 +42,12 @@ final class MailDownloader {
     func isRunning(_ email: String) -> Bool { tasks[email] != nil }
 
     func start(_ email: String, range: DownloadRange, model: AppModel) {
-        guard let days = range.days, let c = model.clients[email], tasks[email] == nil else { return }
+        guard let days = range.days, let svc = model.mail(email), tasks[email] == nil else { return }
         UserDefaults.standard.set(true, forKey: "hasMailDownloads")
         progress[email] = Progress()
-        var query = ""
-        if days > 0, let since = Calendar.current.date(byAdding: .day, value: -days, to: Date()) {
-            let f = DateFormatter(); f.dateFormat = "yyyy/MM/dd"
-            query = "after:\(f.string(from: since))"
-        }
+        let since = days > 0 ? Calendar.current.date(byAdding: .day, value: -days, to: Date()) : nil
         tasks[email] = Task { [weak self] in
-            await self?.run(email: email, query: query, client: c)
+            await self?.run(email: email, since: since, service: svc)
             self?.tasks[email] = nil
         }
     }
@@ -62,26 +58,35 @@ final class MailDownloader {
         progress[email]?.cancelled = true
     }
 
-    private func run(email: String, query: String, client: GoogleClient) async {
-        let gmail = GmailAPI(client: client)
+    private func run(email: String, since: Date?, service: MailService) async {
         // 1. Find every conversation in the range.
         var ids: [String] = []
-        var token: String?
         do {
-            repeat {
-                if Task.isCancelled { return }
-                let page = try await gmail.threadIDs(query: query, pageToken: token)
-                ids += page.ids
-                token = page.next
+            if let imap = service as? IMAPService {
+                ids = try await imap.allThreadIDs(since: since)
                 progress[email]?.found = ids.count
-            } while token != nil
+            } else if let gmail = service as? GmailAPI {
+                var query = ""
+                if let since {
+                    let f = DateFormatter(); f.dateFormat = "yyyy/MM/dd"
+                    query = "after:\(f.string(from: since))"
+                }
+                var token: String?
+                repeat {
+                    if Task.isCancelled { return }
+                    let page = try await gmail.threadIDs(query: query, pageToken: token)
+                    ids += page.ids
+                    token = page.next
+                    progress[email]?.found = ids.count
+                } while token != nil
+            }
         } catch {
             progress[email]?.error = error.localizedDescription
             return
         }
         progress[email]?.listing = false
 
-        // 2. Save the ones we don't have yet (gently, to stay under Gmail's limits).
+        // 2. Save the ones we don't have yet (gently, to stay under the server's limits).
         for id in ids {
             if Task.isCancelled { return }
             let key = "\(email)|\(id)"
@@ -90,7 +95,7 @@ final class MailDownloader {
                 continue
             }
             do {
-                let msgs = try await gmail.messages(threadID: id)
+                let msgs = try await service.messages(threadID: id)
                 MessageCache.save(key, msgs)
                 progress[email]?.saved += 1
             } catch {

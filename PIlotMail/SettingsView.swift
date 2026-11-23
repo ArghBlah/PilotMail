@@ -20,15 +20,19 @@ struct SettingsView: View {
 
 struct AccountsSettings: View {
     @Environment(AppModel.self) private var model
+    @State private var showAddIMAP = false
     var body: some View {
         @Bindable var model = model
         Form {
-            Section("Google accounts") {
+            Section("Mail accounts") {
                 ForEach($model.accounts) { $a in
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             ColorMenu(hex: $a.colorHex)
                             Text(a.email).font(.headline)
+                            Text(a.imap?.provider ?? "Google")
+                                .font(.caption2).padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(.quaternary, in: Capsule())
                             Spacer()
                             Toggle("In unified view", isOn: $a.includeInUnified).toggleStyle(.checkbox)
                             Button("Remove", role: .destructive) { model.removeAccount(a.email) }
@@ -37,10 +41,14 @@ struct AccountsSettings: View {
                     }
                     .padding(.vertical, 4)
                 }
-                Button("Add Google account…") { Task { await model.addAccount() } }
+                HStack {
+                    Button("Add Google account…") { Task { await model.addAccount() } }
+                    Button("Add iCloud account…") { showAddIMAP = true }
+                }
             }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $showAddIMAP) { AddIMAPAccountSheet() }
     }
 }
 

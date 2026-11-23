@@ -86,21 +86,36 @@ struct ComposeView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Form {
-                Picker("From", selection: $draft.from) {
-                    ForEach(model.accounts) { Text($0.email).tag($0.email) }
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Text("From:").foregroundStyle(.secondary)
+                    Picker("From", selection: $draft.from) {
+                        ForEach(model.accounts) { Text($0.email).tag($0.email) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    Spacer()
                 }
-                TextField("To", text: $draft.to, prompt: Text("name@example.com, another@example.com"))
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                Divider()
+                ComposeField(label: "To", text: $draft.to, placeholder: "name@example.com, another@example.com")
+                Divider()
                 if showCc || !draft.cc.isEmpty || !draft.bcc.isEmpty {
-                    TextField("Cc", text: $draft.cc)
-                    TextField("Bcc", text: $draft.bcc)
+                    ComposeField(label: "Cc", text: $draft.cc)
+                    Divider()
+                    ComposeField(label: "Bcc", text: $draft.bcc)
+                    Divider()
                 } else {
-                    Button("Add Cc / Bcc") { showCc = true }.buttonStyle(.link)
+                    HStack {
+                        Button("Add Cc / Bcc") { showCc = true }.buttonStyle(.link)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    Divider()
                 }
-                TextField("Subject", text: $draft.subject)
+                ComposeField(label: "Subject", text: $draft.subject)
+                Divider()
             }
-            .formStyle(.grouped)
-            .frame(height: showCc || !draft.cc.isEmpty ? 250 : 190)
 
             TextEditor(text: $draft.body)
                 .font(.body)
@@ -278,5 +293,38 @@ struct ComposeView: View {
                                   subject: draft.subject, body: body, replyingTo: replying, attachments: attachments)
         sending = false
         if ok { dismiss() }
+    }
+}
+
+/// A To / Cc / Bcc / Subject line. Text starts at the left edge.
+/// The label shows while the field is empty; it fades out when you click in,
+/// stays hidden once you've typed something, and comes back if you leave the field empty.
+struct ComposeField: View {
+    let label: String
+    @Binding var text: String
+    var placeholder: String = ""
+    @FocusState private var focused: Bool
+
+    private var showLabel: Bool { !focused && text.isEmpty }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if showLabel {
+                Text("\(label):")
+                    .foregroundStyle(.secondary)
+                    .transition(.opacity)
+            }
+            TextField("", text: $text, prompt: focused && !placeholder.isEmpty ? Text(placeholder) : nil)
+                .textFieldStyle(.plain)
+                .multilineTextAlignment(.leading)
+                .focused($focused)
+                .accessibilityLabel(label)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .animation(.easeInOut(duration: 0.15), value: showLabel)
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .contentShape(Rectangle())
+        .onTapGesture { focused = true }
+        .help(label)
     }
 }

@@ -1,13 +1,34 @@
 import Foundation
 import SwiftUI
 
-/// One connected Google account (Workspace or personal Gmail).
+/// One connected account: Google (Workspace or personal Gmail), or IMAP (e.g. iCloud Mail).
 struct Account: Codable, Identifiable, Hashable {
     var id: String { email }
     let email: String
     var colorHex: String        // used to color-code which account an item belongs to
     var includeInUnified: Bool  // toggled from the sidebar filter
     var downloadDays: Int?      // keep this much mail on this Mac: nil = just what you open, 0 = everything, else days
+    var imap: IMAPSettings?     // nil = Google account
+
+    var isIMAP: Bool { imap != nil }
+    /// Where "Open in web" goes.
+    var webMailURL: URL { URL(string: imap == nil ? "https://mail.google.com/mail/?authuser=\(email)" : (imap?.webURL ?? "https://www.icloud.com/mail"))! }
+}
+
+/// Server details for an IMAP account. The password lives in the Keychain, not here.
+struct IMAPSettings: Codable, Hashable, Sendable {
+    var provider: String = "iCloud"
+    var imapHost = "imap.mail.me.com"
+    var imapPort = 993            // always TLS
+    var smtpHost = "smtp.mail.me.com"
+    var smtpPort = 587            // 587 = STARTTLS, 465 = TLS from the start
+    var username = ""             // blank = try the name before the @, then the full address
+    var webURL: String? = "https://www.icloud.com/mail"
+
+    static let iCloud = IMAPSettings()
+
+    /// The Keychain entry for this account's app-specific password.
+    static func keychainKey(_ email: String) -> String { "imap:\(email)" }
 }
 
 enum APIError: LocalizedError {

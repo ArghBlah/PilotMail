@@ -331,7 +331,11 @@ struct RowMenu: View {
         if conversation.isMerged {
             Button("Unmerge") { model.unmerge(conversation.id) }
         }
-        Link("Open in Gmail", destination: conversation.latest.webURL)
+        if let a = model.account(conversation.latest.account), a.isIMAP {
+            Link("Open \(a.imap?.provider ?? "webmail") on the web", destination: a.webMailURL)
+        } else {
+            Link("Open in Gmail", destination: conversation.latest.webURL)
+        }
         Divider()
         Button("Report Spam") { Task { for c in targets { await model.spam(c) } } }
         Button("Delete", role: .destructive) { Task { for c in targets { await model.delete(c) } } }
