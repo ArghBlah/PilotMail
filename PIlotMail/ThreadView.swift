@@ -44,6 +44,8 @@ struct ThreadView: View {
             loading = false
             // Open the newest message, plus any unread ones.
             expanded = Set(messages.suffix(1).map(\.id) + messages.filter(\.unread).map(\.id))
+            // Counts as read only after 5 seconds on screen (cancelled if you click away first).
+            await model.markReadAfterViewing(conversation)
         }
         .sheet(item: $todoDraft) { draft in
             TodoEditor(draft: draft)

@@ -9,7 +9,10 @@ struct ComposeDraft: Codable, Hashable {
     var cc = ""
     var bcc = ""
     var subject = ""
-    var body = ""
+    var body = ""                 // what you type
+    var quote = ""                // the quoted / forwarded message, added below your signature
+    var signatureID: String?      // nil = no signature
+    var signatureChosen = false   // true once you pick one by hand (then switching From won't change it)
     var inReplyTo: String?
     var references: String?
     var threadID: String?
@@ -31,7 +34,7 @@ struct ComposeDraft: Codable, Hashable {
             d.to = primary
         }
         d.subject = m.subject.lowercased().hasPrefix("re:") ? m.subject : "Re: \(m.subject)"
-        d.body = "\n\n" + quote(m)
+        d.quote = quote(m)
         d.inReplyTo = m.messageIDHeader
         d.references = m.references
         d.threadID = m.threadID
@@ -42,9 +45,7 @@ struct ComposeDraft: Codable, Hashable {
     static func forward(_ m: MailMessage, me: String) -> ComposeDraft {
         var d = ComposeDraft(from: me)
         d.subject = m.subject.lowercased().hasPrefix("fwd:") ? m.subject : "Fwd: \(m.subject)"
-        d.body = """
-
-
+        d.quote = """
         ---------- Forwarded message ----------
         From: \(m.from)
         Date: \(m.date.formatted(date: .complete, time: .shortened))
@@ -61,6 +62,14 @@ struct ComposeDraft: Codable, Hashable {
         let quoted = text.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
         return "On \(m.date.formatted(date: .abbreviated, time: .shortened)), \(m.fromName) wrote:\n\(quoted)"
     }
+
+    /// The full text that gets sent: your message, then the signature, then any quoted text.
+    func finalBody(signature: String?) -> String {
+        var out = body.trimmingCharacters(in: .newlines)
+        if let s = signature?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { out += "\n\n" + s }
+        if !quote.isEmpty { out += "\n\n" + quote }
+        return out
+    }
 }
 
 struct ComposeView: View {
@@ -70,6 +79,10 @@ struct ComposeView: View {
     @State private var showCc = false
     @State private var attachments: [MIME.OutgoingAttachment] = []
     @State private var sending = false
+    @State private var showLater = false
+    @State private var laterDate = QuickTimes.morning(daysAhead: 1)
+    @State private var showQuote = false
+    let outgoing = Outgoing.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -92,7 +105,22 @@ struct ComposeView: View {
             TextEditor(text: $draft.body)
                 .font(.body)
                 .padding(8)
-                .frame(minHeight: 260)
+                .frame(minHeight: 200)
+
+            signatureArea
+
+            if !draft.quote.isEmpty {
+                DisclosureGroup(isExpanded: $showQuote) {
+                    TextEditor(text: $draft.quote)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(height: 140)
+                } label: {
+                    Text(draft.quote.hasPrefix("----------") ? "Forwarded message (included)" : "Quoted text (included)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12).padding(.bottom, 6)
+            }
 
             if !attachments.isEmpty {
                 ScrollView(.horizontal) {
@@ -114,23 +142,97 @@ struct ComposeView: View {
                 .frame(height: 34)
             }
         }
-        .frame(minWidth: 560, minHeight: 520)
+        .frame(minWidth: 560, minHeight: 560)
         .navigationTitle(draft.subject.isEmpty ? "New Message" : draft.subject)
         .toolbar {
             ToolbarItem {
                 Button { attach() } label: { Label("Attach", systemImage: "paperclip") }
             }
+            ToolbarItem {
+                Button { showLater = true } label: { Label("Send Later…", systemImage: "clock.arrow.circlepath") }
+                    .labelStyle(.titleAndIcon)
+                    .disabled(cannotSend)
+                    .popover(isPresented: $showLater) { sendLaterPicker }
+            }
             ToolbarItem(placement: .confirmationAction) {
                 Button {
-                    Task { await send() }
+                    Task { await send(at: nil) }
                 } label: {
                     if sending { ProgressView().controlSize(.small) } else { Label("Send", systemImage: "paperplane.fill") }
                 }
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(draft.to.trimmingCharacters(in: .whitespaces).isEmpty || sending)
+                .disabled(cannotSend)
+                .help(outgoing.delaySeconds > 0 ? "Sends after \(SendDelay(rawValue: outgoing.delaySeconds)?.label ?? "a short delay") (you can Undo)" : "Send now")
             }
         }
-        .onAppear { if draft.from.isEmpty { draft.from = model.accounts.first?.email ?? "" } }
+        .onAppear {
+            if draft.from.isEmpty { draft.from = model.accounts.first?.email ?? "" }
+            if !draft.signatureChosen && draft.signatureID == nil { draft.signatureID = outgoing.defaultSignatureID(for: draft.from) }
+            if let back = outgoing.returnedAttachments.removeValue(forKey: draft.id) { attachments = back }
+        }
+        .onChange(of: draft.from) {
+            // Each account brings its own signature, unless you picked one yourself.
+            if !draft.signatureChosen { draft.signatureID = outgoing.defaultSignatureID(for: draft.from) }
+        }
+    }
+
+    private var cannotSend: Bool { draft.to.trimmingCharacters(in: .whitespaces).isEmpty || sending }
+
+    private var signatureArea: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Menu {
+                    Button("No signature") { draft.signatureID = nil; draft.signatureChosen = true }
+                    if !outgoing.signatures.isEmpty { Divider() }
+                    ForEach(outgoing.signatures) { s in
+                        Button {
+                            draft.signatureID = s.id; draft.signatureChosen = true
+                        } label: {
+                            if s.id == draft.signatureID { Label(s.name, systemImage: "checkmark") } else { Text(s.name) }
+                        }
+                    }
+                    Divider()
+                    SettingsLink { Text("Edit signatures…") }
+                } label: {
+                    Label("Signature: \(outgoing.signature(draft.signatureID)?.name ?? "None")", systemImage: "signature")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                Spacer()
+            }
+            if let s = outgoing.signature(draft.signatureID), !s.text.isEmpty {
+                Text(s.text)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+            }
+        }
+        .padding(.horizontal, 12).padding(.bottom, 6)
+    }
+
+    private var sendLaterPicker: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Send later").font(.headline)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150))], alignment: .leading) {
+                ForEach(QuickTimes.all, id: \.name) { qt in
+                    Button(qt.name) { showLater = false; Task { await send(at: qt.date) } }.controlSize(.small)
+                }
+            }
+            Divider()
+            DatePicker("Custom", selection: $laterDate, in: Date()...)
+            HStack {
+                Spacer()
+                Button("Schedule") { showLater = false; Task { await send(at: laterDate) } }
+                    .buttonStyle(.borderedProminent)
+            }
+            Label("Your Mac needs to be on and Pilot Mail running at that time. If it isn't, the message goes out the next time Pilot Mail opens.",
+                  systemImage: "exclamationmark.triangle")
+                .font(.caption).foregroundStyle(.orange)
+        }
+        .padding()
+        .frame(width: 360)
     }
 
     private func attach() {
@@ -146,17 +248,34 @@ struct ComposeView: View {
         }
     }
 
-    private func send() async {
-        sending = true
+    /// - Parameter at: a chosen time (Send Later), or nil for Send (which uses the delay from Settings, if any).
+    private func send(at: Date?) async {
         let sameAccount = draft.from == draft.threadAccount
-        let replying = (sameAccount ? draft.threadID : nil).map { tid in
+        let threadID = sameAccount ? draft.threadID : nil
+        let body = draft.finalBody(signature: outgoing.signature(draft.signatureID)?.text)
+        let delay = outgoing.delaySeconds
+
+        if at != nil || delay > 0 {
+            let raw = MIME.build(from: draft.from, to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject, body: body,
+                                 inReplyTo: sameAccount ? draft.inReplyTo : nil, references: sameAccount ? draft.references : nil,
+                                 attachments: attachments)
+            let item = ScheduledSend(account: draft.from, raw: raw, threadID: threadID,
+                                     sendAt: at ?? Date().addingTimeInterval(TimeInterval(delay)),
+                                     subject: draft.subject, to: draft.to, draft: draft, attachments: attachments)
+            outgoing.queue(item, showUndo: at == nil)
+            dismiss()
+            return
+        }
+
+        sending = true
+        let replying = threadID.map { tid in
             MailMessage(id: "", threadID: tid, account: draft.from, from: "", fromName: "", to: "", cc: "",
                         subject: draft.subject, date: Date(), snippet: "", unread: false,
                         messageIDHeader: draft.inReplyTo ?? "", references: draft.references ?? "", replyTo: "",
                         html: "", attachments: [], inline: [:])
         }
         let ok = await model.send(from: draft.from, to: draft.to, cc: draft.cc, bcc: draft.bcc,
-                                  subject: draft.subject, body: draft.body, replyingTo: replying, attachments: attachments)
+                                  subject: draft.subject, body: body, replyingTo: replying, attachments: attachments)
         sending = false
         if ok { dismiss() }
     }

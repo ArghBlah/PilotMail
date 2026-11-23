@@ -7,6 +7,7 @@ struct Account: Codable, Identifiable, Hashable {
     let email: String
     var colorHex: String        // used to color-code which account an item belongs to
     var includeInUnified: Bool  // toggled from the sidebar filter
+    var downloadDays: Int?      // keep this much mail on this Mac: nil = just what you open, 0 = everything, else days
 }
 
 enum APIError: LocalizedError {

@@ -58,7 +58,7 @@ struct MailFolder: Hashable, Identifiable, Sendable {
 
 // MARK: - Gmail JSON shapes
 
-private struct ThreadList: Decodable, Sendable { let threads: [ThreadRef]? }
+private struct ThreadList: Decodable, Sendable { let threads: [ThreadRef]?; let nextPageToken: String? }
 private struct ThreadRef: Decodable, Sendable { let id: String }
 private struct ThreadDetail: Decodable, Sendable { let id: String; let messages: [GFullMessage]? }
 private struct LabelList: Decodable, Sendable { let labels: [GLabel]? }
@@ -71,7 +71,14 @@ private struct Modify: Encodable, Sendable { let addLabelIds: [String]; let remo
 private struct SendBody: Encodable, Sendable { let raw: String; let threadId: String? }
 private struct AttachmentBody: Decodable, Sendable { let data: String? }
 private struct Sent: Decodable, Sendable { let id: String; let threadId: String }
-struct Profile: Decodable, Sendable { let emailAddress: String }
+struct Profile: Decodable, Sendable { let emailAddress: String; let messagesTotal: Int?; let threadsTotal: Int? }
+struct LabelStats: Decodable, Sendable {
+    let id: String
+    let messagesTotal: Int?
+    let messagesUnread: Int?
+    let threadsTotal: Int?
+    let threadsUnread: Int?
+}
 
 /// Wraps the bits of the Gmail API the app needs.
 struct GmailAPI {
@@ -80,6 +87,20 @@ struct GmailAPI {
 
     func profile() async throws -> Profile {
         try await client.get(Profile.self, "\(base)/profile")
+    }
+
+    /// Message and unread counts for one folder/label (e.g. "INBOX").
+    func labelStats(_ id: String) async throws -> LabelStats {
+        try await client.get(LabelStats.self, "\(base)/labels/\(id)")
+    }
+
+    /// One page of conversation IDs matching a search (used for bulk downloading). Up to 500 per page.
+    func threadIDs(query: String, pageToken: String?) async throws -> (ids: [String], next: String?) {
+        var q: [(String, String)] = [("maxResults", "500")]
+        if !query.isEmpty { q.append(("q", query)) }
+        if let pageToken { q.append(("pageToken", pageToken)) }
+        let list = try await client.get(ThreadList.self, "\(base)/threads", query: q)
+        return ((list.threads ?? []).map(\.id), list.nextPageToken)
     }
 
     /// Conversations matching a label and/or a Gmail search query.

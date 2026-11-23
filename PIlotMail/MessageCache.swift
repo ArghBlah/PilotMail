@@ -50,8 +50,15 @@ enum MessageCache {
         for f in files { try? FileManager.default.removeItem(at: f) }
     }
 
+    static func exists(_ key: String) -> Bool {
+        FileManager.default.fileExists(atPath: file(key).path)
+    }
+
     /// Deletes copies not opened in 90 days, and the oldest ones if there are too many.
-    static func prune() {
+    /// If you've chosen to download mail for an account (Settings → Accounts), nothing is pruned,
+    /// so the range you asked for stays on this Mac.
+    static func prune(keepDownloads: Bool = false) {
+        if keepDownloads, UserDefaults.standard.bool(forKey: "hasMailDownloads") { return }
         let keys: [URLResourceKey] = [.contentModificationDateKey]
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)) ?? []
         let dated = files.map { url in (url, (try? url.resourceValues(forKeys: Set(keys)).contentModificationDate) ?? .distantPast) }

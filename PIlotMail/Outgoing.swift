@@ -1,8 +1,314 @@
-//
-//  Outgoing.swift
-//  PIlotMail
-//
-//  Created by Erik Sebellin-Ross on 11/22/26.
-//
-
 import Foundation
+import SwiftUI
+
+/// An email signature you write in Settings → Compose.
+struct Signature: Codable, Identifiable, Hashable {
+    var id = UUID().uuidString
+    var name: String
+    var text: String
+}
+
+/// A message waiting to be sent (delayed send / Send Later). Kept on disk so it survives quitting.
+struct ScheduledSend: Codable, Identifiable {
+    var id = UUID().uuidString
+    let account: String
+    let raw: String              // the finished email, ready for Gmail
+    let threadID: String?
+    var sendAt: Date
+    let subject: String
+    let to: String
+    let draft: ComposeDraft      // so "Undo" can reopen it for editing
+    let attachments: [MIME.OutgoingAttachment]
+    var lastError: String?
+}
+
+/// Delay choices for Settings → Compose.
+enum SendDelay: Int, CaseIterable, Identifiable {
+    case off = 0, s10 = 10, s30 = 30, m1 = 60, m2 = 120, m5 = 300
+    var id: Int { rawValue }
+    var label: String {
+        switch self {
+        case .off: return "Off (send right away)"
+        case .s10: return "10 seconds"
+        case .s30: return "30 seconds"
+        case .m1: return "1 minute"
+        case .m2: return "2 minutes"
+        case .m5: return "5 minutes"
+        }
+    }
+}
+
+/// Signatures and the outbox (delayed / scheduled sending).
+@MainActor
+@Observable
+final class Outgoing {
+    static let shared = Outgoing()
+
+    // MARK: Signatures
+
+    var signatures: [Signature] = Outgoing.loadJSON("signatures") ?? [] {
+        didSet { Outgoing.saveJSON(signatures, "signatures") }
+    }
+    /// Which signature each account uses by default (account email → signature ID).
+    var defaultSignature: [String: String] = Outgoing.loadJSON("defaultSignature") ?? [:] {
+        didSet { Outgoing.saveJSON(defaultSignature, "defaultSignature") }
+    }
+
+    func signature(_ id: String?) -> Signature? { signatures.first { $0.id == id } }
+    func defaultSignatureID(for account: String) -> String? {
+        guard let id = defaultSignature[account], signature(id) != nil else { return nil }
+        return id
+    }
+
+    // MARK: Delayed sending
+
+    var delaySeconds: Int = UserDefaults.standard.integer(forKey: "sendDelay") {
+        didSet { UserDefaults.standard.set(delaySeconds, forKey: "sendDelay") }
+    }
+    var outbox: [ScheduledSend] = []
+    /// The message just queued with the global delay, for the "Sending in… Undo" bar.
+    var justQueued: ScheduledSend?
+    /// Attachments to hand back to a compose window reopened by Undo/Edit.
+    var returnedAttachments: [UUID: [MIME.OutgoingAttachment]] = [:]
+
+    private weak var model: AppModel?
+    private var loopStarted = false
+
+    private static let folder: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("PilotMail/Outbox", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    /// Loads the outbox and checks it every few seconds. Anything overdue (e.g. the Mac was off) goes out right away.
+    func start(model: AppModel) {
+        self.model = model
+        guard !loopStarted else { return }
+        loopStarted = true
+        let files = (try? FileManager.default.contentsOfDirectory(at: Outgoing.folder, includingPropertiesForKeys: nil)) ?? []
+        outbox = files.compactMap { try? JSONDecoder().decode(ScheduledSend.self, from: Data(contentsOf: $0)) }
+            .sorted { $0.sendAt < $1.sendAt }
+        Task {
+            while true {
+                await sendDue()
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    func queue(_ item: ScheduledSend, showUndo: Bool) {
+        outbox.append(item)
+        outbox.sort { $0.sendAt < $1.sendAt }
+        persist(item)
+        if showUndo { justQueued = item }
+    }
+
+    /// Takes a message out of the outbox (for Undo / Edit). Returns it so its draft can be reopened.
+    @discardableResult
+    func cancel(_ id: String) -> ScheduledSend? {
+        guard let i = outbox.firstIndex(where: { $0.id == id }) else { return nil }
+        let item = outbox.remove(at: i)
+        try? FileManager.default.removeItem(at: Outgoing.folder.appendingPathComponent("\(id).json"))
+        if justQueued?.id == id { justQueued = nil }
+        returnedAttachments[item.draft.id] = item.attachments
+        return item
+    }
+
+    func sendNow(_ id: String) {
+        guard let i = outbox.firstIndex(where: { $0.id == id }) else { return }
+        outbox[i].sendAt = Date()
+        Task { await sendDue() }
+    }
+
+    private func sendDue() async {
+        guard let model else { return }
+        let due = outbox.filter { $0.sendAt <= Date() }
+        for item in due {
+            guard let c = model.clients[item.account] else { continue }
+            do {
+                try await GmailAPI(client: c).send(raw: item.raw, threadID: item.threadID)
+                outbox.removeAll { $0.id == item.id }
+                try? FileManager.default.removeItem(at: Outgoing.folder.appendingPathComponent("\(item.id).json"))
+                if justQueued?.id == item.id { justQueued = nil }
+                if let t = item.threadID {
+                    let key = "\(item.account)|\(t)"
+                    model.messageCache[key] = nil
+                    MessageCache.remove(key)
+                }
+            } catch {
+                // Try again in a minute (e.g. no internet right now).
+                if let i = outbox.firstIndex(where: { $0.id == item.id }) {
+                    outbox[i].lastError = error.localizedDescription
+                    outbox[i].sendAt = Date().addingTimeInterval(60)
+                    persist(outbox[i])
+                }
+            }
+        }
+    }
+
+    private func persist(_ item: ScheduledSend) {
+        if let data = try? JSONEncoder().encode(item) {
+            try? data.write(to: Outgoing.folder.appendingPathComponent("\(item.id).json"), options: .atomic)
+        }
+    }
+
+    // MARK: Helpers
+
+    private static func loadJSON<T: Decodable>(_ key: String) -> T? {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+    private static func saveJSON<T: Encodable>(_ value: T, _ key: String) {
+        if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: key) }
+    }
+}
+
+/// The "Sending in 10s · Undo" bar, and the Outbox button, for the main window.
+struct OutboxBar: View {
+    @Environment(\.openWindow) private var openWindow
+    let outgoing = Outgoing.shared
+
+    var body: some View {
+        if let q = outgoing.justQueued {
+            TimelineView(.periodic(from: .now, by: 1)) { tl in
+                let left = max(0, Int(q.sendAt.timeIntervalSince(tl.date)))
+                HStack {
+                    Image(systemName: "paperplane").foregroundStyle(.tint)
+                    Text("Sending “\(q.subject.isEmpty ? "(no subject)" : q.subject)” in \(left)s")
+                    Spacer()
+                    Button("Send now") { outgoing.sendNow(q.id) }
+                    Button("Undo") {
+                        if let item = outgoing.cancel(q.id) { openWindow(value: item.draft) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .font(.callout)
+                .padding(8)
+                .background(.bar)
+            }
+        }
+    }
+}
+
+struct OutboxButton: View {
+    @Environment(\.openWindow) private var openWindow
+    let outgoing = Outgoing.shared
+    @State private var open = false
+
+    var body: some View {
+        if !outgoing.outbox.isEmpty {
+            Button { open.toggle() } label: {
+                Label("Outbox (\(outgoing.outbox.count))", systemImage: "tray.and.arrow.up")
+            }
+            .labelStyle(.titleAndIcon)
+            .help("Messages waiting to be sent")
+            .popover(isPresented: $open) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Outbox").font(.headline)
+                    Text("Sends only while your Mac is on and Pilot Mail is running. Anything missed goes out as soon as Pilot Mail opens.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ForEach(outgoing.outbox) { item in
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.subject.isEmpty ? "(no subject)" : item.subject).lineLimit(1)
+                                Text("To \(item.to) · \(item.sendAt.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                if let e = item.lastError {
+                                    Text("Didn't send yet: \(e). Trying again shortly.").font(.caption2).foregroundStyle(.orange)
+                                }
+                            }
+                            Spacer()
+                            Button("Send now") { outgoing.sendNow(item.id) }.controlSize(.small)
+                            Button("Edit") {
+                                if let i = outgoing.cancel(item.id) { openWindow(value: i.draft) }
+                                open = false
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                .padding()
+                .frame(width: 440)
+            }
+        }
+    }
+}
+
+/// Settings → Compose: signatures and sending delay.
+struct ComposeSettings: View {
+    @Environment(AppModel.self) private var model
+    @Bindable var outgoing = Outgoing.shared
+    @State private var selected: String?
+
+    var body: some View {
+        Form {
+            Section("Signatures") {
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading) {
+                        List(selection: $selected) {
+                            ForEach(outgoing.signatures) { s in Text(s.name).tag(s.id) }
+                        }
+                        .frame(width: 170, height: 170)
+                        HStack {
+                            Button {
+                                let s = Signature(name: "New signature", text: "")
+                                outgoing.signatures.append(s)
+                                selected = s.id
+                            } label: { Image(systemName: "plus") }
+                            Button {
+                                if let id = selected {
+                                    outgoing.signatures.removeAll { $0.id == id }
+                                    outgoing.defaultSignature = outgoing.defaultSignature.filter { $0.value != id }
+                                    selected = nil
+                                }
+                            } label: { Image(systemName: "minus") }
+                            .disabled(selected == nil)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    if let i = outgoing.signatures.firstIndex(where: { $0.id == selected }) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            TextField("Name", text: $outgoing.signatures[i].name)
+                            TextEditor(text: $outgoing.signatures[i].text)
+                                .font(.body)
+                                .frame(height: 140)
+                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(.quaternary))
+                        }
+                    } else {
+                        Text(outgoing.signatures.isEmpty ? "Click + to write your first signature." : "Select a signature to edit it.")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 170)
+                    }
+                }
+            }
+
+            Section("Default signature for each account") {
+                ForEach(model.accounts) { a in
+                    Picker(a.email, selection: Binding(
+                        get: { outgoing.defaultSignature[a.email] },
+                        set: { outgoing.defaultSignature[a.email] = $0 })) {
+                        Text("None").tag(String?.none)
+                        ForEach(outgoing.signatures) { Text($0.name).tag(Optional($0.id)) }
+                    }
+                }
+                Text("New messages and replies start with this signature. You can switch it in any compose window.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Delay sending") {
+                Picker("Hold each message for", selection: Binding(
+                    get: { SendDelay(rawValue: outgoing.delaySeconds) ?? .off },
+                    set: { outgoing.delaySeconds = $0.rawValue })) {
+                    ForEach(SendDelay.allCases) { Text($0.label).tag($0) }
+                }
+                Text("Gives you time to Undo after clicking Send. Each compose window also has “Send Later…” for a specific date and time.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Label("Delayed and scheduled messages only go out while your Mac is on and Pilot Mail is running. If it isn't, they're sent the next time Pilot Mail opens.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}

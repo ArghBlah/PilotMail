@@ -4,7 +4,9 @@ import SwiftUI
 struct SettingsView: View {
     var body: some View {
         TabView {
+            InsightsView().tabItem { Label("Insights", systemImage: "chart.bar.xaxis") }
             AccountsSettings().tabItem { Label("Accounts", systemImage: "person.crop.circle") }
+            ComposeSettings().tabItem { Label("Compose", systemImage: "square.and.pencil") }
             AppearanceSettings().tabItem { Label("Appearance", systemImage: "paintpalette") }
             CaptureSettings().tabItem { Label("Capture", systemImage: "square.and.arrow.down.on.square") }
             TagsSettings().tabItem { Label("Tags", systemImage: "tag") }
@@ -12,7 +14,7 @@ struct SettingsView: View {
             ScrollView { CalendarToggles().padding() }.tabItem { Label("Calendars", systemImage: "calendar") }
             PrivacySettings().tabItem { Label("Privacy", systemImage: "hand.raised") }
         }
-        .frame(width: 640, height: 560)
+        .frame(width: 780, height: 640)
     }
 }
 
@@ -23,13 +25,17 @@ struct AccountsSettings: View {
         Form {
             Section("Google accounts") {
                 ForEach($model.accounts) { $a in
-                    HStack {
-                        ColorMenu(hex: $a.colorHex)
-                        Text(a.email)
-                        Spacer()
-                        Toggle("In unified view", isOn: $a.includeInUnified).toggleStyle(.checkbox)
-                        Button("Remove", role: .destructive) { model.removeAccount(a.email) }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            ColorMenu(hex: $a.colorHex)
+                            Text(a.email).font(.headline)
+                            Spacer()
+                            Toggle("In unified view", isOn: $a.includeInUnified).toggleStyle(.checkbox)
+                            Button("Remove", role: .destructive) { model.removeAccount(a.email) }
+                        }
+                        AccountDownloadRow(email: a.email)
                     }
+                    .padding(.vertical, 4)
                 }
                 Button("Add Google account…") { Task { await model.addAccount() } }
             }

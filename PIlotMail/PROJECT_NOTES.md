@@ -37,7 +37,10 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - QuickCapture: global hotkey (Carbon, default ⌃⌥T), floating capture box (with Custom date), "Add Pilot To-do" Shortcuts action, open-at-login
 - AppleCalendar: EventKit (Apple Calendar app calendars), account key "apple"
 - ArchiveView: Completed & Recently Deleted lists, shown as tabs inside the To-dos page
-- MessageCache: saved copies of conversations on disk (Application Support/PilotMail/MessageCache), pruned after 90 days
+- MessageCache: saved copies of conversations on disk (Application Support/PilotMail/MessageCache), pruned after 90 days unless a download range is set
+- MailDownloader: per-account bulk download (30/60/90/120 days or all), skips saved conversations; asked when adding an account, controls in Settings → Accounts
+- Outgoing: signatures (per-account defaults), delayed send (Undo bar), Send Later, Outbox (Application Support/PilotMail/Outbox)
+- InsightsView: Settings → Insights (to-do stats with Swift Charts, project/tag/priority breakdowns, mailbox counts, calendar hours)
 
 ## Decisions
 - Email HTML: JavaScript off, remote content blocked until "Load images", links open in browser
@@ -55,6 +58,9 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - Google sign-in uses a normal (not private) browser session: the private one broke Google's "unverified app" page
 - Emails open from the saved copy when its message count matches Gmail; mark-as-read runs in the background; newest 30 inbox threads prefetched
 - Clicking a to-do expands it in place (inline editor); right-click and "More options…" still work
+- Conversations count as read only after 5 seconds on screen (cancelled if you click away)
+- Compose keeps your text, signature and quoted text separate; sent as text + signature + quote. Switching From swaps the signature unless picked by hand
+- Mailbox size in GB is not available from the Gmail API (needs Drive scope); Insights shows message counts instead
 
 ## Known limits / ideas for later
 - Reminders only fire while the app is running
@@ -70,6 +76,7 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - v2.3: quick capture (hotkey, copied text, Shortcuts action, right-click via Quick Action), open at login, folder list fix
 - v2.4: quick capture layout fix + Custom date, tick off calendar events, done items stay crossed out, Clear Completed, Completed & Recently Deleted, Apple Calendar, fixed column widths
 - v2.5: Gmail sign-in fix, emails saved on this Mac (instant opening), click-to-expand to-dos, Completed & Deleted moved into To-dos as tabs
+- v2.6: read after 5 seconds, signatures, delayed send + Send Later + Outbox, mail download ranges, Insights
 
 ## Ideas under discussion
 - (Built in v2.3) Capture to-dos from other apps via hotkey, copied text, Shortcuts action

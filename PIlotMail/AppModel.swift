@@ -94,6 +94,8 @@ final class AppModel {
     var mode: AppMode = .mail
     /// Set this to jump to a conversation in the Mail view (e.g. from a to-do).
     var focusConversation: String?
+    /// Set right after adding an account, to ask how much mail to download.
+    var askDownloadFor: String?
 
     var clients: [String: GoogleClient] = [:]
     var systemLabels: [String: [String: String]] = [:]   // account -> label name -> ID
@@ -113,7 +115,8 @@ final class AppModel {
         }
         for a in accounts { clients[a.email] = GoogleClient(email: a.email) }
         Notifier.requestPermission()
-        Task.detached(priority: .background) { MessageCache.prune() }
+        Task.detached(priority: .background) { MessageCache.prune(keepDownloads: true) }
+        Outgoing.shared.start(model: self)
         Task { await refresh() }
         // Every minute: bring back due reminders. Every 2 minutes: check for new mail.
         // Every 10 minutes: full refresh (calendar, folders, reminder lists).
@@ -164,6 +167,7 @@ final class AppModel {
             if !accounts.contains(where: { $0.email == email }) {
                 let color = pilotPalette[accounts.count % pilotPalette.count]
                 accounts.append(Account(email: email, colorHex: color, includeInUnified: true))
+                askDownloadFor = email   // ask how much mail to keep on this Mac
             }
             await refresh()
         } catch {
@@ -485,15 +489,21 @@ final class AppModel {
             if let msgs = cachedMessages(key, expectedCount: expected[key]) { all += msgs; continue }
             if let msgs = await downloadMessages(key) { all += msgs }
         }
-        // Mark as read in Gmail in the background; don't make you wait for it.
-        let unread = conversation.threads.filter(\.unread)
-        setUnreadLocally(conversation, unread: false)
-        Task {
-            for t in unread {
-                if let c = clients[t.account] { try? await GmailAPI(client: c).modify(t.threadID, remove: ["UNREAD"]) }
-            }
-        }
+        // Marking as read happens separately, only after the conversation has been on screen a while (see markReadAfterViewing).
         return all.sorted { $0.date < $1.date }
+    }
+
+    /// Marks a conversation as read, but only if it stays on screen for 5 seconds.
+    /// If you click away sooner, the task is cancelled and it stays unread.
+    func markReadAfterViewing(_ conversation: Conversation) async {
+        let unread = conversation.threads.filter(\.unread)
+        guard !unread.isEmpty else { return }
+        try? await Task.sleep(for: .seconds(5))
+        guard !Task.isCancelled else { return }
+        setUnreadLocally(conversation, unread: false)
+        for t in unread {
+            if let c = clients[t.account] { try? await GmailAPI(client: c).modify(t.threadID, remove: ["UNREAD"]) }
+        }
     }
 
     /// The saved copy, if it has the same number of messages Gmail reports (nil = needs downloading).

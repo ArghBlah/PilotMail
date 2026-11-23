@@ -108,7 +108,7 @@ enum MIME {
 
     // MARK: Building outgoing mail
 
-    struct OutgoingAttachment: Sendable { let filename: String; let data: Data }
+    struct OutgoingAttachment: Sendable, Codable, Hashable { let filename: String; let data: Data }
 
     /// Builds a raw RFC 2822 message, base64url-encoded the way Gmail's send API wants it.
     static func build(from: String, to: String, cc: String, bcc: String, subject: String, body: String,

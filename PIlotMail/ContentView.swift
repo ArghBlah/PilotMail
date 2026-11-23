@@ -66,6 +66,7 @@ struct ContentView: View {
                 }
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                OutboxButton()
                 Button { Task { await model.checkMail() } } label: {
                     if model.isCheckingMail || model.isLoading {
                         ProgressView().controlSize(.small)
@@ -113,6 +114,8 @@ struct ContentView: View {
             .allowsHitTesting(false)
         }
         .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 0) {
+            OutboxBar()
             if let err = model.errorMessage {
                 HStack {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -123,8 +126,12 @@ struct ContentView: View {
                 .padding(8)
                 .background(.bar)
             }
+            }
         }
         .onAppear { model.start(context: context) }
+        .sheet(isPresented: Binding(get: { model.askDownloadFor != nil }, set: { if !$0 { model.askDownloadFor = nil } })) {
+            if let email = model.askDownloadFor { DownloadChoiceSheet(email: email) }
+        }
     }
 
     @ViewBuilder private var detail: some View {
