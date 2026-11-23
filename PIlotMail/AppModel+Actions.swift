@@ -351,7 +351,10 @@ extension AppModel {
                              attachments: attachments)
         do {
             try await GmailAPI(client: c).send(raw: raw, threadID: replyingTo?.threadID)
-            if let r = replyingTo { messageCache["\(r.account)|\(r.threadID)"] = nil }
+            if let r = replyingTo {
+                messageCache["\(r.account)|\(r.threadID)"] = nil
+                MessageCache.remove("\(r.account)|\(r.threadID)")
+            }
             return true
         } catch {
             errorMessage = "Couldn't send: \(error.localizedDescription)"

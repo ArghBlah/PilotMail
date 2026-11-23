@@ -54,7 +54,9 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
                 else { cont.resume(throwing: error ?? AuthError.cancelled) }
             }
             s.presentationContextProvider = self
-            s.prefersEphemeralWebBrowserSession = true   // lets you pick a different account each time
+            // A normal (not private) window: Google's "unverified app" page needs cookies to continue.
+            // "prompt=select_account" still lets you choose a different account each time.
+            s.prefersEphemeralWebBrowserSession = false
             self.session = s
             s.start()
         }

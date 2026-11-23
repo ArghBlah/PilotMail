@@ -36,7 +36,8 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - Theme: appearance (system/light/dark), preset color schemes, custom accent
 - QuickCapture: global hotkey (Carbon, default ⌃⌥T), floating capture box (with Custom date), "Add Pilot To-do" Shortcuts action, open-at-login
 - AppleCalendar: EventKit (Apple Calendar app calendars), account key "apple"
-- ArchiveView: Completed & Recently Deleted (restore, delete for good)
+- ArchiveView: Completed & Recently Deleted lists, shown as tabs inside the To-dos page
+- MessageCache: saved copies of conversations on disk (Application Support/PilotMail/MessageCache), pruned after 90 days
 
 ## Decisions
 - Email HTML: JavaScript off, remote content blocked until "Load images", links open in browser
@@ -51,11 +52,14 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - Ticking off calendar events is local only (stored in UserDefaults "completedEvents"); Google/Apple events are unchanged
 - Mail view columns are fixed widths (saved) changed only by dragging the dividers; no HSplitView/inspector
 - Apple Calendar needs: App Sandbox → Calendar, and Info "Privacy - Calendars Full Access Usage Description"
+- Google sign-in uses a normal (not private) browser session: the private one broke Google's "unverified app" page
+- Emails open from the saved copy when its message count matches Gmail; mark-as-read runs in the background; newest 30 inbox threads prefetched
+- Clicking a to-do expands it in place (inline editor); right-click and "More options…" still work
 
 ## Known limits / ideas for later
 - Reminders only fire while the app is running
 - Lists load 75 inbox / 100 folder conversations per account (no "load more" yet)
-- No offline cache; no drafts saving; no rich-text compose
+- Inline images are not cached (downloaded again when shown); no drafts saving; no rich-text compose
 - Ideas: menu-bar mini list, recurring to-dos, saved searches, rich-text replies, desktop widget
 
 ## Change log
@@ -65,6 +69,7 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - v2.2: one switcher (toolbar), working folder lists, to-dos in the Cascade, Appearance settings and color themes
 - v2.3: quick capture (hotkey, copied text, Shortcuts action, right-click via Quick Action), open at login, folder list fix
 - v2.4: quick capture layout fix + Custom date, tick off calendar events, done items stay crossed out, Clear Completed, Completed & Recently Deleted, Apple Calendar, fixed column widths
+- v2.5: Gmail sign-in fix, emails saved on this Mac (instant opening), click-to-expand to-dos, Completed & Deleted moved into To-dos as tabs
 
 ## Ideas under discussion
 - (Built in v2.3) Capture to-dos from other apps via hotkey, copied text, Shortcuts action

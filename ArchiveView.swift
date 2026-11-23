@@ -1,24 +1,27 @@
 import SwiftUI
 
 /// Where finished and deleted things go, so you can look back or bring them back.
+/// Shown inside the To-dos page (Completed / Recently Deleted tabs).
 struct ArchiveView: View {
     @Environment(AppModel.self) private var model
     enum Tab: String, CaseIterable, Identifiable { case completed = "Completed", deleted = "Recently Deleted"; var id: String { rawValue } }
-    @State private var tab: Tab = .completed
+    let fixedTab: Tab
     @State private var filter = ""
     @State private var confirmEmpty = false
+
+    private var tab: Tab { fixedTab }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Text(tab.rawValue).font(.largeTitle.bold())
+                Text(tab == .completed
+                     ? "Finished items you cleared. Put them back on your lists any time."
+                     : "Deleted to-dos wait here, so a slip of the finger is never permanent.")
+                    .font(.callout).foregroundStyle(.secondary)
                 Spacer()
-                Picker("", selection: $tab) { ForEach(Tab.allCases) { Text($0.rawValue).tag($0) } }
-                    .pickerStyle(.segmented)
-                    .frame(width: 280)
-                TextField("Filter", text: $filter).textFieldStyle(.roundedBorder).frame(width: 180)
+                TextField("Filter", text: $filter).textFieldStyle(.roundedBorder).frame(width: 200)
             }
-            .padding(16)
+            .padding(.horizontal, 16).padding(.vertical, 8)
             Divider()
 
             switch tab {

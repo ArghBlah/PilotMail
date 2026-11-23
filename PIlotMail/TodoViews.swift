@@ -185,58 +185,78 @@ struct TagToggles: View {
 
 // MARK: - A to-do row (used in the dashboard and the thread panel)
 
+/// Click a to-do to open it right there in the list: due date, reminder, priority, project, tags and notes.
+/// Click again (or the chevron) to close it. Right-click still works too.
 struct TodoRow: View {
     @Environment(AppModel.self) private var model
-    let todo: TodoItem
+    @Bindable var todo: TodoItem
     var showThread = true
     let edit: () -> Void
+    @State private var expanded = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Button { model.toggleDone(todo) } label: {
-                Image(systemName: todo.done ? "checkmark.circle.fill" : "circle")
-                    .font(.title3).foregroundStyle(todo.done ? .green : .secondary)
-            }
-            .buttonStyle(.plain)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Button { model.toggleDone(todo) } label: {
+                    Image(systemName: todo.done ? "checkmark.circle.fill" : "circle")
+                        .font(.title3).foregroundStyle(todo.done ? .green : .secondary)
+                }
+                .buttonStyle(.plain)
+                .help(todo.done ? "Mark not done" : "Mark done")
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 5) {
-                    PriorityBadge(priority: todo.priority)
-                    Text(todo.title).strikethrough(todo.done).foregroundStyle(todo.done ? .secondary : .primary)
-                        .lineLimit(3)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        PriorityBadge(priority: todo.priority)
+                        Text(todo.title).strikethrough(todo.done).foregroundStyle(todo.done ? .secondary : .primary)
+                            .lineLimit(expanded ? nil : 3)
+                    }
+                    HStack(spacing: 4) {
+                        if let d = todo.dueDate {
+                            Chip(text: "Due \(d.formatted(date: .abbreviated, time: .shortened))",
+                                 color: todo.isOverdue ? .red : .orange, icon: "flag.fill")
+                        } else if !expanded && !todo.done {
+                            Text("No due date · click to add").font(.caption2).foregroundStyle(.tertiary)
+                        }
+                        if let r = todo.remindAt, r > Date(), !todo.done {
+                            Chip(text: r.formatted(date: .abbreviated, time: .shortened), color: .blue, icon: "bell.fill")
+                        }
+                        if let p = model.project(todo.projectID) {
+                            Chip(text: p.name, color: Color(hex: p.colorHex), icon: "folder.fill")
+                        }
+                        ForEach(todo.tagIDs, id: \.self) { id in
+                            if let t = model.tag(id) { Chip(text: t.name, color: Color(hex: t.colorHex), icon: "tag.fill") }
+                        }
+                    }
+                    if showThread && !todo.conversationTitle.isEmpty {
+                        Button { model.open(todo) } label: {
+                            Label(todo.conversationTitle, systemImage: "envelope").font(.caption).lineLimit(1)
+                        }
+                        .buttonStyle(.link)
+                    }
+                    if !todo.notes.isEmpty && !expanded {
+                        Text(todo.notes).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
                 }
-                HStack(spacing: 4) {
-                    if let d = todo.dueDate {
-                        Chip(text: "Due \(d.formatted(date: .abbreviated, time: .shortened))",
-                             color: todo.isOverdue ? .red : .orange, icon: "flag.fill")
-                    }
-                    if let r = todo.remindAt, r > Date(), !todo.done {
-                        Chip(text: r.formatted(date: .abbreviated, time: .shortened), color: .blue, icon: "bell.fill")
-                    }
-                    if let p = model.project(todo.projectID) {
-                        Chip(text: p.name, color: Color(hex: p.colorHex), icon: "folder.fill")
-                    }
-                    ForEach(todo.tagIDs, id: \.self) { id in
-                        if let t = model.tag(id) { Chip(text: t.name, color: Color(hex: t.colorHex), icon: "tag.fill") }
-                    }
-                }
-                if showThread && !todo.conversationTitle.isEmpty {
-                    Button { model.open(todo) } label: {
-                        Label(todo.conversationTitle, systemImage: "envelope").font(.caption).lineLimit(1)
-                    }
-                    .buttonStyle(.link)
-                }
-                if !todo.notes.isEmpty {
-                    Text(todo.notes).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption.bold())
+                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                    .padding(.top, 4)
             }
-            Spacer(minLength: 0)
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } }
+
+            if expanded {
+                TodoInlineEditor(todo: todo, openFullEditor: edit)
+                    .padding(.leading, 30)
+                    .transition(.opacity)
+            }
         }
-        .opacity(todo.done ? 0.5 : 1)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2, perform: edit)
+        .opacity(todo.done && !expanded ? 0.5 : 1)
         .contextMenu {
-            Button("Edit…", action: edit)
+            Button(expanded ? "Close" : "Open") { expanded.toggle() }
+            Button("Edit in window…", action: edit)
             Menu("Priority") { ForEach(Priority.allCases) { p in Button(p.label) { todo.priority = p; model.save() } } }
             Menu("Due") {
                 ForEach(QuickTimes.all, id: \.name) { qt in Button(qt.name) { todo.dueDate = qt.date; model.save(); model.scheduleTodo(todo) } }
@@ -245,6 +265,68 @@ struct TodoRow: View {
             Divider()
             Button("Delete", role: .destructive) { model.deleteTodo(todo) }
         }
+    }
+}
+
+/// The fields shown when you click a to-do open. Changes save as you make them.
+struct TodoInlineEditor: View {
+    @Environment(AppModel.self) private var model
+    @Bindable var todo: TodoItem
+    let openFullEditor: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("Title", text: $todo.title, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { model.save() }
+
+            HStack(spacing: 10) {
+                Text("Priority").font(.caption).foregroundStyle(.secondary).frame(width: 58, alignment: .leading)
+                Picker("", selection: Binding(get: { todo.priority }, set: { todo.priority = $0; model.save() })) {
+                    ForEach(Priority.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 200)
+            }
+
+            OptionalDateRow(label: "Due", icon: "flag", value: Binding(
+                get: { todo.dueDate },
+                set: { todo.dueDate = $0; model.save(); model.scheduleTodo(todo) }))
+            OptionalDateRow(label: "Remind me", icon: "bell", value: Binding(
+                get: { todo.remindAt },
+                set: { todo.remindAt = $0; model.save(); model.scheduleTodo(todo) }))
+
+            HStack(spacing: 10) {
+                Text("Project").font(.caption).foregroundStyle(.secondary).frame(width: 58, alignment: .leading)
+                Picker("", selection: Binding(get: { todo.projectID }, set: { todo.projectID = $0; model.save() })) {
+                    Text("None").tag(String?.none)
+                    ForEach(model.projects.filter { !$0.archived }) { Text($0.name).tag(Optional($0.id)) }
+                }
+                .labelsHidden()
+                .frame(width: 200)
+            }
+
+            TagToggles(selected: Binding(get: { todo.tagIDs }, set: { todo.tagIDs = $0; model.save() }))
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Notes").font(.caption).foregroundStyle(.secondary)
+                TextEditor(text: $todo.notes)
+                    .frame(minHeight: 60, maxHeight: 140)
+                    .scrollContentBackground(.hidden)
+                    .padding(4)
+                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                    .onChange(of: todo.notes) { model.save() }
+            }
+
+            HStack {
+                Button("More options…", action: openFullEditor).controlSize(.small)
+                Spacer()
+                Button("Delete", role: .destructive) { model.deleteTodo(todo) }.controlSize(.small)
+            }
+        }
+        .padding(10)
+        .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -339,70 +421,124 @@ struct TodoDashboard: View {
     @State private var filter = ""
     @State private var quick = ""
     @State private var editing: TodoDraft?
+    @State private var page: TodoPage = .open
+    @State private var justCleared: Int?
+
+    enum TodoPage: Hashable { case open, completed, deleted }
 
     var body: some View {
-        let groups = grouped(filtered)
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(title).font(.largeTitle.bold())
-                    Text("\(filtered.filter { !$0.done }.count) open").foregroundStyle(.secondary)
-                    Spacer()
-                    stats
-                }
-                HStack {
-                    TextField("Quick add: type a to-do and press Return", text: $quick)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit {
-                            let t = quick.trimmingCharacters(in: .whitespaces)
-                            if !t.isEmpty { model.addTodo(title: t, tagIDs: tagID.map { [$0] } ?? [], projectID: projectID) }
-                            quick = ""
-                        }
-                    Button { editing = { var d = TodoDraft(title: ""); d.projectID = projectID; d.tagIDs = tagID.map { [$0] } ?? []; return d }() } label: {
-                        Label("New to-do", systemImage: "plus")
+                    if page == .open {
+                        Text("\(filtered.filter { !$0.done }.count) open").foregroundStyle(.secondary)
                     }
-                    .keyboardShortcut("n", modifiers: [.command, .shift])
-                }
-                HStack {
-                    Picker("Group", selection: $grouping) { ForEach(TodoGrouping.allCases) { Text($0.rawValue).tag($0) } }
-                        .fixedSize()
-                    Picker("Sort", selection: $sort) { ForEach(TodoSort.allCases) { Text($0.rawValue).tag($0) } }
-                        .fixedSize()
-                    Toggle("Hide done", isOn: $hideDone).toggleStyle(.checkbox)
-                        .help("Done to-dos stay crossed out until you clear them. Tick this to hide them for now.")
-                    Button { model.clearCompleted() } label: { Label("Clear completed (\(model.completedToClear))", systemImage: "checkmark.circle.badge.xmark") }
-                        .disabled(model.completedToClear == 0)
-                        .help("Moves crossed-out items to the Completed list, where you can look back or restore them")
                     Spacer()
-                    TextField("Filter (AND, OR, NOT)", text: $filter).textFieldStyle(.roundedBorder).frame(width: 220)
+                    if page == .open { stats }
                 }
+                // To-dos / Completed / Recently Deleted live together here.
+                Picker("", selection: $page) {
+                    Text("To-dos").tag(TodoPage.open)
+                    Text("Completed (\(completedCount))").tag(TodoPage.completed)
+                    Text("Recently Deleted (\(deletedCount))").tag(TodoPage.deleted)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 460)
+
+                if page == .open { openControls }
             }
             .padding(16)
+
+            if let n = justCleared, page == .open {
+                HStack {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text("Moved \(n) finished item\(n == 1 ? "" : "s") to Completed.")
+                    Button("View") { page = .completed; justCleared = nil }.buttonStyle(.link)
+                    Spacer()
+                    Button { justCleared = nil } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
+                }
+                .font(.callout)
+                .padding(.horizontal, 16).padding(.vertical, 6)
+                .background(Color.green.opacity(0.1))
+            }
             Divider()
 
-            if filtered.isEmpty {
-                ContentUnavailableView("No to-dos here", systemImage: "checkmark.seal",
-                                       description: Text("Add one above, or from any email with “Add to-do from this email”."))
-            } else {
-                List {
-                    ForEach(groups, id: \.title) { g in
-                        Section {
-                            ForEach(g.items) { t in TodoRow(todo: t) { editing = TodoDraft(editing: t) } }
-                        } header: {
-                            HStack {
-                                if let c = g.color { Circle().fill(c).frame(width: 8, height: 8) }
-                                Text(g.title)
-                                Text("\(g.items.count)").foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                .listStyle(.inset)
-                .themedBackground()
+            switch page {
+            case .open: openList
+            case .completed: ArchiveView(fixedTab: .completed)
+            case .deleted: ArchiveView(fixedTab: .deleted)
             }
         }
         .sheet(item: $editing) { TodoEditor(draft: $0) }
     }
+
+    private var completedCount: Int {
+        model.todos.filter { $0.clearedAt != nil && $0.deletedAt == nil }.count
+            + model.completedEvents.values.filter { $0.clearedAt != nil }.count
+    }
+    private var deletedCount: Int { model.todos.filter { $0.deletedAt != nil }.count }
+
+    private var openControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                TextField("Quick add: type a to-do and press Return", text: $quick)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        let t = quick.trimmingCharacters(in: .whitespaces)
+                        if !t.isEmpty { model.addTodo(title: t, tagIDs: tagID.map { [$0] } ?? [], projectID: projectID) }
+                        quick = ""
+                    }
+                Button { editing = { var d = TodoDraft(title: ""); d.projectID = projectID; d.tagIDs = tagID.map { [$0] } ?? []; return d }() } label: {
+                    Label("New to-do", systemImage: "plus")
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+            }
+            HStack {
+                Picker("Group", selection: $grouping) { ForEach(TodoGrouping.allCases) { Text($0.rawValue).tag($0) } }
+                    .fixedSize()
+                Picker("Sort", selection: $sort) { ForEach(TodoSort.allCases) { Text($0.rawValue).tag($0) } }
+                    .fixedSize()
+                Toggle("Hide done", isOn: $hideDone).toggleStyle(.checkbox)
+                    .help("Done to-dos stay crossed out until you clear them. Tick this to hide them for now.")
+                Button {
+                    let n = model.completedToClear
+                    model.clearCompleted()
+                    justCleared = n
+                } label: { Label("Clear completed (\(model.completedToClear))", systemImage: "checkmark.circle.badge.xmark") }
+                    .disabled(model.completedToClear == 0)
+                    .help("Moves crossed-out items to Completed, where you can look back or restore them")
+                Spacer()
+                TextField("Filter (AND, OR, NOT)", text: $filter).textFieldStyle(.roundedBorder).frame(width: 220)
+            }
+        }
+    }
+
+    @ViewBuilder private var openList: some View {
+        let groups = grouped(filtered)
+        if filtered.isEmpty {
+            ContentUnavailableView("No to-dos here", systemImage: "checkmark.seal",
+                                   description: Text("Add one above, or from any email with “Add to-do from this email”."))
+        } else {
+            List {
+                ForEach(groups, id: \.title) { g in
+                    Section {
+                        ForEach(g.items) { t in TodoRow(todo: t) { editing = TodoDraft(editing: t) } }
+                    } header: {
+                        HStack {
+                            if let c = g.color { Circle().fill(c).frame(width: 8, height: 8) }
+                            Text(g.title)
+                            Text("\(g.items.count)").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .listStyle(.inset)
+            .themedBackground()
+        }
+    }
+
 
     private var title: String {
         if let p = model.project(projectID) { return p.name }

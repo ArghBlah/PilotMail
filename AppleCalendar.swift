@@ -15,7 +15,7 @@ struct AppleCalendarInfo: Identifiable, Hashable {
 @MainActor
 enum AppleCalendar {
     static let store = EKEventStore()
-    static let accountKey = "apple"   // used where a Google account email would go
+    nonisolated static let accountKey = "apple"   // used where a Google account email would go
 
     /// Asks for permission the first time. Returns true if we can read calendars.
     static func requestAccess() async -> Bool {

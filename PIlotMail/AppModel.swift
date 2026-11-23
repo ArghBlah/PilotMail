@@ -44,6 +44,7 @@ final class AppModel {
     var folderThreads: [MailThread] = []
     var isLoadingFolder = false
     var isCheckingMail = false
+    var isPrefetching = false
     var lastChecked: Date?
     var mailFilter: MailFilter = .inbox
     var mailSort: MailSort = .newest
@@ -112,6 +113,7 @@ final class AppModel {
         }
         for a in accounts { clients[a.email] = GoogleClient(email: a.email) }
         Notifier.requestPermission()
+        Task.detached(priority: .background) { MessageCache.prune() }
         Task { await refresh() }
         // Every minute: bring back due reminders. Every 2 minutes: check for new mail.
         // Every 10 minutes: full refresh (calendar, folders, reminder lists).
@@ -233,6 +235,7 @@ final class AppModel {
         lastChecked = Date()
         errorMessage = problems.isEmpty ? nil : problems.joined(separator: "\n")
         if !searchText.isEmpty { await runSearch() }
+        Task { await prefetchMessages() }
         if let f = currentFolder { await openFolder(f) }
     }
 
@@ -254,6 +257,7 @@ final class AppModel {
             !inboxThreads.contains { $0.id == new.id && $0.messageCount == new.messageCount }
         }.map(\.id))
         for key in changed { messageCache[key] = nil }
+        if !changed.isEmpty { Task { await prefetchMessages() } }
         inboxThreads = inbox
         lastChecked = Date()
         if !problems.isEmpty { errorMessage = problems.joined(separator: "\n") }
@@ -472,24 +476,61 @@ final class AppModel {
     // MARK: - Opening a conversation
 
     /// Loads every message in a conversation (all merged threads), oldest first.
+    /// Uses the copy saved on this Mac when it's up to date, so most emails open instantly.
     func loadMessages(_ conversation: Conversation) async -> [MailMessage] {
         var all: [MailMessage] = []
+        // How many messages Gmail says each thread has right now.
+        let expected = Dictionary(conversation.threads.map { ($0.id, $0.messageCount) }, uniquingKeysWith: { a, _ in a })
         for key in memberKeys(conversation.id) {
-            if let cached = messageCache[key] { all += cached; continue }
-            guard let c = client(for: key) else { continue }
-            let threadID = String(key.split(separator: "|").last ?? "")
-            do {
-                let msgs = try await GmailAPI(client: c).messages(threadID: threadID)
-                messageCache[key] = msgs
-                all += msgs
-            } catch { errorMessage = error.localizedDescription }
+            if let msgs = cachedMessages(key, expectedCount: expected[key]) { all += msgs; continue }
+            if let msgs = await downloadMessages(key) { all += msgs }
         }
-        // Mark as read in Gmail.
-        for t in conversation.threads where t.unread {
-            if let c = clients[t.account] { try? await GmailAPI(client: c).modify(t.threadID, remove: ["UNREAD"]) }
-        }
+        // Mark as read in Gmail in the background; don't make you wait for it.
+        let unread = conversation.threads.filter(\.unread)
         setUnreadLocally(conversation, unread: false)
+        Task {
+            for t in unread {
+                if let c = clients[t.account] { try? await GmailAPI(client: c).modify(t.threadID, remove: ["UNREAD"]) }
+            }
+        }
         return all.sorted { $0.date < $1.date }
+    }
+
+    /// The saved copy, if it has the same number of messages Gmail reports (nil = needs downloading).
+    private func cachedMessages(_ key: String, expectedCount: Int?) -> [MailMessage]? {
+        if let mem = messageCache[key], expectedCount == nil || mem.count == expectedCount { return mem }
+        if let disk = MessageCache.load(key), !disk.isEmpty, expectedCount == nil || disk.count == expectedCount {
+            messageCache[key] = disk
+            return disk
+        }
+        return nil
+    }
+
+    @discardableResult
+    private func downloadMessages(_ key: String) async -> [MailMessage]? {
+        guard let c = client(for: key) else { return nil }
+        let threadID = String(key.split(separator: "|").last ?? "")
+        do {
+            let msgs = try await GmailAPI(client: c).messages(threadID: threadID)
+            messageCache[key] = msgs
+            MessageCache.save(key, msgs)
+            return msgs
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    /// Quietly downloads the newest inbox conversations ahead of time, so they open instantly.
+    func prefetchMessages() async {
+        guard !isPrefetching else { return }
+        isPrefetching = true
+        defer { isPrefetching = false }
+        let newest = inboxThreads.sorted { $0.date > $1.date }.prefix(30)
+        for t in newest where cachedMessages(t.id, expectedCount: t.messageCount) == nil {
+            await downloadMessages(t.id)
+            try? await Task.sleep(for: .milliseconds(150))   // gentle on Gmail's rate limits
+        }
     }
 
     func setUnreadLocally(_ conversation: Conversation, unread: Bool) {

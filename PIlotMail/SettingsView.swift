@@ -128,14 +128,22 @@ struct ProjectRow: View {
 
 struct PrivacySettings: View {
     @AppStorage("alwaysLoadRemote") private var alwaysLoadRemote = false
+    @State private var cacheSize = MessageCache.sizeDescription()
     var body: some View {
         Form {
-            Toggle("Always load remote images in emails", isOn: $alwaysLoadRemote)
-            Text("Off is safer: many marketing emails use invisible images to track when and where you open them. When it's off, each email shows a “Load images” button.")
-                .font(.caption).foregroundStyle(.secondary)
-            Divider()
-            Text("Emails are shown with their own scripts switched off, links open in your browser, and nothing from an email is stored. To-do suggestions are written on your Mac by Apple Intelligence and never sent anywhere.")
-                .font(.caption).foregroundStyle(.secondary)
+            Section("Saved emails") {
+                LabeledContent("Saved on this Mac", value: cacheSize)
+                Text("Pilot Mail keeps a copy of conversations you've opened (and your newest inbox mail) so they open instantly. Copies not opened in 90 days are removed automatically.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Clear saved emails") { MessageCache.clearAll(); cacheSize = MessageCache.sizeDescription() }
+            }
+            Section("Email display") {
+                Toggle("Always load remote images in emails", isOn: $alwaysLoadRemote)
+                Text("Off is safer: many marketing emails use invisible images to track when and where you open them. When it's off, each email shows a “Load images” button.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("Emails are shown with their own scripts switched off and links open in your browser. Saved copies stay in Pilot Mail's private folder on this Mac. To-do suggestions are written on your Mac by Apple Intelligence and never sent anywhere.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
     }

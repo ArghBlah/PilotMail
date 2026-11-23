@@ -28,7 +28,7 @@ struct GFullMessage: Decodable, Sendable {
 
 // MARK: - What the app works with
 
-struct AttachmentInfo: Identifiable, Hashable, Sendable {
+struct AttachmentInfo: Identifiable, Hashable, Sendable, Codable {
     var id: String { "\(messageID)|\(attachmentID)" }
     let messageID: String
     let attachmentID: String
@@ -38,7 +38,7 @@ struct AttachmentInfo: Identifiable, Hashable, Sendable {
 }
 
 /// One email, decoded and ready to display.
-struct MailMessage: Identifiable, Hashable, Sendable {
+struct MailMessage: Identifiable, Hashable, Sendable, Codable {
     let id: String              // Gmail message ID
     let threadID: String
     let account: String

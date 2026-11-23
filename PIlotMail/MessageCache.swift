@@ -1,8 +1,63 @@
-//
-//  MessageCache.swift
-//  PIlotMail
-//
-//  Created by Erik Sebellin-Ross on 11/22/26.
-//
-
 import Foundation
+
+/// Keeps a copy of each conversation's messages on this Mac, so emails open instantly.
+/// A conversation is re-downloaded only when Gmail says it has a different number of messages.
+/// Stored in the app's own private folder; old copies are cleaned up automatically.
+enum MessageCache {
+    private static let maxFiles = 3000
+    private static let maxAge: TimeInterval = 60 * 60 * 24 * 90   // 90 days since last opened
+
+    private static let folder: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("PilotMail/MessageCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    private static func file(_ key: String) -> URL {
+        let safe = key.map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
+        return folder.appendingPathComponent(safe + ".json")
+    }
+
+    static func load(_ key: String) -> [MailMessage]? {
+        let url = file(key)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        // Touch it, so conversations you open often aren't cleaned up.
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        return try? JSONDecoder().decode([MailMessage].self, from: data)
+    }
+
+    static func save(_ key: String, _ messages: [MailMessage]) {
+        var copy = messages
+        for i in copy.indices { copy[i].inlineData = [:] }   // images are fetched again when needed
+        guard let data = try? JSONEncoder().encode(copy) else { return }
+        try? data.write(to: file(key), options: .atomic)
+    }
+
+    static func remove(_ key: String) {
+        try? FileManager.default.removeItem(at: file(key))
+    }
+
+    /// How much space the cache uses, for Settings.
+    static func sizeDescription() -> String {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        let bytes = files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        return "\(files.count) conversations, \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))"
+    }
+
+    static func clearAll() {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        for f in files { try? FileManager.default.removeItem(at: f) }
+    }
+
+    /// Deletes copies not opened in 90 days, and the oldest ones if there are too many.
+    static func prune() {
+        let keys: [URLResourceKey] = [.contentModificationDateKey]
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)) ?? []
+        let dated = files.map { url in (url, (try? url.resourceValues(forKeys: Set(keys)).contentModificationDate) ?? .distantPast) }
+            .sorted { $0.1 > $1.1 }
+        for (i, item) in dated.enumerated() where i >= maxFiles || Date().timeIntervalSince(item.1) > maxAge {
+            try? FileManager.default.removeItem(at: item.0)
+        }
+    }
+}

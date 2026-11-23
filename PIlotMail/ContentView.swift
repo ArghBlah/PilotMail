@@ -79,7 +79,7 @@ struct ContentView: View {
                 Button { model.clearCompleted() } label: { Label("Clear Completed", systemImage: "checkmark.circle.badge.xmark") }
                     .disabled(model.completedToClear == 0)
                     .keyboardShortcut("k", modifiers: [.command, .option])
-                    .help("Clear Completed (⌥⌘K): moves crossed-out items to Completed & Deleted, where you can restore them")
+                    .help("Clear Completed (⌥⌘K): moves crossed-out items to the Completed tab in To-dos, where you can restore them")
                 Button { Task { await model.refresh() } } label: { Label("Refresh everything", systemImage: "arrow.clockwise") }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                 Button { openWindow(value: ComposeDraft.new(from: model.includedAccounts.first?.email ?? model.accounts.first?.email ?? "")) } label: {
@@ -132,7 +132,7 @@ struct ContentView: View {
         case .mail: MailView()
         case .todos: TodoDashboard(projectID: nil, tagID: nil)
         case .calendar: CascadeView()
-        case .archive: ArchiveView()
+        case .archive: TodoDashboard(projectID: nil, tagID: nil)
         case .project(let id): TodoDashboard(projectID: id, tagID: nil)
         case .tag(let id): TodoDashboard(projectID: nil, tagID: id)
         case .folder(let id):
@@ -187,12 +187,6 @@ struct Sidebar: View {
     var body: some View {
         @Bindable var model = model
         List {
-            Section {
-                row(.archive) {
-                    Label("Completed & Deleted", systemImage: "archivebox")
-                }
-            }
-
             Section("Projects") {
                 ForEach(model.projects.filter { !$0.archived }) { p in
                     row(.project(p.id)) {
