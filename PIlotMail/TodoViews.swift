@@ -582,16 +582,29 @@ struct TodoInlineEditor: View {
             // In the narrow panel beside an email, the less-used fields fold away under "More"
             // (it starts open when one of them is already set, so nothing you filled in is ever hidden).
             if compact {
-                DisclosureGroup(isExpanded: $showMore) {
-                    VStack(alignment: .leading, spacing: 10) { extraFields }
-                        .padding(.top, 6)
-                } label: {
+                // A real button (blue, like a link), so it's obvious it can be clicked: the whole line opens it.
+                Button { withPilotAnimation { showMore.toggle() } } label: {
                     HStack(spacing: 6) {
-                        Text("More").font(.caption.bold())
+                        Image(systemName: showMore ? "chevron.down.circle.fill" : "plus.circle.fill")
+                        Text(showMore ? "Fewer fields" : "More fields").fontWeight(.semibold)
                         if !showMore {
-                            Text("Repeat, estimate, energy, calendar, project, tags").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text("Repeat · Estimate · Energy · Calendar · Project · Tags")
+                                .lineLimit(1)
+                                .opacity(0.8)
                         }
+                        Spacer(minLength: 0)
                     }
+                    .font(.caption)
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.vertical, 5).padding(.horizontal, 8)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.10)))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(showMore ? "Hide the extra fields" : "Show Repeat, Estimate, Energy, Calendar, Project and Tags")
+                if showMore {
+                    VStack(alignment: .leading, spacing: 10) { extraFields }
+                        .transition(.opacity)
                 }
             } else {
                 extraFields

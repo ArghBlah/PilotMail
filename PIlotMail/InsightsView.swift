@@ -152,51 +152,56 @@ struct InsightsView: View {
     }
 
     /// Tiles: a dashboard grid. The four numbers that matter most are big, everything else is a tile
-    /// you can take in at a glance, and the chart spans the width.
+    /// you can take in at a glance. Every tile shares the width it's given (none can push the
+    /// others off the edge, which a Grid sized to its widest content did in 4.3).
     @ViewBuilder private var tileLayout: some View {
-        Grid(horizontalSpacing: 12, verticalSpacing: 12) {
-            GridRow {
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
                 bigTile("\(completed.count)", "finished", "checkmark.circle.fill", .green)
                 bigTile("\(streak)", "day streak", "flame.fill", .orange)
                 bigTile("\(overdue.count)", "overdue", "exclamationmark.triangle.fill", overdue.isEmpty ? .gray : .red)
-                bigTile("\(Int((completionRate * 100).rounded()))%", "of added are done", "percent", .purple)
+                bigTile("\(Int((completionRate * 100).rounded()))%", "done of added", "percent", .purple)
             }
-            GridRow {
+            HStack(alignment: .top, spacing: 12) {
                 DashTile(title: "Added vs. finished", symbol: "chart.bar.fill", tint: .blue) { activityChart }
-                    .gridCellColumns(3)
+                    .layoutPriority(1)
                 DashTile(title: "At a glance", symbol: "sparkles", tint: .indigo) {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
                         miniStat("\(created.count)", "added")
                         miniStat("\(open.count)", "still open")
                         miniStat("\(onTime.onTime)/\(onTime.onTime + onTime.late)", "on time")
                         miniStat(medianDaysToFinish.map { $0 < 1 ? "<1" : String(format: "%.0f", $0) } ?? "–", "days to finish")
                     }
                 }
+                .frame(width: 190)
             }
-            GridRow {
-                DashTile(title: "By project", symbol: "folder.fill", tint: .teal) { projectBreakdown }.gridCellColumns(2)
-                DashTile(title: "By tag", symbol: "tag.fill", tint: .pink) { tagBreakdown }.gridCellColumns(2)
+            .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: 12) {
+                DashTile(title: "By project", symbol: "folder.fill", tint: .teal) { projectBreakdown }
+                DashTile(title: "By tag", symbol: "tag.fill", tint: .pink) { tagBreakdown }
             }
-            GridRow {
-                DashTile(title: "Your estimates", symbol: "hourglass", tint: .purple) { EstimateInsights() }.gridCellColumns(2)
+            .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: 12) {
                 DashTile(title: "By priority", symbol: "flag.fill", tint: .red) { priorityBreakdown }
                 DashTile(title: "Where to-dos come from", symbol: "tray.and.arrow.down.fill", tint: .blue) { sourcesList }
-            }
-            GridRow {
-                DashTile(title: "Mailboxes", symbol: "envelope.fill", tint: .blue) { mailboxes }.gridCellColumns(3)
                 DashTile(title: "Calendar", symbol: "calendar", tint: .orange) { calendarNumbers }
             }
+            .fixedSize(horizontal: false, vertical: true)
+            DashTile(title: "Your estimates", symbol: "hourglass", tint: .purple) { EstimateInsights() }
+            DashTile(title: "Mailboxes", symbol: "envelope.fill", tint: .blue) { mailboxes }
         }
+        .frame(maxWidth: .infinity)
     }
 
     private func bigTile(_ value: String, _ label: String, _ icon: String, _ color: Color) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Image(systemName: icon).font(.title3).foregroundStyle(color)
             Text(value).font(.system(size: 34, weight: .bold, design: .rounded)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.6)
                 .pilotRollingNumber(value)
-            Text(label).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            Text(label).font(.callout).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .background(LinearGradient(colors: [color.opacity(0.18), color.opacity(0.05)], startPoint: .topLeading, endPoint: .bottomTrailing),
                     in: RoundedRectangle(cornerRadius: 14))

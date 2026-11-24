@@ -28,7 +28,7 @@ struct MessageWebView: NSViewRepresentable {
         wv.navigationDelegate = context.coordinator
         wv.allowsBackForwardNavigationGestures = false
         let coordinator = context.coordinator
-        wv.onLayout = { [weak coordinator] in coordinator?.measureSoon() }
+        wv.onLayout = { [weak coordinator] width in coordinator?.measureSoon(width: width) }
         coordinator.webView = wv
         registry.register(messageID, wv)
         load(wv, coordinator)
@@ -40,8 +40,16 @@ struct MessageWebView: NSViewRepresentable {
         if context.coordinator.loadedSignature != signature { load(wv, context.coordinator) }
     }
 
+    /// Tell SwiftUI the size directly, so it never asks the web view itself (whose answer depends
+    /// on the email it's showing, and so on the height SwiftUI just gave it: a layout loop).
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: PassThroughWebView, context: Context) -> CGSize? {
+        let w = proposal.width ?? 480
+        return CGSize(width: w.isFinite ? w : 480, height: height)
+    }
+
     /// When the email scrolls away or the conversation closes: stop it and let go of everything it held.
     static func dismantleNSView(_ wv: PassThroughWebView, coordinator: Coordinator) {
+        coordinator.alive = false          // answers still on their way are ignored
         wv.stopLoading()
         wv.navigationDelegate = nil
         wv.onLayout = nil
@@ -88,11 +96,18 @@ struct MessageWebView: NSViewRepresentable {
         weak var webView: WKWebView?
         var loadedSignature = ""
         var highlight: [String] = []
+        var alive = true
         private var pending = false
+        /// The last few heights reported, to spot a bounce between two sizes.
+        private var recent: [CGFloat] = []
+        /// Set when the height bounced: resizing stops re-measuring until the width really changes.
+        private var settledWidth: CGFloat?
 
         init(height: Binding<CGFloat>) { self.height = height }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            recent = []
+            settledWidth = nil
             markSearchWords()
             measure()
         }
@@ -128,8 +143,13 @@ struct MessageWebView: NSViewRepresentable {
             webView?.evaluateJavaScript(js, in: nil, in: .defaultClient) { _ in }
         }
 
-        func measureSoon() {
-            guard !pending else { return }
+        func measureSoon(width: CGFloat) {
+            if let settled = settledWidth {
+                guard abs(width - settled) > 40 else { return }
+                settledWidth = nil
+                recent = []
+            }
+            guard alive, !pending else { return }
             pending = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                 self?.pending = false
@@ -148,11 +168,34 @@ struct MessageWebView: NSViewRepresentable {
               return Math.ceil(r.scrollHeight*z)+12;
             })()
             """
+            guard alive else { return }
             webView?.evaluateJavaScript(js, in: nil, in: .defaultClient) { [weak self] result in
                 if case .success(let v) = result, let h = (v as? NSNumber)?.doubleValue, h > 0 {
-                    let new = CGFloat(min(h, 20000))
-                    if abs((self?.height.wrappedValue ?? 0) - new) > 2 { self?.height.wrappedValue = new }
+                    self?.report(CGFloat(min(h, 20000)).rounded())
                 }
+            }
+        }
+
+        /// Passes a new height to SwiftUI, safely:
+        /// - never in the middle of SwiftUI's own update (it waits for the next turn of the run loop),
+        /// - never animated (an animated height re-lays out the email on every frame),
+        /// - and if it starts bouncing between two heights (a scroll bar appearing and disappearing
+        ///   changes the width, which changes the height, which brings the scroll bar back…), it settles
+        ///   on the taller one and stops. That bounce is what froze the app after "Load images".
+        private func report(_ new: CGFloat) {
+            guard alive, abs(height.wrappedValue - new) > 2 else { return }
+            recent.append(new)
+            if recent.count > 4 { recent.removeFirst() }
+            var value = new
+            if recent.count == 4, abs(recent[0] - recent[2]) <= 2, abs(recent[1] - recent[3]) <= 2 {
+                value = max(recent[2], recent[3])
+                settledWidth = webView?.bounds.width ?? 0
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.alive, abs(self.height.wrappedValue - value) > 2 else { return }
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { self.height.wrappedValue = value }
             }
         }
 
@@ -170,12 +213,12 @@ struct MessageWebView: NSViewRepresentable {
 
 /// A web view that lets the surrounding list scroll (instead of scrolling itself) and reports size changes.
 final class PassThroughWebView: WKWebView {
-    var onLayout: (() -> Void)?
+    var onLayout: ((CGFloat) -> Void)?
     private var lastWidth: CGFloat = 0
     override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
     override func layout() {
         super.layout()
-        if abs(bounds.width - lastWidth) > 1 { lastWidth = bounds.width; onLayout?() }
+        if abs(bounds.width - lastWidth) > 1 { lastWidth = bounds.width; onLayout?(bounds.width) }
     }
 }
 
