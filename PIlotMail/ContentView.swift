@@ -87,7 +87,7 @@ struct ContentView: View {
             }
             if current == .mail {
                 ToolbarItem(placement: .principal) {
-                    MailTabBar(style: windowWidth >= 1320 ? .full : windowWidth >= 940 ? .icons : .menu)
+                    MailTabBar(available: tabRoom)
                         .disabled(model.searchResults != nil)
                 }
             }
@@ -106,7 +106,7 @@ struct ContentView: View {
                         Label("Check Mail", systemImage: "tray.and.arrow.down")
                     }
                 }
-                .labelStyle(.titleAndIcon)
+                .labelStyle(SwitchableLabelStyle(titled: checkMailTitled))
                 .keyboardShortcut("r", modifiers: [.command])
                 .help(lastCheckedText + " · ⌘R checks mail, ⇧⌘R refreshes everything")
                 Button { model.clearCompleted() } label: { Label("Clear Completed", systemImage: "checkmark.circle.badge.xmark") }
@@ -220,6 +220,23 @@ struct ContentView: View {
         }
     }
 
+
+    /// Check Mail shows its name only when the window is wide enough to spare it.
+    private var checkMailTitled: Bool { windowWidth >= 1500 }
+
+    /// How much of the toolbar is left for the mail tabs: the window minus everything else up there
+    /// (window buttons, area switcher, the buttons on the right and the search box). Rough but on the
+    /// safe side, so the tabs shrink before they can run into the buttons.
+    private var tabRoom: CGFloat {
+        var used: CGFloat = 400                            // window buttons, sidebar button, title, area switcher
+        used += 7 * 40                                     // Focus, Check Mail, Clear, Refresh, New, ?, to-do panel
+        if checkMailTitled { used += 90 }                  // "Check Mail" written out
+        if focus.isActive || focus.phase.isBreak { used += 100 }   // the running timer
+        if !Outgoing.shared.outbox.isEmpty { used += 120 } // "Outbox (n)"
+        used += 250                                        // search box
+        used += 40                                         // breathing room
+        return max(0, windowWidth - used)
+    }
     private var lastCheckedText: String {
         guard let d = model.lastChecked else { return "Not checked yet" }
         return "Last checked \(d.formatted(date: .omitted, time: .shortened))"
@@ -453,5 +470,17 @@ struct Sidebar: View {
                 if open { set.insert(email) } else { set.remove(email) }
                 expandedRaw = set.sorted().joined(separator: "\n")
             })
+    }
+}
+
+/// A label that shows its name, or just its icon (for toolbar buttons that switch with the window width).
+struct SwitchableLabelStyle: LabelStyle {
+    var titled: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        if titled {
+            HStack(spacing: 4) { configuration.icon; configuration.title }
+        } else {
+            configuration.icon
+        }
     }
 }

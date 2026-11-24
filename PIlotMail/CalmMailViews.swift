@@ -571,34 +571,59 @@ extension MailFilter {
 struct MailTabBar: View {
     enum Style { case full, icons, menu }
     @Environment(AppModel.self) private var model
-    let style: Style
+    /// Room left in the toolbar for the tabs (window width minus everything else up there).
+    let available: CGFloat
+    // The tabs' real widths, measured from invisible copies, so the choice never depends on guesses
+    // (counts and translations change how wide they are).
+    @State private var fullWidth: CGFloat = 640
+    @State private var iconsWidth: CGFloat = 300
+
+    private var style: Style {
+        available >= fullWidth ? .full : available >= iconsWidth ? .icons : .menu
+    }
 
     var body: some View {
         let counts = Dictionary(uniqueKeysWithValues: MailFilter.allCases.map { ($0, $0 == .inbox ? 0 : model.count($0)) })
-        if style == .menu {
-            Menu {
-                ForEach(MailFilter.allCases) { f in
-                    Button { model.mailFilter = f } label: {
-                        Label(counts[f, default: 0] > 0 ? "\(f.rawValue) (\(counts[f, default: 0]))" : f.rawValue, systemImage: f.icon)
+        Group {
+            if style == .menu {
+                Menu {
+                    ForEach(MailFilter.allCases) { f in
+                        Button { model.mailFilter = f } label: {
+                            Label(counts[f, default: 0] > 0 ? "\(f.rawValue) (\(counts[f, default: 0]))" : f.rawValue, systemImage: f.icon)
+                        }
                     }
+                } label: {
+                    Label(model.mailFilter.rawValue, systemImage: model.mailFilter.icon).labelStyle(.titleAndIcon)
                 }
-            } label: {
-                Label(model.mailFilter.rawValue, systemImage: model.mailFilter.icon).labelStyle(.titleAndIcon)
+                .fixedSize()
+            } else {
+                tabs(style, counts)
             }
-            .fixedSize()
-        } else {
-            HStack(spacing: 2) {
-                ForEach(MailFilter.allCases) { f in
-                    tab(f, count: counts[f, default: 0])
-                }
+        }
+        // Invisible measuring copies (they take no space).
+        .background(alignment: .leading) {
+            ZStack(alignment: .leading) {
+                tabs(.full, counts).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fullWidth = $0 }
+                tabs(.icons, counts).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { iconsWidth = $0 }
             }
-            .padding(2)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.12)))
-            .fixedSize()
+            .hidden()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
     }
 
-    private func tab(_ f: MailFilter, count: Int) -> some View {
+    private func tabs(_ style: Style, _ counts: [MailFilter: Int]) -> some View {
+        HStack(spacing: 2) {
+            ForEach(MailFilter.allCases) { f in
+                tab(f, style: style, count: counts[f, default: 0])
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.12)))
+        .fixedSize()
+    }
+
+    private func tab(_ f: MailFilter, style: Style, count: Int) -> some View {
         let on = model.mailFilter == f
         return Button { model.mailFilter = f } label: {
             HStack(spacing: 4) {
