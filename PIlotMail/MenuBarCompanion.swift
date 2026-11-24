@@ -114,6 +114,17 @@ struct CompanionView: View {
                 Text("Nothing to do. Enjoy it. ☀️").foregroundStyle(.secondary)
             }
 
+            // Routines today: habits to tick, and the time block you're in
+            let routinesToday = RoutineStore.shared.occurrences(on: Date(), model: model)
+            if !routinesToday.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Routines today").font(.caption.bold()).foregroundStyle(.purple)
+                    WrapLayout(spacing: 4) { ForEach(routinesToday) { RoutineChip(occurrence: $0) } }
+                }
+            }
+
+
             // Today's picks
             if !rhythm.picks.isEmpty {
                 Divider()

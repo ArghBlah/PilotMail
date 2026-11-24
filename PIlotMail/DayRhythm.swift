@@ -35,7 +35,7 @@ final class DayRhythm {
         if pickDay != Self.dayKey() { pickIDs = [] }
     }
 
-    static func dayKey(_ date: Date = Date()) -> String {
+    nonisolated static func dayKey(_ date: Date = Date()) -> String {
         let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
         return "\(c.year!)-\(c.month!)-\(c.day!)"
     }
@@ -84,6 +84,7 @@ final class DayRhythm {
     private func check() {
         checkIns()
         if warningsOn { transitionWarnings() }
+        RoutineStore.shared.tick(model: AppModel.shared)
     }
 
     /// The most recent time a check-in was due (today's if its time has passed, otherwise the day before),
@@ -167,7 +168,8 @@ final class DayRhythm {
         let leads = warningLeads
         guard let maxLead = leads.first else { return }
         let model = AppModel.shared
-        for ev in model.events where !ev.allDay && !model.isCompleted(ev) {
+        // Routines get their own reminders (habits) or none (time blocks), so skip them here.
+        for ev in model.events where !ev.allDay && !model.isCompleted(ev) && !RoutineStore.shared.isRoutine(ev) {
             let left = ev.start.timeIntervalSince(now)
             guard left > 0, left <= Double(maxLead * 60) + 30 else { continue }
             let crossed = leads.filter { left <= Double($0 * 60) + 30 }
@@ -335,7 +337,7 @@ struct MorningCheckIn: View {
     @State private var newTodo = ""
 
     var body: some View {
-        let todayEvents = model.events.filter { Calendar.current.isDateInToday($0.start) && !$0.allDay }
+        let todayEvents = model.events.filter { Calendar.current.isDateInToday($0.start) && !$0.allDay && !RoutineStore.shared.isRoutine($0) }
         let booked = todayEvents.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) }
         let candidates = model.focusQueue().prefix(12)
         VStack(alignment: .leading, spacing: 16) {
@@ -360,6 +362,16 @@ struct MorningCheckIn: View {
                             .font(.callout)
                         }
                     }
+
+                    // Routines
+                    let routinesToday = RoutineStore.shared.occurrences(on: Date(), model: model)
+                    if !routinesToday.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Today's routines", systemImage: "repeat.circle.fill").font(.headline).foregroundStyle(.purple)
+                            WrapLayout(spacing: 6) { ForEach(routinesToday) { RoutineChip(occurrence: $0) } }
+                        }
+                    }
+
 
                     // Needs a new date
                     let late = model.needsNewDate

@@ -272,13 +272,15 @@ extension AppModel {
     /// The next timed event today or later.
     var nextEvent: CalEvent? {
         let now = Date()
-        return events.filter { !$0.allDay && $0.start > now && !isCompleted($0) }.min { $0.start < $1.start }
+        return events.filter { !$0.allDay && $0.start > now && !isCompleted($0) && !RoutineStore.shared.isRoutine($0) }
+            .min { $0.start < $1.start }
     }
 
     /// The event happening right now, if any.
     var currentEvent: CalEvent? {
         let now = Date()
-        return events.filter { !$0.allDay && $0.start <= now && $0.end > now }.min { $0.end < $1.end }
+        return events.filter { !$0.allDay && $0.start <= now && $0.end > now && !RoutineStore.shared.isRoutine($0) }
+            .min { $0.end < $1.end }
     }
 
     func todo(id: String?) -> TodoItem? {

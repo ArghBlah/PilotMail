@@ -2,13 +2,14 @@ import SwiftUI
 import SwiftData
 
 enum SidebarItem: Hashable {
-    case mail, todos, calendar, archive, project(String), tag(String), folder(String)
+    case mail, todos, calendar, archive, routines, project(String), tag(String), folder(String)
 
     /// Which of the three main areas this belongs to (for the switcher at the top of the window).
     var area: AppMode {
         switch self {
         case .mail, .folder: return .mail
         case .calendar: return .calendar
+        case .routines: return .routines
         default: return .todos
         }
     }
@@ -22,6 +23,7 @@ struct ContentView: View {
     @State private var showSearchHelp = false
     @State private var focus = PilotFocus.shared
     @State private var rhythm = DayRhythm.shared
+    @State private var routines = RoutineStore.shared
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var sidebarAutoHidden = false   // we folded it for space (not you)
 
@@ -60,15 +62,17 @@ struct ContentView: View {
                         case .mail: sidebar = .mail
                         case .todos: sidebar = .todos
                         case .calendar: sidebar = .calendar
+                        case .routines: sidebar = .routines
                         }
                     })) {
                     Label("Mail", systemImage: "tray.2").tag(AppMode.mail)
                     Label("To-dos", systemImage: "checklist").tag(AppMode.todos)
                     Label("Calendar", systemImage: "calendar").tag(AppMode.calendar)
+                    Label("Routines", systemImage: "repeat.circle").tag(AppMode.routines)
                 }
                 .pickerStyle(.segmented)
                 .labelStyle(.iconOnly)
-                .help("Switch between Mail (⌘1), To-dos (⌘2) and Calendar (⌘3)")
+                .help("Switch between Mail (⌘1), To-dos (⌘2), Calendar (⌘3) and Routines (⌘4)")
             }
             if current == .mail {
                 ToolbarItem(placement: .principal) {
@@ -124,6 +128,7 @@ struct ContentView: View {
         }
         .onChange(of: model.searchText) { if model.searchText.isEmpty { model.clearSearch() } }
         .onChange(of: model.focusConversation) { if model.focusConversation != nil { sidebar = .mail } }
+        .onChange(of: routines.showPage) { if routines.showPage { sidebar = .routines; routines.showPage = false } }
         .onChange(of: sidebar) {
             if case .folder = current {} else { model.closeFolder() }
         }
@@ -133,6 +138,7 @@ struct ContentView: View {
                 Button("") { sidebar = .mail }.keyboardShortcut("1", modifiers: .command)
                 Button("") { sidebar = .todos }.keyboardShortcut("2", modifiers: .command)
                 Button("") { sidebar = .calendar }.keyboardShortcut("3", modifiers: .command)
+                Button("") { sidebar = .routines }.keyboardShortcut("4", modifiers: .command)
             }
             .opacity(0)
             .allowsHitTesting(false)
@@ -180,6 +186,7 @@ struct ContentView: View {
         case .mail: MailView()
         case .todos: TodoDashboard(projectID: nil, tagID: nil)
         case .calendar: CascadeView()
+        case .routines: RoutinesView()
         case .archive: TodoDashboard(projectID: nil, tagID: nil)
         case .project(let id): TodoDashboard(projectID: id, tagID: nil)
         case .tag(let id): TodoDashboard(projectID: nil, tagID: id)

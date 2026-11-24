@@ -30,6 +30,20 @@ struct EventEditor: View {
             DatePicker("Ends", selection: $end, in: start..., displayedComponents: allDay ? [.date] : [.date, .hourAndMinute])
             TextField("Location", text: $location)
             TextField("Notes", text: $notes, axis: .vertical).lineLimit(3...8)
+            if let ev = event, ev.seriesKey != nil {
+                Toggle(isOn: Binding(
+                    get: { RoutineStore.shared.isRoutine(ev) },
+                    set: { on in
+                        if on { RoutineStore.shared.makeRoutine(from: ev, model: model) }
+                        else if let r = RoutineStore.shared.routine(for: ev) { RoutineStore.shared.unroutine(r) }
+                    })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("This is a routine")
+                        Text("Moves every repeat of it out of the calendar list and into Routines. Untick to put it back.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         .frame(width: 480)

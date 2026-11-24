@@ -262,6 +262,7 @@ extension AppModel {
     func toggleDone(_ t: TodoItem) {
         t.done.toggle()
         t.doneAt = t.done ? Date() : nil
+        if t.done { spawnNextRepeat(of: t) }
         save()
         scheduleTodo(t)
     }
@@ -284,7 +285,8 @@ extension AppModel {
         return all.first { $0.id == target }
     }
 
-    /// Jumps to a to-do's conversation: in the app if it's loaded, otherwise in Gmail on the web.
+    /// Jumps to a to-do's conversation inside Pilot Mail. If it isn't in a loaded list (older mail,
+    /// archived, another folder), it's fetched and shown on its own. Gmail on the web is only a last resort.
     func open(_ todo: TodoItem) {
         guard let key = todo.conversationKey else { return }
         let target = groupKey(for: key) ?? key
@@ -293,16 +295,43 @@ extension AppModel {
         else if reminderThreads.contains(where: { ids.contains($0.id) }) { mailFilter = .upcoming }
         else if setAsideThreads.contains(where: { ids.contains($0.id) }) { mailFilter = .setAside }
         else {
-            let parts = key.split(separator: "|").map(String.init)
-            if parts.count == 2, let a = account(parts[0]), a.isIMAP {
-                NSWorkspace.shared.open(a.webMailURL)
-            } else if parts.count == 2, let url = URL(string: "https://mail.google.com/mail/?authuser=\(parts[0])#all/\(parts[1])") {
-                NSWorkspace.shared.open(url)
-            }
+            Task { await openUnlisted(key: key, title: todo.conversationTitle) }
             return
         }
+        closeFolder()
         searchResults = nil
         focusConversation = target
+    }
+
+    /// Fetches a conversation that isn't in any loaded list and shows it as a one-item list.
+    private func openUnlisted(key: String, title: String) async {
+        let parts = key.split(separator: "|").map(String.init)
+        guard parts.count == 2 else { return }
+        let msgs: [MailMessage]
+        if let cached = messageCache[key] ?? MessageCache.load(key), !cached.isEmpty {
+            msgs = cached
+        } else if let fetched = await downloadMessagesFor(key: key), !fetched.isEmpty {
+            msgs = fetched
+        } else {
+            // Couldn't reach it (deleted, or offline): fall back to the web.
+            if let a = account(parts[0]), a.isIMAP { NSWorkspace.shared.open(a.webMailURL) }
+            else if let url = URL(string: "https://mail.google.com/mail/?authuser=\(parts[0])#all/\(parts[1])") { NSWorkspace.shared.open(url) }
+            return
+        }
+        messageCache[key] = msgs
+        let first = msgs.first!, last = msgs.last!
+        var people: [String] = []
+        for m in msgs where !people.contains(m.fromName) { people.append(m.fromName) }
+        let thread = MailThread(account: parts[0], threadID: parts[1],
+                                subject: first.subject.isEmpty ? (title.isEmpty ? "(no subject)" : title) : first.subject,
+                                from: last.fromName, participants: people, snippet: "",
+                                date: last.date, unread: msgs.contains(where: \.unread),
+                                messageCount: msgs.count, labelIDs: [])
+        closeFolder()
+        // Shown like a search result, with its subject in the search box: clear the box to go back to your inbox.
+        searchText = thread.subject
+        searchResults = [thread]
+        focusConversation = groupKey(for: key) ?? key
     }
 
     // MARK: - Tags & projects

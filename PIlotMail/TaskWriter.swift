@@ -85,6 +85,40 @@ enum TaskWriter {
         return nil
     }
 
+    /// Sorts repeating calendar events: personal routines (habit or time block) versus everything else.
+    /// Returns one answer per item, in order, or nil when Apple Intelligence isn't available.
+    static func classifyRoutines(_ items: [(title: String, minutes: Int)]) async -> [Routine.Kind?]? {
+        #if canImport(FoundationModels)
+        if #available(macOS 26.0, *), isAvailable, !items.isEmpty {
+            do {
+                let session = LanguageModelSession(instructions: """
+                    You sort someone's REPEATING calendar events. For each numbered event, answer on its own line:
+                    "<number>: HABIT" for a personal chore, habit or errand they do themselves (take meds, shave, move the car for street sweeping, laundry, gym, journaling).
+                    "<number>: BLOCK" for a time block that shapes their day (work hours, commute, school, deep work, sleep).
+                    "<number>: EVENT" for anything else: meetings, appointments, classes with others, calls, birthdays, holidays, reminders about other people.
+                    When unsure, answer EVENT. One line per event, nothing else.
+                    """)
+                let list = items.enumerated().map { i, it in
+                    "\(i + 1). \(it.title)" + (it.minutes > 0 ? " (\(it.minutes) min)" : " (all day)")
+                }.joined(separator: "\n")
+                let response = try await session.respond(to: list)
+                var out = [Routine.Kind?](repeating: nil, count: items.count)
+                for line in response.content.components(separatedBy: .newlines) {
+                    let parts = line.split(separator: ":", maxSplits: 1)
+                    guard parts.count == 2,
+                          let n = Int(parts[0].filter(\.isNumber)), n >= 1, n <= items.count else { continue }
+                    let answer = parts[1].uppercased()
+                    out[n - 1] = answer.contains("HABIT") ? .habit : answer.contains("BLOCK") ? .block : nil
+                }
+                return out
+            } catch {
+                // The model declined or failed; fall back to the word list.
+            }
+        }
+        #endif
+        return nil
+    }
+
     /// Splits a to-do into small, concrete steps. Returns nil when Apple Intelligence isn't available.
     static func breakDown(title: String, notes: String, context: String) async -> [String]? {
         #if canImport(FoundationModels)

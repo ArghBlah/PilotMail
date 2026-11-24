@@ -79,7 +79,6 @@ struct StepsEditor: View {
                 if !steps.isEmpty {
                     Text("\(steps.filter(\.done).count) of \(steps.count)").font(.caption).foregroundStyle(.secondary)
                 }
-                Spacer()
                 if helper.working.contains(todo.id) {
                     ProgressView().controlSize(.small)
                     Text("Breaking it down…").font(.caption).foregroundStyle(.secondary)
@@ -91,6 +90,7 @@ struct StepsEditor: View {
                     .help("Apple Intelligence writes small first steps on your Mac. Nothing is sent anywhere.")
                     .disabled(!TaskWriter.isAvailable)
                 }
+                Spacer(minLength: 0)
             }
             if let msg = helper.message[todo.id] {
                 Text(msg).font(.caption).foregroundStyle(.orange)
@@ -162,7 +162,7 @@ private struct StepRow: View {
                     .font(font)
                     .strikethrough(step.done)
                     .foregroundStyle(step.done ? .secondary : .primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)   // hugs the text, so the buttons sit right beside it
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) { startEditing() }
                     .help("Double-click to edit")
@@ -183,6 +183,7 @@ private struct StepRow: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .opacity(0.6)
+            Spacer(minLength: 0)
         }
     }
 

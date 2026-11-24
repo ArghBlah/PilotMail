@@ -60,6 +60,8 @@ final class TodoItem {
     var resumeNoteAt: Date?
     var focusSeconds: Double = 0    // time spent on it with the focus timer
     var stepsJSON: String = ""      // "Break it down": small steps, saved as JSON (see Steps.swift)
+    var repeatJSON: String = ""     // repeating to-do: its RepeatRule as JSON (see RoutineViews.swift)
+    var nextRepeatID: String?       // the next one, once this one is done
 
     init(title: String) {
         self.id = UUID().uuidString

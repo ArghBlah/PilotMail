@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// Light / Dark / follow the system.
 enum Appearance: String, CaseIterable, Identifiable {
@@ -76,7 +77,23 @@ struct ThemedWindow: ViewModifier {
     func body(content: Content) -> some View {
         content
             .tint(customAccent.isEmpty ? theme.accent : Color(hex: customAccent))
-            .preferredColorScheme(appearance.colorScheme)
+            // Light / Dark / Match system is set for the whole app at once (see Appearance.apply),
+            // so every window and the menu bar window change together.
+            .onAppear { appearance.apply() }
+            .onChange(of: appearance) { appearance.apply() }
+    }
+}
+
+extension Appearance {
+    /// Switches every Pilot Mail window in one go. (SwiftUI's per-window setting can leave parts of a
+    /// window in the old colors when going back to "Match system".)
+    @MainActor func apply() {
+        switch self {
+        case .system: NSApp.appearance = nil
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+        for w in NSApp.windows { w.invalidateShadow(); w.contentView?.needsDisplay = true }
     }
 }
 

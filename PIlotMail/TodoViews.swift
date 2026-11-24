@@ -141,12 +141,12 @@ struct OptionalDateRow: View {
     @State private var showCalendar = false
 
     var body: some View {
-        HStack {
+        HStack(spacing: 8) {
             Toggle(isOn: Binding(get: { value != nil }, set: { value = $0 ? QuickTimes.morning(daysAhead: 1) : nil })) {
                 Label(label, systemImage: icon)
             }
+            .frame(width: TodoLayout.labelWidth, alignment: .leading)   // same label column on every row
             if let v = value {
-                Spacer()
                 // Our own calendar pop-up: it closes as soon as you click a day,
                 // and can't get left behind when the to-do moves to another list.
                 Button { showCalendar.toggle() } label: {
@@ -176,6 +176,7 @@ struct OptionalDateRow: View {
                 }
                 .fixedSize()
             }
+            Spacer(minLength: 0)
         }
         .onDisappear { showCalendar = false }
     }
@@ -238,6 +239,9 @@ struct TodoRow: View {
                     HStack(spacing: 4) {
                         if DayRhythm.shared.isPicked(todo.id) && !todo.done {
                             Chip(text: "Today", color: .orange, icon: "sun.max.fill")
+                        }
+                        if let rule = todo.repeatRule, !todo.done {
+                            Chip(text: rule.summary, color: .purple, icon: "repeat")
                         }
                         if let d = todo.dueDate {
                             if todo.needsNewDate {
@@ -334,7 +338,7 @@ struct TodoInlineEditor: View {
                 .onSubmit { model.save() }
 
             HStack(spacing: 10) {
-                Text("Priority").font(.caption).foregroundStyle(.secondary).frame(width: 58, alignment: .leading)
+                Text("Priority").font(.caption).foregroundStyle(.secondary).padding(.leading, 20).frame(width: TodoLayout.labelWidth, alignment: .leading)
                 Picker("", selection: Binding(get: { todo.priority }, set: { todo.priority = $0; model.save() })) {
                     ForEach(Priority.allCases) { Text($0.label).tag($0) }
                 }
@@ -346,12 +350,13 @@ struct TodoInlineEditor: View {
             OptionalDateRow(label: "Due", icon: "flag", value: Binding(
                 get: { todo.dueDate },
                 set: { todo.dueDate = $0; model.save(); model.scheduleTodo(todo) }))
+            TodoRepeatRow(todo: todo)
             OptionalDateRow(label: "Remind me", icon: "bell", value: Binding(
                 get: { todo.remindAt },
                 set: { todo.remindAt = $0; model.save(); model.scheduleTodo(todo) }))
 
             HStack(spacing: 10) {
-                Text("Project").font(.caption).foregroundStyle(.secondary).frame(width: 58, alignment: .leading)
+                Text("Project").font(.caption).foregroundStyle(.secondary).padding(.leading, 20).frame(width: TodoLayout.labelWidth, alignment: .leading)
                 Picker("", selection: Binding(get: { todo.projectID }, set: { todo.projectID = $0; model.save() })) {
                     Text("None").tag(String?.none)
                     ForEach(model.projects.filter { !$0.archived }) { Text($0.name).tag(Optional($0.id)) }
@@ -391,12 +396,13 @@ struct TodoInlineEditor: View {
                     .onChange(of: todo.notes) { model.save() }
             }
 
-            HStack {
+            HStack(spacing: 12) {
                 Button("More options…", action: openFullEditor).controlSize(.small)
-                Spacer()
                 Button("Delete", role: .destructive) { model.deleteTodo(todo) }.controlSize(.small)
+                Spacer(minLength: 0)
             }
         }
+        .frame(maxWidth: TodoLayout.maxWidth, alignment: .leading)
         .padding(10)
         .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
     }
@@ -537,7 +543,7 @@ struct TodoDashboard: View {
             }
             Divider()
 
-            if page == .open { DoneTodayStrip(); Divider() }
+            if page == .open { TodayRoutinesStrip(); DoneTodayStrip(); Divider() }
 
             switch page {
             case .open: openList
@@ -706,4 +712,11 @@ struct TodoDashboard: View {
     }
 
     private func rank(_ title: String) -> Int { title.hasPrefix("High") ? 0 : title.hasPrefix("Normal") ? 1 : 2 }
+}
+
+/// Keeps to-do editors compact: one label column, controls right next to their labels,
+/// and a sensible maximum width so nothing drifts off to the far edge of a wide window.
+enum TodoLayout {
+    static let labelWidth: CGFloat = 120
+    static let maxWidth: CGFloat = 640
 }

@@ -15,6 +15,11 @@ struct CalEvent: Identifiable, Hashable, Sendable {
     var location: String
     var notes: String
     let htmlLink: String?
+    var seriesID: String? = nil     // set when it's one of a repeating series (same for every occurrence)
+    var attendeeCount = 0           // other people invited (0 = just you)
+
+    /// Identifies the whole repeating series, across every occurrence.
+    var seriesKey: String? { seriesID.map { "\(account)|\(calendarID)|\($0)" } }
 }
 
 // MARK: - Calendar JSON shapes
@@ -40,7 +45,10 @@ private struct GEvent: Decodable, Sendable {
     let htmlLink: String?
     let start: GTime?
     let end: GTime?
+    let recurringEventId: String?
+    let attendees: [GAttendee]?
 }
+private struct GAttendee: Decodable, Sendable { let `self`: Bool?; let resource: Bool? }
 struct GTime: Codable, Sendable {
     var date: String?       // all-day: "2026-11-21"
     var dateTime: String?   // timed: RFC 3339
@@ -85,7 +93,9 @@ struct CalendarAPI {
                             calendarColor: cal.backgroundColor ?? "#2E86AB", eventID: e.id,
                             title: e.summary ?? "(no title)", start: start, end: end,
                             allDay: s.date != nil, location: e.location ?? "",
-                            notes: e.description ?? "", htmlLink: e.htmlLink)
+                            notes: e.description ?? "", htmlLink: e.htmlLink,
+                            seriesID: e.recurringEventId,
+                            attendeeCount: (e.attendees ?? []).filter { $0.`self` != true && $0.resource != true }.count)
         }
     }
 

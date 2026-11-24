@@ -36,6 +36,7 @@ struct CascadeView: View {
     @State private var creating = false
     @State private var showCalendars = false
     @State private var todoDraft: TodoDraft?
+    @State private var routineDraft: Routine?
     @State private var now = Date()
 
     var body: some View {
@@ -43,6 +44,7 @@ struct CascadeView: View {
         VStack(spacing: 0) {
             controls
             Divider()
+            TodayRoutinesStrip()
             if list.isEmpty {
                 ContentUnavailableView("Nothing coming up", systemImage: "calendar",
                                        description: Text(model.accounts.isEmpty ? "Add a Google account first." : "Enjoy the free time."))
@@ -50,17 +52,30 @@ struct CascadeView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 4) {
-                            ForEach(Array(list.enumerated()), id: \.element.id) { i, entry in
-                                if showNowLine(before: i, in: list, now: now) { NowLine(now: now).id("now") }
-                                let firstOfDay = i == 0 || !Calendar.current.isDate(list[i - 1].start, inSameDayAs: entry.start)
-                                row(entry, firstOfDay: firstOfDay)
+                            // Grouped by day under clear headings. "Today" is always there, with the
+                            // red now-line at the right spot in it, even when today has nothing else.
+                            ForEach(days(list, now: now), id: \.day) { group in
+                                DayHeader(day: group.day, now: now)
+                                    .id(Calendar.current.isDateInToday(group.day) ? "today" : "d\(group.day.timeIntervalSince1970)")
+                                let isToday = Calendar.current.isDateInToday(group.day)
+                                ForEach(Array(group.items.enumerated()), id: \.element.id) { i, entry in
+                                    if isToday && showNowLine(before: i, in: group.items, now: now) { NowLine(now: now).id("now") }
+                                    row(entry, firstOfDay: false)
+                                }
+                                if isToday && !group.items.contains(where: { !$0.allDay && $0.end > now }) {
+                                    NowLine(now: now).id("now")
+                                    if group.items.isEmpty {
+                                        Text("Nothing else on your calendar today")
+                                            .font(.callout).foregroundStyle(.secondary)
+                                            .padding(.leading, 102).padding(.bottom, 6)
+                                    }
+                                }
                             }
-                            if !list.contains(where: { $0.end > now && !$0.allDay }) { NowLine(now: now).id("now") }
                         }
                         .padding(16)
                     }
                     .themedBackground()
-                    .onAppear { proxy.scrollTo("now", anchor: .top) }
+                    .onAppear { proxy.scrollTo("today", anchor: .top) }
                 }
             }
         }
@@ -74,6 +89,7 @@ struct CascadeView: View {
         .sheet(item: $editing) { EventEditor(event: $0) }
         .sheet(isPresented: $creating) { EventEditor(event: nil) }
         .sheet(item: $todoDraft) { TodoEditor(draft: $0) }
+        .sheet(item: $routineDraft) { RoutineEditor(routine: $0) }
     }
 
     @ViewBuilder
@@ -91,6 +107,12 @@ struct CascadeView: View {
                         todoDraft = d
                     }
                     if let link = ev.htmlLink, let url = URL(string: link) { Link("Open in Google Calendar", destination: url) }
+                    Divider()
+                    if ev.seriesKey != nil {
+                        Button("Move to Routines (it repeats)") { RoutineStore.shared.makeRoutine(from: ev, model: model) }
+                    } else {
+                        Button("Make a Routine Like This…") { routineDraft = RoutineStore.shared.draft(from: ev) }
+                    }
                     Divider()
                     Button("Delete event", role: .destructive) { Task { await model.deleteEvent(ev) } }
                 }
@@ -140,7 +162,8 @@ struct CascadeView: View {
         var included = Set(model.includedAccounts.map(\.email))
         if model.useAppleCalendar { included.insert(AppleCalendar.accountKey) }
         var out: [CascadeEntry] = model.events.compactMap { ev in
-            guard included.contains(ev.account), !model.isCleared(ev) else { return nil }
+            // Routines live in their own strip, not in the calendar flow.
+            guard included.contains(ev.account), !model.isCleared(ev), !RoutineStore.shared.isRoutine(ev) else { return nil }
             if ev.allDay && allDayStyle == .hidden { return nil }
             // Ticked-off events stay (crossed out) until you clear them.
             let keep = ev.end > now || model.isCompleted(ev) || (keepFinished && ev.end >= startOfToday && !ev.allDay)
@@ -166,6 +189,16 @@ struct CascadeView: View {
             }
         }
         return out.sorted { $0.start < $1.start }
+    }
+
+    /// Entries grouped by day, with today always included.
+    private func days(_ list: [CascadeEntry], now: Date) -> [(day: Date, items: [CascadeEntry])] {
+        let cal = Calendar.current
+        var groups: [Date: [CascadeEntry]] = [:]
+        for e in list { groups[cal.startOfDay(for: e.start), default: []].append(e) }
+        let today = cal.startOfDay(for: now)
+        if groups[today] == nil { groups[today] = [] }
+        return groups.keys.sorted().map { (day: $0, items: groups[$0]!) }
     }
 
     private func showNowLine(before i: Int, in list: [CascadeEntry], now: Date) -> Bool {
@@ -269,6 +302,30 @@ struct CascadeTodoRow: View {
         let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: now),
                                                    to: Calendar.current.startOfDay(for: date)).day ?? 0
         return days == 1 ? "tomorrow" : "in \(days) days"
+    }
+}
+
+/// "Today · Monday, November 23", "Tomorrow · Tuesday, November 24", "Saturday, November 28".
+struct DayHeader: View {
+    let day: Date
+    let now: Date
+    var body: some View {
+        let cal = Calendar.current
+        let date = day.formatted(.dateTime.weekday(.wide).month(.wide).day())
+        let label = cal.isDateInToday(day) ? "Today" : cal.isDateInTomorrow(day) ? "Tomorrow"
+            : cal.isDateInYesterday(day) ? "Yesterday" : nil
+        let past = day < cal.startOfDay(for: now)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if let label {
+                Text(label).font(.title3.bold()).foregroundStyle(cal.isDateInToday(day) ? Color.accentColor : .primary)
+                Text(date).font(.callout).foregroundStyle(.secondary)
+            } else {
+                Text(date).font(.headline)
+            }
+            if past { Text("earlier").font(.caption).foregroundStyle(.secondary) }
+            VStack { Divider() }
+        }
+        .padding(.top, 12).padding(.bottom, 2)
     }
 }
 

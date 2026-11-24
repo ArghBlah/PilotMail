@@ -68,7 +68,12 @@ struct TimeContext: View {
                         Text("Nothing else on your calendar today")
                     }
                 } else {
-                    Text("Nothing else on your calendar today").foregroundStyle(.secondary)
+                    if let block = RoutineStore.shared.currentBlock(model: model), let end = block.end {
+                        Image(systemName: "rectangle.split.3x1").foregroundStyle(Color(hex: block.routine.colorHex))
+                        Text("**\(block.routine.title)** until \(end.formatted(date: .omitted, time: .shortened)) · nothing else on your calendar today")
+                    } else {
+                        Text("Nothing else on your calendar today").foregroundStyle(.secondary)
+                    }
                 }
             }
             .font(.callout)

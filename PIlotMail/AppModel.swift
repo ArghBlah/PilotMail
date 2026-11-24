@@ -3,7 +3,7 @@ import SwiftUI
 import SwiftData
 import AuthenticationServices
 
-enum AppMode: Hashable { case mail, todos, calendar }
+enum AppMode: Hashable { case mail, todos, calendar, routines }
 enum MailFilter: String, CaseIterable, Identifiable {
     case inbox = "Inbox", today = "Today", setAside = "Set Aside", upcoming = "Upcoming"
     var id: String { rawValue }
@@ -283,6 +283,11 @@ final class AppModel {
         setAsideThreads = aside
         newEvents += await loadAppleEvents(from: from, to: to)
         events = newEvents.sorted { $0.start < $1.start }
+        // Spot repeating events that are routines, and learn the rules behind the ones already moved.
+        Task {
+            await RoutineStore.shared.loadAllRules(model: self)
+            await RoutineStore.shared.detect(model: self)
+        }
         lastChecked = Date()
         errorMessage = problems.isEmpty ? nil : problems.joined(separator: "\n")
         if !searchText.isEmpty { await runSearch() }

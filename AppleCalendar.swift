@@ -58,7 +58,9 @@ enum AppleCalendar {
                      title: e.title ?? "(no title)",
                      start: e.startDate, end: e.endDate, allDay: e.isAllDay,
                      location: e.location ?? "", notes: e.notes ?? "",
-                     htmlLink: nil)
+                     htmlLink: nil,
+                     seriesID: e.hasRecurrenceRules ? (e.calendarItemIdentifier) : nil,
+                     attendeeCount: (e.attendees ?? []).filter { !$0.isCurrentUser }.count)
         }
     }
 
