@@ -99,6 +99,9 @@ final class AppModel {
     var mode: AppMode = .mail
     /// Set this to jump to a conversation in the Mail view (e.g. from a to-do).
     var focusConversation: String?
+    @ObservationIgnored var mailSelection: Set<String> = []   // conversations open in Mail (for the command bar)
+    var commandBarOpen = false        // while it's open, single-letter mail shortcuts are off
+    var newTodoRequest = false        // the command bar asked the To-dos page to open its New to-do window
     var pendingNewTodo: String?                         // a conversation swiped "To-do": its view opens the new to-do window
     /// Set right after adding an account, to ask how much mail to download.
     var askDownloadFor: String?

@@ -109,18 +109,32 @@ struct AppearanceSettings: View {
     @AppStorage("customAccent") private var customAccent = ""
     @AppStorage("alwaysLoadRemote") private var alwaysLoadRemote = false
     @AppStorage(PilotLook.key) private var classic = false
+    @AppStorage(DaySkyEnabled.key) private var daySky = true
+    @AppStorage(DashboardTiles.key) private var dashTiles = false
 
     var body: some View {
         Form {
             Section("Look") {
                 Picker("Look", selection: $classic) {
                     Text("Modern").tag(false)
-                    Text("Classic").tag(true)
+                    Text("Original").tag(true)
                 }
                 .pickerStyle(.segmented)
                 Text(classic
-                     ? "Classic: Pilot Mail as it looked before 4.0. No glass, no animated symbols, no hover buttons."
+                     ? "Original: Pilot Mail as it looked before 4.0. No glass, no animated symbols, no hover buttons. (The ⌘K command bar works in both.)"
                      : "Modern: Liquid Glass on floating pieces, symbols and numbers that animate, buttons that appear when you point at an email, and a light trackpad tap when you tick off a to-do. Motion stops if Reduce Motion is on in System Settings.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if !classic {
+                    Toggle(isOn: $daySky) {
+                        HStack(spacing: 6) { Text("Time-of-day colour"); DayPhaseIcon() }
+                    }
+                    Text("A soft sky that follows your day: dawn in the morning check-in, dusk in the evening one, and a light wash behind the To-dos heading. Its sun or moon shows where you are in the day.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section("Layout") {
+                Toggle("Dashboard tiles for Insights and the morning check-in", isOn: $dashTiles)
+                Text("Shows them as a grid of tiles you can take in at a glance, instead of a list you read top to bottom. Same information either way.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Mode") {

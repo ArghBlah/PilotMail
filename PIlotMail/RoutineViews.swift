@@ -204,8 +204,9 @@ struct RoutinesView: View {
                     if !store.lastAutoMoved.isEmpty { AutoMovedBanner() }
                     WeekGlance()
                     if store.routines.isEmpty {
-                        ContentUnavailableView("No routines yet", systemImage: "repeat.circle",
-                            description: Text("Make one with New routine, or move repeating events from your calendar below."))
+                        PilotEmpty(title: "No routines yet", symbol: "repeat.circle", message: "Routines are the things you do most days: a morning walk, a weekly review. Make one with New routine, or move repeating events from your calendar below.",
+                                   tint: .teal, accent: "sparkles")
+                            .frame(height: 320)
                     }
                     if !habits.isEmpty { section("To tick off", habits) }
                     if !blocks.isEmpty { section("Time blocks", blocks) }

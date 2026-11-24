@@ -198,13 +198,11 @@ struct TodoFocusPane: View {
                 .onAppear { focus.currentTodoID = t.id }
                 .onChange(of: t.id) { focus.currentTodoID = t.id }
             } else {
-                ContentUnavailableView {
-                    Label("Nothing left to do", systemImage: "sun.max")
-                } description: {
-                    Text(focus.skipped.isEmpty ? "Every to-do is done. Enjoy it." : "You've skipped the rest for now.")
-                } actions: {
-                    if !focus.skipped.isEmpty { Button("Bring back the ones I skipped") { focus.skipped = [] } }
-                    Button("Reply to emails instead") { focus.mode = .email }
+                PilotEmpty(title: "Nothing left to do", symbol: "sun.max",
+                           message: focus.skipped.isEmpty ? "Every to-do is done. Enjoy it." : "You've skipped the rest for now.",
+                           tint: .orange, accent: "sparkles",
+                           actionTitle: focus.skipped.isEmpty ? "Reply to emails instead" : "Bring back the ones I skipped") {
+                    if focus.skipped.isEmpty { focus.mode = .email } else { focus.skipped = [] }
                 }
             }
         }
@@ -237,13 +235,10 @@ struct EmailFocusPane: View {
             }
             .sheet(item: $sheet) { kind in ActionPickerSheet(kind: kind, conversations: [c]) }
         } else {
-            ContentUnavailableView {
-                Label("No emails waiting", systemImage: "tray")
-            } description: {
-                Text("Nothing in Set Aside, and no inbox emails with open to-dos.")
-            } actions: {
-                if !focus.skippedEmails.isEmpty { Button("Bring back the ones I skipped") { focus.skippedEmails = [] } }
-                Button("Work on a to-do instead") { focus.mode = .todo }
+            PilotEmpty(title: "No emails waiting", symbol: "tray", message: "Nothing in Set Aside, and no inbox emails with open to-dos.",
+                       tint: .blue, accent: "checkmark",
+                       actionTitle: focus.skippedEmails.isEmpty ? "Work on a to-do instead" : "Bring back the ones I skipped") {
+                if focus.skippedEmails.isEmpty { focus.mode = .todo } else { focus.skippedEmails = [] }
             }
         }
     }

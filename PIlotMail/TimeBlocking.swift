@@ -171,8 +171,7 @@ struct PlanPanel: View {
             .padding(12)
             Divider()
             if list.isEmpty {
-                ContentUnavailableView("Nothing to plan", systemImage: "checkmark.seal",
-                                       description: Text("Every open to-do has time blocked, or there are none."))
+                PilotEmpty(title: "Nothing to plan", symbol: "calendar.badge.checkmark", message: "Every open to-do has time blocked, or there are none.", tint: .green)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {

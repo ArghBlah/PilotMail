@@ -4,7 +4,7 @@ import AppKit
 // MARK: - The look (4.0)
 //
 // "Modern": Liquid Glass on floating pieces, animated symbols, rolling numbers, gentle motion.
-// "Classic": exactly how Pilot Mail looked before 4.0 (Settings → Appearance → Look).
+// "Original": exactly how Pilot Mail looked before 4.0 (Settings → Appearance → Look). (Stored as "classicLook".)
 // Everything new in 4.0 goes through the helpers below, so switching to Classic really brings the old UI back.
 // Motion also switches off with Reduce Motion (System Settings → Accessibility → Display).
 
@@ -169,6 +169,7 @@ struct RowHoverActions: ViewModifier {
     @State private var overButtons = false
     @State private var shown = false
     @State private var hideTask: Task<Void, Never>?
+    @State private var tip: String?
 
     func body(content: Content) -> some View {
         if classic {
@@ -178,19 +179,49 @@ struct RowHoverActions: ViewModifier {
                 .onHover { overRow = $0; update() }
                 .overlay(alignment: .trailing) {
                     if shown {
-                        HStack(spacing: 2) {
-                            action("Complete", "checkmark.circle") { Task { await model.complete(conversation) } }
-                            action("Set Aside", "tray.full") { Task { await model.setAside(conversation) } }
-                            action("Remind…", "bell") { selection = [conversation.id]; sheet = .remind }
-                            action("To-do", "checklist") { selection = [conversation.id]; model.pendingNewTodo = conversation.id }
+                        HStack(spacing: 6) {
+                            // The name of the button you're pointing at, straight away (the system tooltip takes ~1 s).
+                            if let tip {
+                                Text(tip)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(Capsule().fill(Color.black.opacity(0.78)))
+                                    .transition(.opacity)
+                                    .id(tip)
+                            }
+                            HStack(spacing: 4) {
+                                action("Complete", "checkmark", .green) { Task { await model.complete(conversation) } }
+                                action("Set Aside", "tray.full.fill", .orange) { Task { await model.setAside(conversation) } }
+                                action("Remind me…", "bell.fill", .indigo) { openThen { sheet = .remind } }
+                                action("Make a to-do", "checklist", .purple) { openThen { model.pendingNewTodo = conversation.id } }
+                            }
+                            .padding(4)
+                            .background(Capsule().fill(.background))
+                            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12)))
+                            .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
                         }
-                        .padding(3)
-                        .glassEffect(.regular, in: Capsule())
+                        .padding(.trailing, 6)
+                        .animation(.easeOut(duration: 0.1), value: tip)
                         // The buttons sit on top of the row, so pointing at them must count as still being here.
-                        .onHover { overButtons = $0; update() }
+                        .onHover { overButtons = $0; if !$0 { tip = nil }; update() }
                         .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
                     }
                 }
+        }
+    }
+
+    /// Puts the buttons away, opens the conversation, and only then shows the window that goes with it.
+    /// Doing all three in one go could send SwiftUI into an update loop (the 4.1 freeze).
+    private func openThen(_ next: @escaping @MainActor () -> Void) {
+        hideTask?.cancel()
+        overRow = false; overButtons = false; tip = nil
+        shown = false
+        Task { @MainActor in
+            await Task.yield()
+            selection = [conversation.id]
+            try? await Task.sleep(for: .milliseconds(120))   // let the conversation open first
+            next()
         }
     }
 
@@ -208,11 +239,20 @@ struct RowHoverActions: ViewModifier {
         }
     }
 
-    private func action(_ title: String, _ icon: String, _ run: @escaping () -> Void) -> some View {
-        Button(action: run) { Image(systemName: icon).frame(width: 24, height: 20) }
-            .buttonStyle(.borderless)
-            .help(title)
-            .accessibilityLabel(title)
+    private func action(_ title: String, _ icon: String, _ tint: Color, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(tint.gradient))
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if inside { tip = title } else if tip == title { tip = nil }
+        }
+        .help(title)
+        .accessibilityLabel(title)
     }
 }
 

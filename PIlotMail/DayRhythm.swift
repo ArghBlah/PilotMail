@@ -336,6 +336,7 @@ struct MorningCheckIn: View {
     @Environment(\.dismiss) private var dismiss
     @State private var rhythm = DayRhythm.shared
     @State private var newTodo = ""
+    @AppStorage(DashboardTiles.key) private var tiles = false
 
     var body: some View {
         let todayEvents = model.events.filter { Calendar.current.isDateInToday($0.start) && !$0.allDay && !RoutineStore.shared.isRoutine($0) }
@@ -343,10 +344,13 @@ struct MorningCheckIn: View {
         let candidates = model.focusQueue().prefix(12)
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Good morning").font(.largeTitle.bold())
+                HStack(spacing: 10) { Text("Good morning").font(.largeTitle.bold()); DayPhaseIcon(phase: .dawn).font(.title) }
                 Text(Date().formatted(.dateTime.weekday(.wide).month(.wide).day())).foregroundStyle(.secondary)
             }
 
+            if tiles {
+                ScrollView { tileBody(todayEvents: todayEvents, booked: booked, candidates: Array(candidates)) }
+            } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     DayBriefCard(kind: .morning)
@@ -432,6 +436,7 @@ struct MorningCheckIn: View {
                 }
             }
 
+            }
             HStack {
                 Text("\(rhythm.picks.count) of 3 picked").foregroundStyle(.secondary)
                 Spacer()
@@ -447,7 +452,99 @@ struct MorningCheckIn: View {
             }
         }
         .padding(24)
-        .frame(width: 560, height: 640)
+        .frame(width: tiles ? 880 : 560, height: tiles ? 660 : 640)
+        .daySkyBackground(.dawn)        // a soft sunrise behind the morning check-in
+    }
+
+    // MARK: Tiles (Settings → Appearance → Dashboard tiles)
+
+    /// The same check-in as a dashboard: the day at a glance on the left, your three picks on the right.
+    private func tileBody(todayEvents: [CalEvent], booked: TimeInterval, candidates: [TodoItem]) -> some View {
+        let routinesToday = RoutineStore.shared.occurrences(on: Date(), model: model)
+        let late = model.needsNewDate
+        return HStack(alignment: .top, spacing: 12) {
+            VStack(spacing: 12) {
+                DashTile(title: "Your day in brief", symbol: "text.quote", tint: .orange) { DayBriefCard(kind: .morning) }
+                HStack(alignment: .top, spacing: 12) {
+                    DashTile(title: "Energy", symbol: "bolt.fill", tint: .yellow) { EnergyBar(compact: true) }
+                    DashTile(title: todayEvents.isEmpty ? "Calendar is clear" : "\(todayEvents.count) event\(todayEvents.count == 1 ? "" : "s")",
+                             symbol: "calendar", tint: .red) {
+                        if todayEvents.isEmpty {
+                            Text("Nothing booked today.").font(.callout).foregroundStyle(.secondary)
+                        } else {
+                            Text("\(duration(booked)) booked").font(.caption).foregroundStyle(.secondary)
+                            ForEach(todayEvents.prefix(5)) { e in
+                                HStack(spacing: 6) {
+                                    Text(e.start.formatted(date: .omitted, time: .shortened)).monospacedDigit().foregroundStyle(.secondary)
+                                    Text(e.title).lineLimit(1)
+                                }
+                                .font(.caption)
+                            }
+                            if todayEvents.count > 5 { Text("+\(todayEvents.count - 5) more").font(.caption2).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                if !routinesToday.isEmpty {
+                    DashTile(title: "Today's routines", symbol: "repeat.circle.fill", tint: .purple) {
+                        WrapLayout(spacing: 6) { ForEach(routinesToday) { RoutineChip(occurrence: $0) } }
+                    }
+                }
+                if !late.isEmpty {
+                    DashTile(title: "\(late.count) need\(late.count == 1 ? "s" : "") a new date", symbol: "calendar.badge.clock", tint: .brown) {
+                        ForEach(late.prefix(4)) { t in RescheduleRow(todo: t) }
+                        if late.count > 4 { Text("…and \(late.count - 4) more in To-dos.").font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+
+            VStack(spacing: 12) {
+                DashTile(title: "Pick up to 3 for today", symbol: "sun.max.fill", tint: .orange) {
+                    Text("Just three. Everything else can wait.").font(.caption).foregroundStyle(.secondary)
+                    pickList(candidates)
+                }
+                DayFitBanner().clipShape(RoundedRectangle(cornerRadius: 12))
+                StalledProjectsCard(compact: true).clipShape(RoundedRectangle(cornerRadius: 12))
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .padding(.bottom, 4)
+    }
+
+    @ViewBuilder private func pickList(_ candidates: [TodoItem]) -> some View {
+        ForEach(candidates) { t in
+            let on = rhythm.isPicked(t.id)
+            Button { withPilotAnimation { rhythm.togglePick(t.id) } } label: {
+                HStack {
+                    Image(systemName: on ? "sun.max.fill" : "circle").foregroundStyle(on ? .orange : .secondary)
+                        .pilotBounce(on)
+                    Text(t.title).lineLimit(1)
+                    Spacer()
+                    if let p = model.plannedMinutes(t) { Text("~\(estimateText(p))").font(.caption).foregroundStyle(.purple) }
+                    if let d = t.dueDate { Text(model.dayTitle(d)).font(.caption).foregroundStyle(.secondary) }
+                }
+                .padding(.vertical, 3).padding(.horizontal, 6)
+                .background(RoundedRectangle(cornerRadius: 6).fill(on ? Color.orange.opacity(0.14) : .clear))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!on && rhythm.picks.count >= 3)
+        }
+        HStack {
+            Image(systemName: "plus").foregroundStyle(.secondary)
+            TextField("Something new for today…", text: $newTodo)
+                .textFieldStyle(.plain)
+                .onSubmit {
+                    let s = newTodo.trimmingCharacters(in: .whitespaces)
+                    guard !s.isEmpty else { return }
+                    let t = model.addTodo(title: s, due: Calendar.current.date(bySettingHour: 17, minute: 0, second: 0, of: Date()))
+                    if rhythm.picks.count < 3 { rhythm.togglePick(t.id) }
+                    newTodo = ""
+                }
+        }
+        .font(.callout)
+        .padding(.horizontal, 6)
     }
 }
 
@@ -466,7 +563,10 @@ struct EveningCheckIn: View {
         let tomorrow = model.events.filter { Calendar.current.isDate($0.start, inSameDayAs: nextDay) && !$0.allDay }
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(isToday ? (model.doneToday.isEmpty ? "Day's end" : "Nice work today") : "Yesterday's wrap-up").font(.largeTitle.bold())
+                HStack(spacing: 10) {
+                    Text(isToday ? (model.doneToday.isEmpty ? "Day's end" : "Nice work today") : "Yesterday's wrap-up").font(.largeTitle.bold())
+                    DayPhaseIcon(phase: .dusk).font(.title)
+                }
                 Text(isToday ? "Look back, then put the rest down for the night." : "You missed this last night, so here it is now. Quick look back, then on to today.").foregroundStyle(.secondary)
             }
             ScrollView {
@@ -527,6 +627,7 @@ struct EveningCheckIn: View {
         }
         .padding(24)
         .frame(width: 560, height: 640)
+        .daySkyBackground(.dusk)        // dusk tones for the evening wrap-up
     }
 }
 

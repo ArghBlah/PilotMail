@@ -210,6 +210,10 @@ struct ConversationSwipes: ViewModifier {
     private var sender: String { conversation.threads.map(\.fromAddress).first { !$0.isEmpty } ?? "" }
     private var isVIP: Bool { CalmMail.shared.isVIPSender(sender) }
 
+    private func later(_ next: @escaping @MainActor () -> Void) {
+        Task { @MainActor in try? await Task.sleep(for: .milliseconds(120)); next() }
+    }
+
     private func run(_ a: SwipeAction) {
         let c = conversation
         switch a {
@@ -221,10 +225,11 @@ struct ConversationSwipes: ViewModifier {
         case .setAside: Task { await model.setAside(c) }
         case .remindTomorrow: Task { await model.remind(c, at: QuickTimes.morning(daysAhead: 1)) }
         case .moveToInbox: Task { await model.moveToInbox(c) }
-        case .remind: selection = [c.id]; sheet = .remind
-        case .moveToFolder: selection = [c.id]; sheet = .folder
-        case .project: selection = [c.id]; sheet = .project
-        case .tags: selection = [c.id]; sheet = .tags
+        // Open the conversation first, then its window a moment later (both at once could freeze SwiftUI).
+        case .remind: selection = [c.id]; later { sheet = .remind }
+        case .moveToFolder: selection = [c.id]; later { sheet = .folder }
+        case .project: selection = [c.id]; later { sheet = .project }
+        case .tags: selection = [c.id]; later { sheet = .tags }
         case .trackReply:
             if CalmMail.shared.waiting[c.id] == nil { CalmMail.shared.track(c) } else { CalmMail.shared.stopWaiting(c.id) }
         case .vipSender: CalmMail.shared.toggleVIPSender(sender)

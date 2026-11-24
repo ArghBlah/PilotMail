@@ -32,6 +32,7 @@ struct ContentView: View {
     @State private var tipsHidden = false          // you closed the tips (or searched) this time
     @AppStorage("showSearchTips") private var showSearchTips = true
     @AppStorage(PilotLook.key) private var classic = false
+    @State private var commandBar = false
 
     /// The search tips card shows while the search box is active, until you press Return or Hide.
     private var showTipsCard: Bool {
@@ -140,6 +141,20 @@ struct ContentView: View {
             }
         }
         .animation(.easeOut(duration: 0.15), value: showTipsCard)
+        // ⌘K: the command bar, floating near the top of the window over a soft dimmed backdrop.
+        .overlay {
+            if commandBar {
+                ZStack(alignment: .top) {
+                    Color.black.opacity(0.12)
+                        .ignoresSafeArea()
+                        .onTapGesture { withPilotAnimation { commandBar = false } }
+                    CommandBar(isPresented: $commandBar, sidebar: $sidebar)
+                        .padding(.top, 70)
+                        .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                }
+                .transition(.opacity)
+            }
+        }
         .onChange(of: model.focusConversation) { if model.focusConversation != nil { sidebar = .mail } }
         .onChange(of: routines.showPage) { if routines.showPage { sidebar = .routines; routines.showPage = false } }
         .onChange(of: sidebar) {
@@ -153,6 +168,8 @@ struct ContentView: View {
                 Button("") { sidebar = .calendar }.keyboardShortcut("3", modifiers: .command)
                 Button("") { sidebar = .routines }.keyboardShortcut("4", modifiers: .command)
                 Button("") { searchOpen = true }.keyboardShortcut("f", modifiers: .command)   // ⌘F: search
+                Button("") { withPilotAnimation { commandBar.toggle() } }.keyboardShortcut("k", modifiers: .command)   // ⌘K: command bar
+                    .onChange(of: commandBar) { model.commandBarOpen = commandBar }
             }
             .opacity(0)
             .allowsHitTesting(false)

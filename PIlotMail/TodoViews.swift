@@ -529,6 +529,32 @@ struct TodoInlineEditor: View {
     @Bindable var todo: TodoItem
     let openFullEditor: () -> Void
 
+    @State private var showMore = false
+
+    /// Any of the folded fields already filled in?
+    private var hasExtras: Bool {
+        !todo.repeatJSON.isEmpty || todo.estimateMinutes != nil || todo.energy != nil || todo.place != nil
+            || todo.blockStart != nil || todo.projectID != nil || !todo.tagIDs.isEmpty
+    }
+
+    @ViewBuilder private var extraFields: some View {
+        TodoRepeatRow(todo: todo)
+        EstimateRow(todo: todo)
+        EnergyRow(todo: todo)
+        BlockRow(todo: todo)
+        TodoFieldRow {
+            Text("Project").font(.caption).foregroundStyle(.secondary)
+        } controls: {
+            Picker("", selection: Binding(get: { todo.projectID }, set: { todo.projectID = $0; model.save() })) {
+                Text("None").tag(String?.none)
+                ForEach(model.projects.filter { !$0.archived }) { Text($0.name).tag(Optional($0.id)) }
+            }
+            .labelsHidden()
+            .fixedSize()
+        }
+        TagToggles(selected: Binding(get: { todo.tagIDs }, set: { todo.tagIDs = $0; model.save() }))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             TextField("Title", text: $todo.title, axis: .vertical)
@@ -549,26 +575,27 @@ struct TodoInlineEditor: View {
             OptionalDateRow(label: "Due", icon: "flag", value: Binding(
                 get: { todo.dueDate },
                 set: { todo.dueDate = $0; model.save(); model.scheduleTodo(todo) }))
-            TodoRepeatRow(todo: todo)
-            EstimateRow(todo: todo)
-            EnergyRow(todo: todo)
-            BlockRow(todo: todo)
             OptionalDateRow(label: "Remind me", icon: "bell", value: Binding(
                 get: { todo.remindAt },
                 set: { todo.remindAt = $0; model.save(); model.scheduleTodo(todo) }))
 
-            TodoFieldRow {
-                Text("Project").font(.caption).foregroundStyle(.secondary)
-            } controls: {
-                Picker("", selection: Binding(get: { todo.projectID }, set: { todo.projectID = $0; model.save() })) {
-                    Text("None").tag(String?.none)
-                    ForEach(model.projects.filter { !$0.archived }) { Text($0.name).tag(Optional($0.id)) }
+            // In the narrow panel beside an email, the less-used fields fold away under "More"
+            // (it starts open when one of them is already set, so nothing you filled in is ever hidden).
+            if compact {
+                DisclosureGroup(isExpanded: $showMore) {
+                    VStack(alignment: .leading, spacing: 10) { extraFields }
+                        .padding(.top, 6)
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("More").font(.caption.bold())
+                        if !showMore {
+                            Text("Repeat, estimate, energy, calendar, project, tags").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
                 }
-                .labelsHidden()
-                .fixedSize()
+            } else {
+                extraFields
             }
-
-            TagToggles(selected: Binding(get: { todo.tagIDs }, set: { todo.tagIDs = $0; model.save() }))
 
             StepsEditor(todo: todo)
                 .padding(8)
@@ -607,6 +634,7 @@ struct TodoInlineEditor: View {
         }
         .frame(maxWidth: TodoLayout.maxWidth, alignment: .leading)
         .padding(compact ? 8 : 10)
+        .onAppear { if hasExtras { showMore = true } }
         .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
     }
 }
@@ -706,6 +734,7 @@ struct TodoDashboard: View {
     @State private var editing: TodoDraft?
     @State private var page: TodoPage = .open
     @State private var justCleared: Int?
+    @AppStorage("goodFitsFolded") private var fitsFolded = false
 
     enum TodoPage: Hashable { case open, completed, deleted }
 
@@ -714,6 +743,7 @@ struct TodoDashboard: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(title).font(.largeTitle.bold())
+                    DayPhaseIcon().font(.title2)
                     if page == .open {
                         Text("\(filtered.filter { !$0.done }.count) open").foregroundStyle(.secondary)
                             .pilotRollingNumber(filtered.filter { !$0.done }.count)
@@ -734,6 +764,7 @@ struct TodoDashboard: View {
                 if page == .open { openControls }
             }
             .padding(16)
+            .daySkyBackground(strength: 0.45)     // a light wash of the time of day behind the heading
 
             if let n = justCleared, page == .open {
                 HStack {
@@ -763,6 +794,13 @@ struct TodoDashboard: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)   // every tab starts at the top, even when empty
         .sheet(item: $editing) { TodoEditor(draft: $0) }
+        // "New to-do…" from the command bar.
+        .onChange(of: model.newTodoRequest, initial: true) {
+            guard model.newTodoRequest else { return }
+            model.newTodoRequest = false
+            var d = TodoDraft(title: ""); d.projectID = projectID; d.tagIDs = tagID.map { [$0] } ?? []
+            editing = d
+        }
     }
 
     private var completedCount: Int {
@@ -827,23 +865,46 @@ struct TodoDashboard: View {
         VStack(spacing: 0) {
             NeedsNewDateCard(items: late)
             if rest.isEmpty {
-                ContentUnavailableView(late.isEmpty ? "No to-dos here" : "Nothing else planned",
-                                       systemImage: "checkmark.seal",
-                                       description: Text(late.isEmpty ? "Add one above, or from any email with “Add to-do from this email”." : "Give the ones above a new date when you're ready."))
+                if late.isEmpty {
+                    PilotEmpty(title: "No to-dos here", symbol: "checklist", message: "Type one in the box above and press Return, use “Add to-do from this email” on any email, or press ⌘K and just type it.",
+                               tint: .purple, accent: "plus")
+                } else {
+                    PilotEmpty(title: "Nothing else planned", symbol: "checkmark.seal", message: "Give the ones above a new date when you're ready.", tint: .green)
+                }
             } else {
                 List {
                     // You said how you feel / where you are: the to-dos that suit that, first.
+                    // They're picks from the list below, so the section looks clearly different (a tinted card,
+                    // with a line saying why) and those to-dos get a small ⚡ in the full list.
                     let fits = Array(rest.filter { !$0.done && EnergyNow.shared.goodFit($0) }.prefix(6))
                     if !fits.isEmpty {
                         Section {
-                            ForEach(fits) { t in TodoRow(todo: t) { editing = TodoDraft(editing: t) } }
+                            if !fitsFolded {
+                                ForEach(fits) { t in
+                                    TodoRow(todo: t) { editing = TodoDraft(editing: t) }
+                                        .listRowBackground(
+                                            RoundedRectangle(cornerRadius: 8).fill(Color.mint.opacity(0.13))
+                                                .padding(.horizontal, 4).padding(.vertical, 1)
+                                        )
+                                }
+                            }
                         } header: {
-                            Label("Good fits right now", systemImage: "bolt.heart").foregroundStyle(.mint)
+                            GoodFitsHeader(count: fits.count, folded: $fitsFolded)
                         }
                     }
                     ForEach(groups, id: \.title) { g in
                         Section {
-                            ForEach(g.items) { t in TodoRow(todo: t) { editing = TodoDraft(editing: t) } }
+                            ForEach(g.items) { t in
+                                TodoRow(todo: t) { editing = TodoDraft(editing: t) }
+                                    .overlay(alignment: .topTrailing) {
+                                        if fits.contains(where: { $0.id == t.id }) && !fitsFolded {
+                                            Image(systemName: "bolt.heart.fill")
+                                                .font(.caption2).foregroundStyle(.mint)
+                                                .padding(.top, 4)
+                                                .help("Also in “Good fits right now” above")
+                                        }
+                                    }
+                            }
                         } header: {
                             HStack {
                                 if let c = g.color { Circle().fill(c).frame(width: 8, height: 8) }
@@ -979,5 +1040,41 @@ struct TodoFieldRow<Title: View, Controls: View>: View {
                     .padding(.leading, 20)
             }
         }
+    }
+}
+
+/// The heading of "Good fits right now": says what it's based on, so it's clear these are picks
+/// from the list below (not duplicates), and folds away if you'd rather not see them.
+struct GoodFitsHeader: View {
+    let count: Int
+    @Binding var folded: Bool
+    @State private var now = EnergyNow.shared
+
+    private var basis: String {
+        [now.level?.needs, now.place?.label].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "bolt.heart.fill")
+                .foregroundStyle(.white)
+                .font(.caption)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Color.mint.gradient))
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Good fits right now").font(.subheadline.bold()).foregroundStyle(.primary)
+                Text(basis.isEmpty ? "Picked from your list below" : "Picked from your list below for: \(basis)")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(folded ? "Show \(count)" : "Hide") { withPilotAnimation { folded.toggle() } }
+                .buttonStyle(.borderless).font(.caption)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.mint.opacity(0.10)))
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 2).fill(Color.mint).frame(width: 3).padding(.vertical, 4)
+        }
+        .textCase(nil)
     }
 }

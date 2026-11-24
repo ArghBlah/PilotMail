@@ -14,7 +14,7 @@ struct MailView: View {
     @AppStorage("showThreadTodos") private var showTodos = true
     // Column widths only change when you drag a divider, and are remembered between launches.
     @AppStorage("mailListWidth") private var listWidth: Double = 380
-    @AppStorage("todoPanelWidth") private var todoWidth: Double = 290
+    @AppStorage("todoPanelWidth") private var todoWidth: Double = 320
 
     // The narrowest each column can be and still read well. Below that, a whole column folds away.
     static let listMin: Double = 280
@@ -69,9 +69,13 @@ struct MailView: View {
                         } else if selected.count > 1 {
                             MultiSelection(conversations: selected) { selection = [] }
                         } else {
-                            ContentUnavailableView(model.accounts.isEmpty ? "Add a Google account to start" : "No conversation selected",
-                                                   systemImage: "envelope.open",
-                                                   description: Text("Tip: ⌘-click several conversations to merge them."))
+                            if model.accounts.isEmpty {
+                                PilotEmpty(title: "Add your first account", symbol: "envelope.open", message: "Pilot Mail works with Google and iCloud mail. Your mail stays in your account; to-dos and notes stay on this Mac.",
+                                           tint: .blue, accent: "plus", actionTitle: "Add a Google account…") { Task { await model.addAccount() } }
+                            } else {
+                                PilotEmpty(title: "Pick a conversation", symbol: "envelope.open", message: "Tip: ⌘-click several to merge them into one, or press ⌘K and type a name.",
+                                           tint: .blue, accent: "hand.point.up.left")
+                            }
                         }
                     }
                     .frame(minWidth: Self.threadMin, maxWidth: .infinity, maxHeight: .infinity)
@@ -107,14 +111,14 @@ struct MailView: View {
         }
         .onAppear(perform: takeFocus)
         .onChange(of: model.focusConversation) { takeFocus() }
+        .onChange(of: selection, initial: true) { model.mailSelection = selection }
     }
 
     @ViewBuilder private func todoPanel(_ selected: [Conversation]) -> some View {
         if selected.count == 1, let c = selected.first {
             ThreadTodos(conversation: c).id(c.id)
         } else {
-            ContentUnavailableView("To-dos", systemImage: "checklist",
-                                   description: Text("Open a conversation to see and add its to-dos."))
+            PilotEmpty(title: "To-dos", symbol: "checklist", message: "Open a conversation to see and add its to-dos.", tint: .purple)
         }
     }
 
@@ -187,8 +191,7 @@ struct MailList: View {
                 } else if !classic && model.mailFilter == .inbox && model.currentFolder == nil && model.searchResults == nil {
                     InboxZeroView()
                 } else {
-                    ContentUnavailableView(emptyText, systemImage: "sparkles")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    emptyTab
                 }
             } else {
                 List(selection: $selection) {
@@ -223,21 +226,41 @@ struct MailList: View {
         return parts.joined(separator: " · ")
     }
 
-    private var emptyText: String {
-        if let f = model.currentFolder { return "\(f.name) is empty" }
-        switch model.mailFilter {
-        case .inbox: return "Inbox zero. Nicely done."
-        case .today: return "Nothing needs you today"
-        case .setAside: return "Nothing set aside"
-        case .upcoming: return "No reminders coming up"
-        case .waiting: return "Not waiting on anyone. Right-click a conversation → Waiting for a Reply to track one."
-        case .newsletters: return "No newsletters in your inbox"
+    /// What an empty tab says, with a picture and (where it helps) one thing to do next.
+    @ViewBuilder private var emptyTab: some View {
+        if let f = model.currentFolder {
+            PilotEmpty(title: "\(f.name) is empty", symbol: "folder", tint: .secondary,
+                       actionTitle: "Back to the Inbox") { model.closeFolder() }
+        } else if model.searchResults != nil {
+            PilotEmpty(title: "Nothing found", symbol: "magnifyingglass", message: "Try fewer words, or OR between them. The search tips card shows everything search understands.", tint: .blue)
+        } else {
+            switch model.mailFilter {
+            case .inbox:
+                PilotEmpty(title: "Inbox zero", symbol: "checkmark.seal", message: "Nicely done.", tint: .green, accent: "sparkles")
+            case .today:
+                PilotEmpty(title: "Nothing needs you today", symbol: "sun.max", message: "No to-dos due and no reminders coming back today. A good day to get ahead (⌘2 for To-dos), or to rest.",
+                           tint: .orange, accent: "leaf")
+            case .setAside:
+                PilotEmpty(title: "Nothing set aside", symbol: "tray.full", message: "Press S on an email you need to deal with properly. It goes here, out of the way, until you're ready.",
+                           tint: .orange, accent: "hand.raised")
+            case .upcoming:
+                PilotEmpty(title: "No reminders coming up", symbol: "bell", message: "Press R on an email (or a number key for that many days) and it comes back to the Inbox when you need it.",
+                           tint: .indigo, accent: "clock")
+            case .waiting:
+                PilotEmpty(title: "Not waiting on anyone", symbol: "hourglass", message: "When you send a reply, tick “Track reply”, or right-click a conversation → Waiting for a Reply. Pilot Mail nudges you if it goes quiet.",
+                           tint: .teal, accent: "person.2")
+            case .newsletters:
+                PilotEmpty(title: "No newsletters in your inbox", symbol: "newspaper", message: "Newsletters are gathered here by sender, so you can read or unsubscribe in one place.",
+                           tint: .brown)
+            }
         }
     }
 
     /// Mail Pilot keys: Space complete · E archive · S set aside · R remind · 1–9 remind in N days · L list · F folder · T tags
     /// · U unread · ! spam · I inbox · Delete
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
+        // While the command bar is open, typing belongs to it: never let letters act on mail.
+        guard !model.commandBarOpen else { return .ignored }
         let all = sections.flatMap(\.items)
         let chosen = all.filter { selection.contains($0.id) }
         guard !chosen.isEmpty else { return .ignored }

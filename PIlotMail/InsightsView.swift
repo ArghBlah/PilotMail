@@ -125,104 +125,190 @@ struct InsightsView: View {
                     Picker("", selection: $period) { ForEach(Period.allCases) { Text($0.label).tag($0) } }
                         .pickerStyle(.segmented).labelsHidden().frame(width: 320)
                 }
-
-                // Headline numbers
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
-                    tile("\(completed.count)", "finished", "checkmark.circle.fill", .green)
-                    tile("\(created.count)", "added", "plus.circle.fill", .blue)
-                    tile("\(Int((completionRate * 100).rounded()))%", "of added are done", "percent", .purple)
-                    tile("\(streak)", streak == 1 ? "day streak" : "day streak", "flame.fill", .orange)
-                    tile("\(open.count)", "still open", "circle", .secondary)
-                    tile("\(overdue.count)", "overdue", "exclamationmark.triangle.fill", .red)
-                    tile("\(onTime.onTime)/\(onTime.onTime + onTime.late)", "finished on time", "clock.badge.checkmark", .teal)
-                    tile(medianDaysToFinish.map { $0 < 1 ? "<1" : String(format: "%.0f", $0) } ?? "–", "days to finish (typical)", "hourglass", .indigo)
-                }
-
-                card("Added vs. finished") {
-                    Chart(activity) { d in
-                        BarMark(x: .value("Date", d.day, unit: period == .week ? .day : .weekOfYear),
-                                y: .value("Count", d.count))
-                            .foregroundStyle(by: .value("Kind", d.kind))
-                            .position(by: .value("Kind", d.kind))
-                    }
-                    .chartForegroundStyleScale(["Added": Color.blue.opacity(0.6), "Finished": Color.green])
-                    .frame(height: 180)
-                    if let d = bestWeekday {
-                        Text("You finish the most on \(d)s.").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-
-                card("Your estimates") { EstimateInsights() }
-
-                HStack(alignment: .top, spacing: 14) {
-                    card("By project") { breakdownList(byProject) }
-                    card("By tag") {
-                        if byTag.isEmpty { Text("No tagged to-dos yet.").font(.caption).foregroundStyle(.secondary) }
-                        else { breakdownList(byTag) }
-                    }
-                }
-
-                HStack(alignment: .top, spacing: 14) {
-                    card("By priority") {
-                        ForEach(Priority.allCases.reversed()) { p in
-                            let made = created.filter { $0.priority == p }
-                            let rate = made.isEmpty ? 0 : Double(made.filter(\.done).count) / Double(made.count)
-                            HStack {
-                                Text(p.label).frame(width: 60, alignment: .leading)
-                                ProgressView(value: rate).tint(p == .high ? .red : p == .normal ? .accentColor : .gray)
-                                Text(made.isEmpty ? "–" : "\(Int(rate * 100))%").font(.caption).frame(width: 40, alignment: .trailing)
-                            }
-                        }
-                        Text("Share of to-dos added in this period that are done.").font(.caption2).foregroundStyle(.secondary)
-                    }
-                    card("Where to-dos come from") {
-                        ForEach(sources, id: \.0) { s in
-                            HStack { Text(s.0); Spacer(); Text("\(s.1)").monospacedDigit() }
-                        }
-                    }
-                }
-
-                card("Mailboxes") {
-                    if loadingMail { ProgressView().controlSize(.small) }
-                    ForEach(model.accounts) { a in
-                        let s = mail[a.email]
-                        HStack(alignment: .firstTextBaseline) {
-                            Circle().fill(Color(hex: a.colorHex)).frame(width: 8, height: 8)
-                            Text(a.email).lineLimit(1)
-                            Spacer()
-                            stat(s?.messages, "messages")
-                            stat(s?.threads, "conversations")
-                            stat(s?.inbox, "in inbox")
-                            stat(s?.inboxUnread, "unread")
-                        }
-                    }
-                    Divider()
-                    HStack {
-                        Text("Waiting for reminders: \(model.reminderThreads.count) · Set aside: \(model.setAsideThreads.count)")
-                        Spacer()
-                        Text("Saved on this Mac: \(MessageCache.sizeDescription())")
-                    }
-                    .font(.caption).foregroundStyle(.secondary)
-                    Text("Google doesn't share each mailbox's size in gigabytes with apps like this one, so these are message counts. You can see storage at one.google.com/storage.")
-                        .font(.caption2).foregroundStyle(.tertiary)
-                }
-
-                card("Calendar") {
-                    let cal = Calendar.current
-                    let week = cal.dateInterval(of: .weekOfYear, for: Date())!
-                    let thisWeek = model.events.filter { !$0.allDay && $0.start >= week.start && $0.start < week.end }
-                    let hours = thisWeek.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) } / 3600
-                    HStack {
-                        Text("This week: \(thisWeek.count) events, \(String(format: "%.1f", hours)) hours booked")
-                        Spacer()
-                        Text("Events ticked off: \(model.completedEvents.count)")
-                    }
-                    .font(.callout)
-                }
+                if tiles { tileLayout } else { listLayout }
             }
             .padding(20)
         }
         .task { await loadMailStats() }
+    }
+
+    @AppStorage(DashboardTiles.key) private var tiles = false
+
+    /// The usual layout: headline numbers, then cards stacked down the page.
+    @ViewBuilder private var listLayout: some View {
+        headlineNumbers
+        card("Added vs. finished") { activityChart }
+        card("Your estimates") { EstimateInsights() }
+        HStack(alignment: .top, spacing: 14) {
+            card("By project") { projectBreakdown }
+            card("By tag") { tagBreakdown }
+        }
+        HStack(alignment: .top, spacing: 14) {
+            card("By priority") { priorityBreakdown }
+            card("Where to-dos come from") { sourcesList }
+        }
+        card("Mailboxes") { mailboxes }
+        card("Calendar") { calendarNumbers }
+    }
+
+    /// Tiles: a dashboard grid. The four numbers that matter most are big, everything else is a tile
+    /// you can take in at a glance, and the chart spans the width.
+    @ViewBuilder private var tileLayout: some View {
+        Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+            GridRow {
+                bigTile("\(completed.count)", "finished", "checkmark.circle.fill", .green)
+                bigTile("\(streak)", "day streak", "flame.fill", .orange)
+                bigTile("\(overdue.count)", "overdue", "exclamationmark.triangle.fill", overdue.isEmpty ? .gray : .red)
+                bigTile("\(Int((completionRate * 100).rounded()))%", "of added are done", "percent", .purple)
+            }
+            GridRow {
+                DashTile(title: "Added vs. finished", symbol: "chart.bar.fill", tint: .blue) { activityChart }
+                    .gridCellColumns(3)
+                DashTile(title: "At a glance", symbol: "sparkles", tint: .indigo) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        miniStat("\(created.count)", "added")
+                        miniStat("\(open.count)", "still open")
+                        miniStat("\(onTime.onTime)/\(onTime.onTime + onTime.late)", "on time")
+                        miniStat(medianDaysToFinish.map { $0 < 1 ? "<1" : String(format: "%.0f", $0) } ?? "–", "days to finish")
+                    }
+                }
+            }
+            GridRow {
+                DashTile(title: "By project", symbol: "folder.fill", tint: .teal) { projectBreakdown }.gridCellColumns(2)
+                DashTile(title: "By tag", symbol: "tag.fill", tint: .pink) { tagBreakdown }.gridCellColumns(2)
+            }
+            GridRow {
+                DashTile(title: "Your estimates", symbol: "hourglass", tint: .purple) { EstimateInsights() }.gridCellColumns(2)
+                DashTile(title: "By priority", symbol: "flag.fill", tint: .red) { priorityBreakdown }
+                DashTile(title: "Where to-dos come from", symbol: "tray.and.arrow.down.fill", tint: .blue) { sourcesList }
+            }
+            GridRow {
+                DashTile(title: "Mailboxes", symbol: "envelope.fill", tint: .blue) { mailboxes }.gridCellColumns(3)
+                DashTile(title: "Calendar", symbol: "calendar", tint: .orange) { calendarNumbers }
+            }
+        }
+    }
+
+    private func bigTile(_ value: String, _ label: String, _ icon: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Image(systemName: icon).font(.title3).foregroundStyle(color)
+            Text(value).font(.system(size: 34, weight: .bold, design: .rounded)).monospacedDigit()
+                .pilotRollingNumber(value)
+            Text(label).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(LinearGradient(colors: [color.opacity(0.18), color.opacity(0.05)], startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(color.opacity(0.18)))
+    }
+
+    private func miniStat(_ value: String, _ label: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(value).font(.headline).monospacedDigit()
+            Text(label).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: Pieces (shared by both layouts)
+
+    private var headlineNumbers: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
+            tile("\(completed.count)", "finished", "checkmark.circle.fill", .green)
+            tile("\(created.count)", "added", "plus.circle.fill", .blue)
+            tile("\(Int((completionRate * 100).rounded()))%", "of added are done", "percent", .purple)
+            tile("\(streak)", "day streak", "flame.fill", .orange)
+            tile("\(open.count)", "still open", "circle", .secondary)
+            tile("\(overdue.count)", "overdue", "exclamationmark.triangle.fill", .red)
+            tile("\(onTime.onTime)/\(onTime.onTime + onTime.late)", "finished on time", "clock.badge.checkmark", .teal)
+            tile(medianDaysToFinish.map { $0 < 1 ? "<1" : String(format: "%.0f", $0) } ?? "–", "days to finish (typical)", "hourglass", .indigo)
+        }
+    }
+
+    @ViewBuilder private var activityChart: some View {
+        Chart(activity) { d in
+            BarMark(x: .value("Date", d.day, unit: period == .week ? .day : .weekOfYear),
+                    y: .value("Count", d.count))
+                .foregroundStyle(by: .value("Kind", d.kind))
+                .position(by: .value("Kind", d.kind))
+        }
+        .chartForegroundStyleScale(["Added": Color.blue.opacity(0.6), "Finished": Color.green])
+        .frame(height: 180)
+        if let d = bestWeekday {
+            Text("You finish the most on \(d)s.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var projectBreakdown: some View { breakdownList(byProject) }
+
+    @ViewBuilder private var tagBreakdown: some View {
+        if byTag.isEmpty { Text("No tagged to-dos yet.").font(.caption).foregroundStyle(.secondary) }
+        else { breakdownList(byTag) }
+    }
+
+    @ViewBuilder private var priorityBreakdown: some View {
+        ForEach(Priority.allCases.reversed()) { p in
+            let made = created.filter { $0.priority == p }
+            let rate = made.isEmpty ? 0 : Double(made.filter(\.done).count) / Double(made.count)
+            HStack {
+                Text(p.label).frame(width: 60, alignment: .leading)
+                ProgressView(value: rate).tint(p == .high ? .red : p == .normal ? .accentColor : .gray)
+                Text(made.isEmpty ? "–" : "\(Int(rate * 100))%").font(.caption).frame(width: 40, alignment: .trailing)
+            }
+        }
+        Text("Share of to-dos added in this period that are done.").font(.caption2).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private var sourcesList: some View {
+        ForEach(sources, id: \.0) { s in
+            HStack { Text(s.0); Spacer(); Text("\(s.1)").monospacedDigit() }
+        }
+    }
+
+    @ViewBuilder private var mailboxes: some View {
+        if loadingMail { ProgressView().controlSize(.small) }
+        ForEach(model.accounts) { a in
+            let s = mail[a.email]
+            HStack(alignment: .firstTextBaseline) {
+                Circle().fill(Color(hex: a.colorHex)).frame(width: 8, height: 8)
+                Text(a.email).lineLimit(1)
+                Spacer()
+                stat(s?.messages, "messages")
+                stat(s?.threads, "conversations")
+                stat(s?.inbox, "in inbox")
+                stat(s?.inboxUnread, "unread")
+            }
+        }
+        Divider()
+        HStack {
+            Text("Waiting for reminders: \(model.reminderThreads.count) · Set aside: \(model.setAsideThreads.count)")
+            Spacer()
+            Text("Saved on this Mac: \(MessageCache.sizeDescription())")
+        }
+        .font(.caption).foregroundStyle(.secondary)
+        Text("Google doesn't share each mailbox's size in gigabytes with apps like this one, so these are message counts. You can see storage at one.google.com/storage.")
+            .font(.caption2).foregroundStyle(.tertiary)
+    }
+
+    @ViewBuilder private var calendarNumbers: some View {
+        let cal = Calendar.current
+        let week = cal.dateInterval(of: .weekOfYear, for: Date()) ?? DateInterval(start: Date(), duration: 7 * 86400)
+        let thisWeek = model.events.filter { !$0.allDay && $0.start >= week.start && $0.start < week.end }
+        let hours = thisWeek.reduce(0.0) { $0 + $1.end.timeIntervalSince($1.start) } / 3600
+        if tiles {
+            VStack(alignment: .leading, spacing: 6) {
+                miniStat("\(thisWeek.count)", "events this week")
+                miniStat(String(format: "%.1f", hours), "hours booked")
+                miniStat("\(model.completedEvents.count)", "ticked off")
+            }
+        } else {
+            HStack {
+                Text("This week: \(thisWeek.count) events, \(String(format: "%.1f", hours)) hours booked")
+                Spacer()
+                Text("Events ticked off: \(model.completedEvents.count)")
+            }
+            .font(.callout)
+        }
     }
 
     private func tile(_ value: String, _ label: String, _ icon: String, _ color: Color) -> some View {
