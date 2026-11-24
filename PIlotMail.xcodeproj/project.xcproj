@@ -11,6 +11,8 @@
     ],
   },
   "files": [
+    { "path": "LaunchCache.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
+    { "path": "SwipeActions.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "AppleCalendar.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "ArchiveView.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "kind": "folder", "path": "PIlotMail", "target-membership": [ "PIlotMail" ] },

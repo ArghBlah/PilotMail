@@ -85,6 +85,7 @@ final class DayRhythm {
         checkIns()
         if warningsOn { transitionWarnings() }
         RoutineStore.shared.tick(model: AppModel.shared)
+        EnergyNow.shared.newDayCheck()
     }
 
     /// The most recent time a check-in was due (today's if its time has passed, otherwise the day before),
@@ -348,6 +349,14 @@ struct MorningCheckIn: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    DayBriefCard(kind: .morning)
+
+                    // How you feel (it reorders the picks below)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("How's your energy this morning?", systemImage: "bolt").font(.headline)
+                        EnergyBar()
+                    }
+
                     // Calendar
                     VStack(alignment: .leading, spacing: 6) {
                         Label(todayEvents.isEmpty ? "Nothing on your calendar today" :
@@ -396,6 +405,7 @@ struct MorningCheckIn: View {
                                     Image(systemName: on ? "sun.max.fill" : "circle").foregroundStyle(on ? .orange : .secondary)
                                     Text(t.title).lineLimit(1)
                                     Spacer()
+                                    if let p = model.plannedMinutes(t) { Text("~\(estimateText(p))").font(.caption).foregroundStyle(.purple) }
                                     if let d = t.dueDate { Text(model.dayTitle(d)).font(.caption).foregroundStyle(.secondary) }
                                 }
                                 .contentShape(Rectangle())
@@ -416,6 +426,8 @@ struct MorningCheckIn: View {
                                 }
                         }
                         .font(.callout)
+                        DayFitBanner().clipShape(RoundedRectangle(cornerRadius: 8))
+                        StalledProjectsCard(compact: true).clipShape(RoundedRectangle(cornerRadius: 8))
                     }
                 }
             }
@@ -459,6 +471,7 @@ struct EveningCheckIn: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    DayBriefCard(kind: .evening, day: day)
                     DoneTodayList(day: day)
 
                     if !unfinished.isEmpty {

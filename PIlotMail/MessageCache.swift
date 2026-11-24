@@ -19,7 +19,11 @@ enum MessageCache {
         return folder.appendingPathComponent(safe + ".json")
     }
 
+    /// Saving happens in order on one background queue, so the screen never waits for the disk.
+    private static let writer = DispatchQueue(label: "PilotMail.messageCache", qos: .utility)
+
     static func load(_ key: String) -> [MailMessage]? {
+        writer.sync {}                       // a save still in progress finishes first
         let url = file(key)
         guard let data = try? Data(contentsOf: url) else { return nil }
         // Touch it, so conversations you open often aren't cleaned up.
@@ -28,14 +32,18 @@ enum MessageCache {
     }
 
     static func save(_ key: String, _ messages: [MailMessage]) {
-        var copy = messages
-        for i in copy.indices { copy[i].inlineData = [:] }   // images are fetched again when needed
-        guard let data = try? JSONEncoder().encode(copy) else { return }
-        try? data.write(to: file(key), options: .atomic)
+        let url = file(key)
+        writer.async {
+            var copy = messages
+            for i in copy.indices { copy[i].inlineData = [:] }   // images are fetched again when needed
+            guard let data = try? JSONEncoder().encode(copy) else { return }
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     static func remove(_ key: String) {
-        try? FileManager.default.removeItem(at: file(key))
+        let url = file(key)
+        writer.async { try? FileManager.default.removeItem(at: url) }
     }
 
     /// How much space the cache uses, for Settings.
@@ -46,12 +54,15 @@ enum MessageCache {
     }
 
     static func clearAll() {
+        writer.sync {}
+        LaunchCache.clear()
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         for f in files { try? FileManager.default.removeItem(at: f) }
     }
 
     static func exists(_ key: String) -> Bool {
-        FileManager.default.fileExists(atPath: file(key).path)
+        writer.sync {}
+        return FileManager.default.fileExists(atPath: file(key).path)
     }
 
     /// Deletes copies not opened in 90 days, and the oldest ones if there are too many.

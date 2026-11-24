@@ -247,6 +247,7 @@ extension AppModel {
             s += [0, 12, 40][t.priorityRaw.clamped(0, 2)]
             if !t.resumeNote.isEmpty { s += 15 }     // you were in the middle of it
             if DayRhythm.shared.isPicked(t.id) { s += 150 }   // you picked it for today
+            s += EnergyNow.shared.score(t)             // suits how you feel and where you are
             s += min(10, now.timeIntervalSince(t.createdAt) / 86_400)   // slowly rises with age
             return s
         }
@@ -272,8 +273,13 @@ extension AppModel {
     /// The next timed event today or later.
     var nextEvent: CalEvent? {
         let now = Date()
-        return events.filter { !$0.allDay && $0.start > now && !isCompleted($0) && !RoutineStore.shared.isRoutine($0) }
-            .min { $0.start < $1.start }
+        // `events` is kept in start-time order, so jump straight past everything that has already started.
+        var lo = 0, hi = events.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if events[mid].start > now { hi = mid } else { lo = mid + 1 }
+        }
+        return events[lo...].first { !$0.allDay && !isCompleted($0) && !RoutineStore.shared.isRoutine($0) }
     }
 
     /// The event happening right now, if any.

@@ -14,14 +14,34 @@ struct ThreadView: View {
     @State private var todoDraft: TodoDraft?
     @State private var editingTitle = false
     @State private var title = ""
+    @State private var calmOpen = false
+    @State private var revealed = false          // a "hard one" shows its messages once you choose
+    @State private var heavy = false             // looks like a heavy email: offer calm view
+    @State private var calm = CalmRead.shared
 
     var body: some View {
+        let gated = calm.isHard(conversation) && !revealed
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     header
+                    CalmThreadBanner(conversation: conversation, messages: messages)
                     if loading { ProgressView().frame(maxWidth: .infinity).padding() }
-                    ForEach(messages) { m in
+                    if gated && !loading {
+                        CalmGate(openCalm: { calmOpen = true }, showOriginal: { revealed = true })
+                    } else {
+                        if heavy && !calm.isHard(conversation) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "leaf").foregroundStyle(.green)
+                                Text("This one might feel heavy. Calm view can read it for you first.")
+                                Spacer(minLength: 0)
+                                Button("Open in calm view") { calmOpen = true }.controlSize(.small)
+                            }
+                            .font(.callout)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(Color.green.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        ForEach(messages) { m in
                         MessageCard(message: m,
                                     expanded: expanded.contains(m.id),
                                     registry: registry,
@@ -30,6 +50,7 @@ struct ThreadView: View {
                                     forward: { openWindow(value: ComposeDraft.forward(m, me: m.account)) },
                                     addTodo: { Task { await makeTodo(from: m) } },
                                     toggleUnread: { Task { await toggleUnread(m) } })
+                        }
                     }
                 }
                 .padding(16)
@@ -43,8 +64,22 @@ struct ThreadView: View {
             title = conversation.title
             messages = await model.loadMessages(conversation)
             loading = false
+            // Swiped "To-do" on this conversation: start the new to-do right away.
+            if model.pendingNewTodo == conversation.id, let last = messages.last {
+                model.pendingNewTodo = nil
+                await makeTodo(from: last)
+            }
+            heavy = CalmRead.seemsHeavy(conversation, messages) && !conversation.threads.contains { !$0.unsubscribe.isEmpty }
             // Open the newest message, plus any unread ones.
             expanded = Set(messages.suffix(1).map(\.id) + messages.filter(\.unread).map(\.id))
+            // From a search: also open every message containing what you searched for, so the highlights are visible.
+            if model.searchResults != nil, !model.highlightTerms.isEmpty {
+                let terms = model.highlightTerms
+                for m in messages {
+                    let text = MIME.plainText(m.html) + " " + m.subject
+                    if terms.contains(where: { text.localizedCaseInsensitiveContains($0) }) { expanded.insert(m.id) }
+                }
+            }
             // Counts as read only after 5 seconds on screen (cancelled if you click away first).
             await model.markReadAfterViewing(conversation)
             if !Task.isCancelled && !model.keepUnread.contains(conversation.id) {
@@ -53,6 +88,16 @@ struct ThreadView: View {
         }
         .sheet(item: $todoDraft) { draft in
             TodoEditor(draft: draft)
+        }
+        .onChange(of: model.pendingNewTodo) {
+            // Already open when you swiped "To-do" on it.
+            if model.pendingNewTodo == conversation.id, !loading, let last = messages.last {
+                model.pendingNewTodo = nil
+                Task { await makeTodo(from: last) }
+            }
+        }
+        .sheet(isPresented: $calmOpen) {
+            CalmReadView(conversation: conversation, messages: messages, showOriginal: { revealed = true })
         }
     }
 
@@ -72,20 +117,27 @@ struct ThreadView: View {
                 }
                 Spacer()
                 // Quick mail actions, like a traditional mail app.
-                HStack(spacing: 2) {
-                    Button { Task { await model.archive(conversation) } } label: { Image(systemName: "archivebox") }
-                        .help("Archive (E)")
-                    Button { Task { await model.spam(conversation) } } label: { Image(systemName: "xmark.octagon") }
-                        .help("Report spam (!)")
-                    Button { Task { await model.delete(conversation) } } label: { Image(systemName: "trash") }
-                        .help("Delete (⌫)")
-                    Button { Task { await model.setUnread(conversation, true) } } label: { Image(systemName: "envelope.badge") }
-                        .help("Mark as unread (U)")
-                    Button { Task { await model.moveToInbox(conversation) } } label: { Image(systemName: "tray") }
-                        .help("Move to Inbox (I)")
+                HStack(spacing: 4) {
+                    Group {
+                        Button { calmOpen = true } label: { Image(systemName: "leaf") }
+                            .help("Calm view: the gist in plain words, what they're asking, and one tiny first step")
+                            .disabled(messages.isEmpty)
+                        Button { Task { await model.archive(conversation) } } label: { Image(systemName: "archivebox") }
+                            .help("Archive (E)")
+                        Button { Task { await model.spam(conversation) } } label: { Image(systemName: "xmark.octagon") }
+                            .help("Report spam (!)")
+                        Button { Task { await model.delete(conversation) } } label: { Image(systemName: "trash") }
+                            .help("Delete (⌫)")
+                        Button { Task { await model.setUnread(conversation, true) } } label: { Image(systemName: "envelope.badge") }
+                            .help("Mark as unread (U)")
+                        Button { Task { await model.moveToInbox(conversation) } } label: { Image(systemName: "tray") }
+                            .help("Move to Inbox (I)")
+                    }
+                    .font(.system(size: 15, weight: .medium))
+                    .imageScale(.large)
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(.large)
             }
             Text("\(conversation.messageCount) message\(conversation.messageCount == 1 ? "" : "s") · \(conversation.participants.joined(separator: ", "))")
                 .font(.callout).foregroundStyle(.secondary)
@@ -192,7 +244,9 @@ struct MessageCard: View {
                     }
                 }
                 MessageWebView(messageID: message.id, html: message.html, allowRemote: allowRemote,
-                               inline: inlineData, height: $height, registry: registry)
+                               inline: inlineData,
+                               highlight: model.searchResults == nil ? [] : model.highlightTerms,
+                               height: $height, registry: registry)
                     .frame(height: height)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
 

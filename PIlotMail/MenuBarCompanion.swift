@@ -1,7 +1,8 @@
 import SwiftUI
 import AppKit
 
-/// A clock that ticks once a second, for the menu bar label.
+/// A clock for the menu bar label. It ticks every second only while a focus timer is showing;
+/// otherwise every 15 seconds is plenty for "Meeting in 5 min", and the app stays asleep in between.
 @MainActor @Observable
 final class MenuClock {
     static let shared = MenuClock()
@@ -10,7 +11,9 @@ final class MenuClock {
         Task { [weak self] in
             while true {
                 try? await Task.sleep(for: .seconds(1))
-                self?.now = Date()
+                guard let self else { return }
+                let t = Date()
+                if PilotFocus.shared.isActive || t.timeIntervalSince(self.now) >= 15 { self.now = t }
             }
         }
     }
@@ -24,7 +27,8 @@ struct MenuBarLabel: View {
 
     // One Text with the icon inside it: the menu bar shows that reliably.
     var body: some View {
-        let now = clockSource.now
+        let _ = clockSource.now      // redraws when the clock ticks
+        let now = Date()             // (always the real time, even between ticks)
         if focus.isActive {
             let icon = Image(systemName: focus.phase.isBreak ? "cup.and.saucer.fill" : (focus.isRunning ? "timer" : "pause.circle"))
             Text("\(icon) \(clock(focus.remaining(at: now)))").monospacedDigit()
@@ -56,6 +60,8 @@ struct CompanionView: View {
                 Text("✓ \(model.doneToday.count) · \(duration(focus.focusedToday)) focused")
                     .font(.caption).foregroundStyle(.secondary)
             }
+
+            EnergyBar(compact: true)
 
             // Now / next
             TimelineView(.periodic(from: .now, by: 30)) { ctx in

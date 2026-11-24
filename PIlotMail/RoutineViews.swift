@@ -475,10 +475,9 @@ struct TodoRepeatRow: View {
     @State private var draft = RepeatRule()
 
     var body: some View {
-        HStack(spacing: 8) {
+        TodoFieldRow {
             Label("Repeat", systemImage: "repeat")
-                .padding(.leading, 20)   // lines up with the Due / Remind me labels (after their checkboxes)
-                .frame(width: TodoLayout.labelWidth, alignment: .leading)
+        } controls: {
             Menu(todo.repeatRule?.summary ?? "Never") {
                 Button("Never") { set(nil) }
                 Divider()
@@ -493,7 +492,6 @@ struct TodoRepeatRow: View {
                 Button("Custom…") { draft = todo.repeatRule ?? .weekly([weekday]); custom = true }
             }
             .fixedSize()
-            Spacer(minLength: 0)
         }
         .sheet(isPresented: $custom) {
             VStack(alignment: .leading, spacing: 14) {
@@ -527,11 +525,18 @@ struct TodoRepeatRow: View {
 struct WrapLayout: Layout {
     var spacing: CGFloat = 6
 
+    /// Its natural size, but never wider than the row (long text wraps instead of being cut off).
+    private func fit(_ s: LayoutSubview, _ width: CGFloat) -> CGSize {
+        let natural = s.sizeThatFits(.unspecified)
+        guard width.isFinite, natural.width > width else { return natural }
+        return s.sizeThatFits(ProposedViewSize(width: width, height: nil))
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxW = proposal.width ?? .infinity
         var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, widest: CGFloat = 0
         for s in subviews {
-            let size = s.sizeThatFits(.unspecified)
+            let size = fit(s, maxW)
             if x > 0 && x + size.width > maxW { y += rowH + spacing; x = 0; rowH = 0 }
             x += size.width + spacing
             rowH = max(rowH, size.height)
@@ -543,7 +548,7 @@ struct WrapLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
         for s in subviews {
-            let size = s.sizeThatFits(.unspecified)
+            let size = fit(s, bounds.width)
             if x > bounds.minX && x + size.width > bounds.maxX { y += rowH + spacing; x = bounds.minX; rowH = 0 }
             s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
             x += size.width + spacing

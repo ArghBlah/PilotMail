@@ -1,11 +1,13 @@
 import Foundation
 import SwiftUI
+import AppKit
 import SwiftData
 import AuthenticationServices
 
 enum AppMode: Hashable { case mail, todos, calendar, routines }
 enum MailFilter: String, CaseIterable, Identifiable {
-    case inbox = "Inbox", today = "Today", setAside = "Set Aside", upcoming = "Upcoming"
+    case inbox = "Inbox", today = "Today", setAside = "Set Aside", upcoming = "Upcoming",
+         waiting = "Waiting On", newsletters = "Newsletters"
     var id: String { rawValue }
 }
 enum MailSort: String, CaseIterable, Identifiable {
@@ -14,9 +16,10 @@ enum MailSort: String, CaseIterable, Identifiable {
 }
 
 struct ConversationSection: Identifiable {
-    var id: String { title }
+    var id: String { newsletterSender ?? title }
     let title: String
     let items: [Conversation]
+    var newsletterSender: String? = nil   // set on the Newsletters tab: whose mail this section holds
 }
 
 @MainActor
@@ -33,8 +36,10 @@ final class AppModel {
     var inboxThreads: [MailThread] = []
     var reminderThreads: [MailThread] = []
     var setAsideThreads: [MailThread] = []
+    var sentThreads: [MailThread] = []                 // recent Sent conversations, for Waiting On
     var searchResults: [MailThread]?
     var searchText = ""
+    var highlightTerms: [String] = []                  // words from your search, highlighted in the emails found
     var isSearching = false
     var messageCache: [String: [MailMessage]] = [:]   // keyed by "account|threadID"
     var labels: [String: [GLabel]] = [:]               // per account, for the Folder button
@@ -94,6 +99,7 @@ final class AppModel {
     var mode: AppMode = .mail
     /// Set this to jump to a conversation in the Mail view (e.g. from a to-do).
     var focusConversation: String?
+    var pendingNewTodo: String?                         // a conversation swiped "To-do": its view opens the new to-do window
     /// Set right after adding an account, to ask how much mail to download.
     var askDownloadFor: String?
 
@@ -105,6 +111,14 @@ final class AppModel {
     var context: ModelContext?
     private var timer: Timer?
     private var tick = 0
+    @ObservationIgnored private var foldersLoadedAt: Date?
+    @ObservationIgnored var wakingReminders = false       // so two checks never bring the same reminder back twice
+    // Opened conversations kept in memory (the rest stay on disk), most recent last.
+    @ObservationIgnored private var cacheOrder: [String] = []
+    private let cacheLimit = 80
+    // Inline pictures already downloaded, so reopening an email doesn't fetch them again.
+    @ObservationIgnored private var inlineImages: [String: [String: Data]] = [:]
+    @ObservationIgnored private var inlineOrder: [String] = []
 
     // MARK: - Startup
 
@@ -116,11 +130,35 @@ final class AppModel {
            let saved = try? JSONDecoder().decode([Account].self, from: data) {
             accounts = saved
         }
-        for a in accounts { connect(a) }
-        Notifier.requestPermission()
-        Task.detached(priority: .background) { MessageCache.prune(keepDownloads: true) }
+        for a in accounts {
+            connect(a)
+            if folders[a.email] == nil { folders[a.email] = defaultFolders(a.email) }
+        }
+        // Launch happens in stages, most-used first:
+        // 1. Right away: the inbox and calendar exactly as you last saw them (saved on this Mac).
+        showLaunchSnapshot()
         Outgoing.shared.start(model: self)
+        // 2. Fresh inboxes and calendars, every account at once (see refresh).
         Task { await refresh() }
+        // 3. Housekeeping that can wait until you're settled in.
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            Notifier.requestPermission()
+            try? await Task.sleep(for: .seconds(25))
+            Task.detached(priority: .background) { MessageCache.prune(keepDownloads: true) }
+            ContactBook.shared.harvest(self)
+        }
+        // After the Mac wakes, check straight away instead of waiting for the next timer.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(5))     // give Wi-Fi a moment to reconnect
+                await AppModel.shared.refresh()
+            }
+        }
+        // Save what's on screen when you quit, so the next launch opens on it.
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { AppModel.shared.saveLaunchSnapshot(waitUntilWritten: true) }
+        }
         // Every minute: bring back due reminders. Every 2 minutes: check for new mail.
         // Every 10 minutes: full refresh (calendar, folders, reminder lists).
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
@@ -128,6 +166,7 @@ final class AppModel {
                 guard let self else { return }
                 self.tick += 1
                 let woke = await self.wakeReminders()
+                CalmMail.shared.tick(self)      // batched delivery happens here when a delivery time passes
                 if woke || self.tick % 10 == 0 { await self.refresh() }
                 else if self.tick % 2 == 0 { await self.checkMail() }
             }
@@ -192,6 +231,7 @@ final class AppModel {
         inboxThreads.removeAll { $0.account == email }
         reminderThreads.removeAll { $0.account == email }
         setAsideThreads.removeAll { $0.account == email }
+        sentThreads.removeAll { $0.account == email }
         events.removeAll { $0.account == email }
         calendars[email] = nil
     }
@@ -240,59 +280,33 @@ final class AppModel {
 
     // MARK: - Loading from Google
 
+    /// Loads everything, most-used first:
+    /// 1. Inboxes and calendars, every account at the same time. Each inbox shows the moment it arrives.
+    /// 2. The Reminder and Set Aside lists (Upcoming, Set Aside and Today).
+    /// 3. A little later, in the background: folders, Sent, routine spotting, then downloading the newest emails.
+    /// An account that can't be reached keeps showing what it had, instead of going blank.
     func refresh() async {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
+        let first = lastChecked == nil          // the first load since launch
         await wakeReminders()
 
-        var inbox: [MailThread] = [], waiting: [MailThread] = [], aside: [MailThread] = []
-        var newEvents: [CalEvent] = []
-        var problems: [String] = []
-        let from = Calendar.current.startOfDay(for: Date())
-        let to = Calendar.current.date(byAdding: .month, value: cascadeMonths, to: from)!
+        let range = eventRange
+        async let calendarProblems = loadCalendars(from: range.from, to: range.to)
+        let before = Set(inboxThreads.map { "\($0.id)#\($0.messageCount)" })
+        var problems = await loadInboxes()
+        // (At launch, mail that came in while the app was closed doesn't set off VIP alerts all at once.)
+        CalmMail.shared.mailArrived(self, before: first ? [] : before)
+        problems += await loadSavedLists()
+        problems += await calendarProblems
 
-        for a in accounts {
-            guard let gmail = mail(a.email) else { continue }
-            // Folders load first and on their own, so a problem elsewhere can't leave the list empty.
-            await loadFolders(a.email)
-            do {
-                let reminderID = try await systemLabel(Config.reminderLabelName, for: a.email)
-                let asideID = try await systemLabel(Config.setAsideLabelName, for: a.email)
-                inbox += try await gmail.threads(labelID: "INBOX", query: nil, max: Config.inboxPageSize)
-                waiting += try await gmail.threads(labelID: reminderID, query: nil, max: 100)
-                aside += try await gmail.threads(labelID: asideID, query: nil, max: 100)
-            } catch {
-                problems.append("\(a.email) mail: \(error.localizedDescription)")
-            }
-            // Calendars come from Google accounts. (iCloud calendars show through Apple Calendar.)
-            guard let c = clients[a.email] else { continue }
-            do {
-                let cal = CalendarAPI(client: c)
-                let cals = try await cal.calendars()
-                calendars[a.email] = cals
-                for entry in cals where !hiddenCalendars.contains("\(a.email)|\(entry.id)") {
-                    newEvents += (try? await cal.events(in: entry, from: from, to: to)) ?? []
-                }
-            } catch {
-                problems.append("\(a.email) calendar: \(error.localizedDescription)")
-            }
-        }
-        inboxThreads = inbox
-        reminderThreads = waiting
-        setAsideThreads = aside
-        newEvents += await loadAppleEvents(from: from, to: to)
-        events = newEvents.sorted { $0.start < $1.start }
-        // Spot repeating events that are routines, and learn the rules behind the ones already moved.
-        Task {
-            await RoutineStore.shared.loadAllRules(model: self)
-            await RoutineStore.shared.detect(model: self)
-        }
         lastChecked = Date()
         errorMessage = problems.isEmpty ? nil : problems.joined(separator: "\n")
         if !searchText.isEmpty { await runSearch() }
-        Task { await prefetchMessages() }
         if let f = currentFolder { await openFolder(f) }
+        saveLaunchSnapshot()
+        Task { await backgroundRefresh(first: first) }
     }
 
     /// Quick check for new mail: just the inboxes (and the open folder). Used by the Check Mail button.
@@ -301,23 +315,185 @@ final class AppModel {
         isCheckingMail = true
         defer { isCheckingMail = false }
         await wakeReminders()
-        var inbox: [MailThread] = []
-        var problems: [String] = []
-        for a in accounts {
-            guard let svc = mail(a.email) else { continue }
-            do { inbox += try await svc.threads(labelID: "INBOX", query: nil, max: Config.inboxPageSize) }
-            catch { problems.append("\(a.email): \(error.localizedDescription)") }
-        }
-        // New messages in an open conversation should show up when it's reopened.
-        let changed = Set(inbox.filter { new in
-            !inboxThreads.contains { $0.id == new.id && $0.messageCount == new.messageCount }
-        }.map(\.id))
-        for key in changed { messageCache[key] = nil }
-        if !changed.isEmpty { Task { await prefetchMessages() } }
-        inboxThreads = inbox
+        let before = Set(inboxThreads.map { "\($0.id)#\($0.messageCount)" })
+        let problems = await loadInboxes()
+        CalmMail.shared.mailArrived(self, before: before)
         lastChecked = Date()
         if !problems.isEmpty { errorMessage = problems.joined(separator: "\n") }
+        if Set(inboxThreads.map { "\($0.id)#\($0.messageCount)" }) != before {
+            saveLaunchSnapshot()
+            Task { await prefetchMessages() }
+        }
         if let f = currentFolder { await openFolder(f) }
+    }
+
+    /// From the start of last month (so the month view can show recent weeks) to a few months ahead.
+    private var eventRange: (from: Date, to: Date) {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let thisMonth = cal.date(from: cal.dateComponents([.year, .month], from: today)) ?? today
+        let from = cal.date(byAdding: .month, value: -1, to: thisMonth) ?? today
+        let to = cal.date(byAdding: .month, value: max(cascadeMonths, 3), to: today) ?? today.addingTimeInterval(90 * 86400)
+        return (from, to)
+    }
+
+    /// Every account's inbox at once. Returns any problems.
+    private func loadInboxes() async -> [String] {
+        let emails = accounts.map(\.email)
+        return await withTaskGroup(of: String?.self) { group in
+            for e in emails { group.addTask { await self.loadInbox(e) } }
+            var problems: [String] = []
+            for await p in group { if let p { problems.append(p) } }
+            return problems
+        }
+    }
+
+    /// One account's inbox, shown as soon as it arrives (the other accounts don't hold it up).
+    private func loadInbox(_ email: String) async -> String? {
+        guard let svc = mail(email) else { return nil }
+        do {
+            let fresh = try await svc.threads(labelID: "INBOX", query: nil, max: Config.inboxPageSize)
+            guard account(email) != nil else { return nil }       // removed while loading
+            // A conversation with new messages: its saved copy in memory is out of date.
+            let old = Dictionary(inboxThreads.filter { $0.account == email }.map { ($0.id, $0.messageCount) },
+                                 uniquingKeysWith: { a, _ in a })
+            for t in fresh where old[t.id].map({ $0 != t.messageCount }) ?? false { messageCache[t.id] = nil }
+            inboxThreads = inboxThreads.filter { $0.account != email } + fresh
+            CalmMail.shared.updateDelivery(self, notify: false)    // so held-back mail never flashes up
+            return nil
+        } catch {
+            return "\(email) mail: \(error.localizedDescription)"
+        }
+    }
+
+    /// The Reminder (Upcoming) and Set Aside lists, every account at once.
+    private func loadSavedLists() async -> [String] {
+        let emails = accounts.map(\.email)
+        return await withTaskGroup(of: String?.self) { group in
+            for e in emails { group.addTask { await self.loadSavedLists(e) } }
+            var problems: [String] = []
+            for await p in group { if let p { problems.append(p) } }
+            return problems
+        }
+    }
+
+    private func loadSavedLists(_ email: String) async -> String? {
+        guard let svc = mail(email) else { return nil }
+        do {
+            let reminderID = try await systemLabel(Config.reminderLabelName, for: email)
+            let asideID = try await systemLabel(Config.setAsideLabelName, for: email)
+            async let r = svc.threads(labelID: reminderID, query: nil, max: 100)
+            async let s = svc.threads(labelID: asideID, query: nil, max: 100)
+            let (waiting, aside) = try await (r, s)
+            guard account(email) != nil else { return nil }
+            reminderThreads = reminderThreads.filter { $0.account != email } + waiting
+            setAsideThreads = setAsideThreads.filter { $0.account != email } + aside
+            return nil
+        } catch {
+            return "\(email) lists: \(error.localizedDescription)"
+        }
+    }
+
+    /// Google calendars (every account and every calendar at once), plus Apple Calendar.
+    private func loadCalendars(from: Date, to: Date) async -> [String] {
+        typealias Loaded = (email: String, cals: [CalListEntry], events: [CalEvent], problem: String?)
+        let hidden = hiddenCalendars
+        let google = accounts.compactMap { a in clients[a.email].map { (a.email, $0) } }
+        let results = await withTaskGroup(of: Loaded.self) { group in
+            for (email, client) in google {
+                group.addTask {
+                    let api = CalendarAPI(client: client)
+                    do {
+                        let cals = try await api.calendars()
+                        let shown = cals.filter { !hidden.contains("\(email)|\($0.id)") }
+                        let events = await withTaskGroup(of: [CalEvent].self) { inner in
+                            for entry in shown {
+                                inner.addTask { (try? await api.events(in: entry, from: from, to: to)) ?? [] }
+                            }
+                            var all: [CalEvent] = []
+                            for await list in inner { all += list }
+                            return all
+                        }
+                        return (email, cals, events, nil)
+                    } catch {
+                        return (email, [], [], "\(email) calendar: \(error.localizedDescription)")
+                    }
+                }
+            }
+            var out: [Loaded] = []
+            for await r in group { out.append(r) }
+            return out
+        }
+        var problems: [String] = []
+        var fresh: [CalEvent] = []
+        var unreachable = Set<String>()
+        for r in results {
+            if let p = r.problem { problems.append(p); unreachable.insert(r.email) }
+            else { calendars[r.email] = r.cals; fresh += r.events }
+        }
+        // Accounts that couldn't be reached keep the events they showed before.
+        let kept = events.filter { unreachable.contains($0.account) }
+        let apple = await loadAppleEvents(from: from, to: to)
+        events = (kept + fresh + apple).sorted { $0.start < $1.start }   // (kept sorted: nextEvent relies on it)
+        return problems
+    }
+
+    /// The less-used parts, after mail and calendars are on screen. Spaced out at launch so they
+    /// never compete with what you're looking at.
+    private func backgroundRefresh(first: Bool) async {
+        if first { try? await Task.sleep(for: .seconds(2)) }
+        // Folders and labels rarely change: at launch, for new accounts, then about once an hour.
+        let stale = foldersLoadedAt.map { Date().timeIntervalSince($0) > 3600 } ?? true
+        let emails = accounts.map(\.email).filter { stale || labels[$0] == nil }
+        if stale { foldersLoadedAt = Date() }
+        await withTaskGroup(of: Void.self) { group in
+            for e in emails { group.addTask { await self.loadFolders(e) } }
+        }
+        // Recent Sent mail, for Waiting On.
+        await withTaskGroup(of: Void.self) { group in
+            for e in accounts.map(\.email) { group.addTask { await self.loadSent(e) } }
+        }
+        CalmMail.shared.checkWaiting(self)
+        if first { try? await Task.sleep(for: .seconds(3)) }
+        // Spot repeating events that are routines, and learn the rules behind the ones already moved.
+        await RoutineStore.shared.loadAllRules(model: self)
+        await RoutineStore.shared.detect(model: self)
+        if first { try? await Task.sleep(for: .seconds(3)) }
+        await prefetchMessages()
+        saveLaunchSnapshot()
+    }
+
+    private func loadSent(_ email: String) async {
+        guard let svc = mail(email), let list = try? await svc.threads(labelID: "SENT", query: nil, max: 30),
+              account(email) != nil else { return }
+        sentThreads = sentThreads.filter { $0.account != email } + list
+    }
+
+    // MARK: - The launch snapshot
+
+    /// Shows what was on screen last time, before anything has loaded.
+    private func showLaunchSnapshot() {
+        guard let s = LaunchCache.load() else { return }
+        let known = Set(accounts.map(\.email))
+        inboxThreads = s.inbox.filter { known.contains($0.account) }
+        reminderThreads = s.reminders.filter { known.contains($0.account) }
+        setAsideThreads = s.aside.filter { known.contains($0.account) }
+        sentThreads = s.sent.filter { known.contains($0.account) }
+        events = s.events.filter { known.contains($0.account) || (useAppleCalendar && $0.account == AppleCalendar.accountKey) }
+            .sorted { $0.start < $1.start }
+        // Gmail summaries that haven't changed since then won't be downloaded again.
+        SummaryCache.shared.seed(s.summaries.filter { known.contains($0.account) })
+        CalmMail.shared.updateDelivery(self, notify: false)
+    }
+
+    /// Saves the lists for next launch (in the background; when quitting, right away).
+    func saveLaunchSnapshot(waitUntilWritten: Bool = false) {
+        guard !accounts.isEmpty else { return }
+        let lists = inboxThreads + reminderThreads + setAsideThreads + sentThreads
+        let s = LaunchSnapshot(inbox: inboxThreads, reminders: reminderThreads, aside: setAsideThreads,
+                               sent: sentThreads, events: events,
+                               summaries: SummaryCache.shared.entries(for: Set(lists.map(\.id))))
+        LaunchCache.save(s, waitUntilWritten: waitUntilWritten)
     }
 
     // MARK: - Apple Calendar
@@ -364,6 +540,21 @@ final class AppModel {
         if currentFolder?.id != folder.id { folderThreads = [] }
         currentFolder = folder
         searchResults = nil
+        if folder.isUnified {
+            // Sent / Deleted Items across every account in the unified view.
+            isLoadingFolder = true
+            defer { isLoadingFolder = false }
+            var all: [MailThread] = []
+            var problems: [String] = []
+            for a in includedAccounts {
+                guard let svc = mail(a.email) else { continue }
+                do { all += try await svc.threads(labelID: folder.labelID, query: nil, max: 60) }
+                catch { problems.append("\(a.email): \(error.localizedDescription)") }
+            }
+            if currentFolder?.id == folder.id { folderThreads = all.sorted { $0.date > $1.date } }
+            if !problems.isEmpty { errorMessage = "\(folder.name): " + problems.joined(separator: "\n") }
+            return
+        }
         guard let svc = mail(folder.account) else { return }
         isLoadingFolder = true
         defer { isLoadingFolder = false }
@@ -392,19 +583,37 @@ final class AppModel {
     /// Runs a Boolean search across every included account.
     func runSearch() async {
         let text = searchText.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty, let expr = SearchExpr.parse(text) else { searchResults = nil; return }
+        guard !text.isEmpty, let expr = SearchExpr.parse(text) else { searchResults = nil; highlightTerms = []; return }
         isSearching = true
         defer { isSearching = false }
+        // Every account at once.
+        let services = includedAccounts.compactMap { a in mail(a.email).map { (a.email, $0) } }
+        let results = await withTaskGroup(of: (String, Result<[MailThread], Error>).self) { group in
+            for (email, svc) in services {
+                group.addTask {
+                    do { return (email, .success(try await svc.search(expr, max: 50))) }
+                    catch { return (email, .failure(error)) }
+                }
+            }
+            var all: [(String, Result<[MailThread], Error>)] = []
+            for await r in group { all.append(r) }
+            return all
+        }
+        // A newer search started while this one ran: let that one show its results.
+        guard text == searchText.trimmingCharacters(in: .whitespaces) else { return }
         var out: [MailThread] = []
-        for a in includedAccounts {
-            guard let svc = mail(a.email) else { continue }
-            do { out += try await svc.search(expr, max: 50) }
-            catch { errorMessage = "Search in \(a.email): \(error.localizedDescription)" }
+        for (email, r) in results {
+            switch r {
+            case .success(let list): out += list
+            case .failure(let error): errorMessage = "Search in \(email): \(error.localizedDescription)"
+            }
         }
         searchResults = out.sorted { $0.date > $1.date }
+        highlightTerms = expr.highlightTerms
     }
 
     func clearSearch() {
+        highlightTerms = []
         searchText = ""
         searchResults = nil
     }
@@ -421,19 +630,49 @@ final class AppModel {
         return [conversationKey]
     }
 
+    /// Lookups for building a list, made once per list instead of once per conversation,
+    /// so long inboxes with lots of to-dos and merges stay quick to draw.
+    struct ListIndex {
+        var groupOf: [String: String] = [:]       // thread key -> its merge group
+        var members: [String: [String]] = [:]     // merge group -> its thread keys
+        var titles: [String: String] = [:]        // merge group -> its title
+        var todos: [String: [TodoItem]] = [:]     // conversation key -> its open to-dos
+
+        /// Same answer as AppModel.openTodos(for:).
+        func openTodos(_ key: String) -> [TodoItem] {
+            guard let m = members[key] else { return todos[key] ?? [] }
+            return Set(m + [key]).flatMap { todos[$0] ?? [] }
+        }
+    }
+
+    func listIndex() -> ListIndex {
+        var ix = ListIndex()
+        for g in groups {
+            if ix.members[g.id] == nil { ix.members[g.id] = g.memberKeys; ix.titles[g.id] = g.title }
+            for k in g.memberKeys where ix.groupOf[k] == nil { ix.groupOf[k] = g.id }
+        }
+        for t in todos where t.isLive && !t.done {
+            if let k = t.conversationKey { ix.todos[k, default: []].append(t) }
+        }
+        return ix
+    }
+
     /// Turns Gmail threads into conversations, combining merged ones.
     func conversations(from threads: [MailThread]) -> [Conversation] {
+        conversations(from: threads, listIndex())
+    }
+
+    func conversations(from threads: [MailThread], _ ix: ListIndex) -> [Conversation] {
         var byKey: [String: [MailThread]] = [:]
         var order: [String] = []
         for t in threads {
-            let key = groupKey(for: t.id) ?? t.id
+            let key = ix.groupOf[t.id] ?? t.id
             if byKey[key] == nil { order.append(key) }
             if !(byKey[key]?.contains(where: { $0.id == t.id }) ?? false) { byKey[key, default: []].append(t) }
         }
-        return order.map { key in
-            let ts = byKey[key]!
-            let title = groups.first { $0.id == key }?.title ?? ts.max { $0.date < $1.date }!.subject
-            return Conversation(id: key, threads: ts, title: title)
+        return order.compactMap { key in
+            guard let ts = byKey[key], let newest = ts.max(by: { $0.date < $1.date }) else { return nil }
+            return Conversation(id: key, threads: ts, title: ix.titles[key] ?? newest.subject)
         }
     }
 
@@ -453,44 +692,65 @@ final class AppModel {
 
     /// The list for the current tab (Inbox / Today / Set Aside / Upcoming), in sections.
     func mailSections(_ tab: MailFilter? = nil) -> [ConversationSection] {
+        let ix = listIndex()
         if tab == nil, let f = currentFolder {
-            let title = "\(f.path) · \(f.account)"
-            return [ConversationSection(title: title, items: applyFilters(conversations(from: folderThreads)))]
+            let title = f.isUnified ? "\(f.name) · all accounts" : "\(f.path) · \(f.account)"
+            return [ConversationSection(title: title, items: applyFilters(conversations(from: folderThreads, ix), ix))]
         }
         if tab == nil, let results = searchResults {
-            return [ConversationSection(title: "\(results.count) search results", items: applyFilters(conversations(from: results)))]
+            return [ConversationSection(title: "\(results.count) search results", items: applyFilters(conversations(from: results, ix), ix))]
         }
         let included = Set(includedAccounts.map(\.email))
-        let inbox = conversations(from: inboxThreads.filter { included.contains($0.account) })
+        let calm = CalmMail.shared
+        // The Inbox leaves out: conversations waiting for the next delivery, and (if you like) newsletters,
+        // unless they have open to-dos or a project. Only worked out for the tabs that use it.
+        func inbox() -> [Conversation] {
+            conversations(from: inboxThreads.filter { t in
+                guard included.contains(t.account), !calm.held.contains(t.id) else { return false }
+                guard calm.newslettersOutOfInbox, calm.isNewsletter(t, self) else { return true }
+                let key = ix.groupOf[t.id] ?? t.id
+                return !ix.openTodos(key).isEmpty || metas[key]?.projectID != nil
+            }, ix)
             .filter { !(metas[$0.id]?.isWaiting ?? false) && !(metas[$0.id]?.setAside ?? false) }
+        }
         let cal = Calendar.current
 
         switch tab ?? mailFilter {
         case .inbox:
-            return [ConversationSection(title: "Inbox", items: applyFilters(inbox))]
+            return [ConversationSection(title: "Inbox", items: applyFilters(inbox(), ix))]
+
+        case .waiting:
+            return waitingSections(included).map { ConversationSection(title: $0.title, items: applyFilters($0.items, ix, keepOrder: true)) }
+
+        case .newsletters:
+            return newsletterSections(included).compactMap { s in
+                let items = applyFilters(s.items, ix, keepOrder: true)
+                return items.isEmpty ? nil : ConversationSection(title: s.title, items: items, newsletterSender: s.newsletterSender)
+            }
 
         case .today:
-            let pool = conversations(from: (inboxThreads + reminderThreads + setAsideThreads).filter { included.contains($0.account) })
+            let now = Date()
+            let pool = conversations(from: (inboxThreads + reminderThreads + setAsideThreads).filter { included.contains($0.account) }, ix)
             let dueToday = pool.filter { c in
-                openTodos(for: c.id).contains { ($0.dueDate.map { cal.isDateInToday($0) || $0 < Date() } ?? false) }
+                ix.openTodos(c.id).contains { ($0.dueDate.map { cal.isDateInToday($0) || $0 < now } ?? false) }
             }
             let backLater = pool.filter { c in
                 guard let r = metas[c.id]?.remindAt else { return false }
-                return r > Date() && cal.isDateInToday(r)
+                return r > now && cal.isDateInToday(r)
             }
-            let arrived = inbox.filter { cal.isDateInToday($0.date) }
+            let arrived = inbox().filter { cal.isDateInToday($0.date) }
             return [
-                ConversationSection(title: "To-dos due today", items: applyFilters(dueToday)),
-                ConversationSection(title: "Coming back later today", items: applyFilters(backLater)),
-                ConversationSection(title: "Arrived today", items: applyFilters(arrived))
+                ConversationSection(title: "To-dos due today", items: applyFilters(dueToday, ix)),
+                ConversationSection(title: "Coming back later today", items: applyFilters(backLater, ix)),
+                ConversationSection(title: "Arrived today", items: applyFilters(arrived, ix))
             ].filter { !$0.items.isEmpty }
 
         case .setAside:
-            let aside = conversations(from: setAsideThreads.filter { included.contains($0.account) })
-            return [ConversationSection(title: "Set aside", items: applyFilters(aside))]
+            let aside = conversations(from: setAsideThreads.filter { included.contains($0.account) }, ix)
+            return [ConversationSection(title: "Set aside", items: applyFilters(aside, ix))]
 
         case .upcoming:
-            let waiting = conversations(from: reminderThreads.filter { included.contains($0.account) })
+            let waiting = conversations(from: reminderThreads.filter { included.contains($0.account) }, ix)
                 .sorted { (metas[$0.id]?.remindAt ?? .distantFuture) < (metas[$1.id]?.remindAt ?? .distantFuture) }
             var buckets: [String: [Conversation]] = [:]
             var order: [String] = []
@@ -499,14 +759,14 @@ final class AppModel {
                 if buckets[title] == nil { order.append(title) }
                 buckets[title, default: []].append(c)
             }
-            return order.map { ConversationSection(title: $0, items: applyFilters(buckets[$0]!, keepOrder: true)) }
+            return order.map { ConversationSection(title: $0, items: applyFilters(buckets[$0] ?? [], ix, keepOrder: true)) }
         }
     }
 
-    private func applyFilters(_ list: [Conversation], keepOrder: Bool = false) -> [Conversation] {
+    private func applyFilters(_ list: [Conversation], _ ix: ListIndex, keepOrder: Bool = false) -> [Conversation] {
         var out = list
         if unreadOnly { out = out.filter(\.unread) }
-        if withTodosOnly { out = out.filter { !openTodos(for: $0.id).isEmpty } }
+        if withTodosOnly { out = out.filter { !ix.openTodos($0.id).isEmpty } }
         if let p = projectFilter { out = out.filter { metas[$0.id]?.projectID == p } }
         if let t = tagFilter { out = out.filter { metas[$0.id]?.tagIDs.contains(t) ?? false } }
         if keepOrder { return out }
@@ -584,45 +844,63 @@ final class AppModel {
         guard var msgs = messageCache[key] ?? MessageCache.load(key) else { return }
         for i in msgs.indices { change(&msgs[i]) }
         messageCache[key] = msgs
+        used(key)
         MessageCache.save(key, msgs)
     }
 
     /// The saved copy, if it has the same number of messages Gmail reports (nil = needs downloading).
     private func cachedMessages(_ key: String, expectedCount: Int?) -> [MailMessage]? {
-        if let mem = messageCache[key], expectedCount == nil || mem.count == expectedCount { return mem }
+        if let mem = messageCache[key], expectedCount == nil || mem.count == expectedCount { used(key); return mem }
         if let disk = MessageCache.load(key), !disk.isEmpty, expectedCount == nil || disk.count == expectedCount {
             messageCache[key] = disk
+            used(key)
             return disk
         }
         return nil
+    }
+
+    /// Keeps the most recently used conversations in memory; older ones are read back from disk when needed.
+    private func used(_ key: String) {
+        if let i = cacheOrder.lastIndex(of: key) { cacheOrder.remove(at: i) }
+        cacheOrder.append(key)
+        guard cacheOrder.count > cacheLimit else { return }
+        let drop = cacheOrder.prefix(cacheOrder.count - cacheLimit)
+        cacheOrder.removeFirst(drop.count)
+        for k in drop { messageCache[k] = nil }
     }
 
     /// Downloads a thread's messages for other features (to-do notes). Same as opening it, without showing it.
     func downloadMessagesFor(key: String) async -> [MailMessage]? { await downloadMessages(key) }
 
     @discardableResult
-    private func downloadMessages(_ key: String) async -> [MailMessage]? {
+    private func downloadMessages(_ key: String, keepInMemory: Bool = true) async -> [MailMessage]? {
         guard let svc = mail(forKey: key) else { return nil }
         let threadID = String(key.split(separator: "|").last ?? "")
         do {
             let msgs = try await svc.messages(threadID: threadID)
-            messageCache[key] = msgs
+            if keepInMemory || messageCache[key] != nil { messageCache[key] = msgs; used(key) }
             MessageCache.save(key, msgs)
             return msgs
         } catch {
-            errorMessage = error.localizedDescription
+            if keepInMemory { errorMessage = error.localizedDescription }   // (quiet for background downloads)
             return nil
         }
     }
 
     /// Quietly downloads the newest inbox conversations ahead of time, so they open instantly.
+    /// They go to disk only (opening one from disk is instant too), which keeps memory use down.
     func prefetchMessages() async {
         guard !isPrefetching else { return }
         isPrefetching = true
         defer { isPrefetching = false }
         let newest = inboxThreads.sorted { $0.date > $1.date }.prefix(30)
-        for t in newest where cachedMessages(t.id, expectedCount: t.messageCount) == nil {
-            await downloadMessages(t.id)
+        for t in newest {
+            if messageCache[t.id]?.count == t.messageCount { continue }
+            let key = t.id
+            // Checking the saved copy happens off the main thread, so scrolling stays smooth.
+            let saved = await Task.detached(priority: .utility) { MessageCache.load(key)?.count }.value
+            if saved == t.messageCount { continue }
+            await downloadMessages(t.id, keepInMemory: false)
             try? await Task.sleep(for: .milliseconds(150))   // gentle on Gmail's rate limits
         }
     }
@@ -631,24 +909,32 @@ final class AppModel {
         let ids = Set(conversation.threads.map(\.id))
         func fix(_ list: inout [MailThread]) {
             for i in list.indices where ids.contains(list[i].id) && list[i].unread != unread {
-                let t = list[i]
-                list[i] = MailThread(account: t.account, threadID: t.threadID, subject: t.subject, from: t.from,
-                                     participants: t.participants, snippet: t.snippet, date: t.date, unread: unread,
-                                     messageCount: t.messageCount, labelIDs: t.labelIDs)
+                list[i].unread = unread
             }
         }
-        fix(&inboxThreads); fix(&reminderThreads); fix(&setAsideThreads); fix(&folderThreads)
+        fix(&inboxThreads); fix(&reminderThreads); fix(&setAsideThreads); fix(&folderThreads); fix(&sentThreads)
         if var r = searchResults { fix(&r); searchResults = r }
     }
 
-    /// Downloads inline images so they can be shown inside the email.
+    /// Downloads inline images so they can be shown inside the email (once; reopening uses the copy in memory).
     func loadInlineImages(_ message: MailMessage) async -> [String: Data] {
+        if let hit = inlineImages[message.id] { return hit }
         guard let svc = mail(message.account) else { return [:] }
         var out: [String: Data] = [:]
         for (cid, info) in message.inline {
             if let d = try? await svc.attachment(messageID: info.messageID, attachmentID: info.attachmentID) {
                 out[cid] = d
             }
+        }
+        guard out.count == message.inline.count else { return out }    // something failed: try again next time
+        inlineImages[message.id] = out
+        inlineOrder.append(message.id)
+        // About 40 MB at most.
+        var bytes = inlineImages.values.reduce(0) { $0 + $1.values.reduce(0) { $0 + $1.count } }
+        while bytes > 40_000_000 || inlineOrder.count > 60, inlineOrder.count > 1 {
+            let old = inlineOrder.removeFirst()
+            bytes -= inlineImages[old]?.values.reduce(0) { $0 + $1.count } ?? 0
+            inlineImages[old] = nil
         }
         return out
     }

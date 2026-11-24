@@ -44,12 +44,25 @@ struct TodoEditor: View {
     @State private var projectID: String?
     @State private var newTag = ""
     @State private var newTagColor = pilotPalette[1]
+    // Steps you can make (and edit) before the to-do exists.
+    @State private var steps: [TodoStep] = []
+    @State private var newStep = ""
+    @State private var breaking = false
+    @State private var breakMessage: String?
+    @FocusState private var titleFocused: Bool
 
     var body: some View {
         Form {
             Section {
-                HStack {
-                    TextField("To-do", text: $title, axis: .vertical).font(.title3)
+                HStack(alignment: .firstTextBaseline) {
+                    // No label beside it: in a Mac form that pushes the text to the right edge.
+                    TextField("", text: $title, prompt: Text("What needs doing?"), axis: .vertical)
+                        .labelsHidden()
+                        .textFieldStyle(.plain)
+                        .multilineTextAlignment(.leading)
+                        .font(.title3)
+                        .focused($titleFocused)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if draft.writing { ProgressView().controlSize(.small).help("Writing a suggestion on your Mac…") }
                 }
                 if let c = draft.conversation {
@@ -70,6 +83,29 @@ struct TodoEditor: View {
                 Picker("Project", selection: $projectID) {
                     Text("None").tag(String?.none)
                     ForEach(model.projects) { Text($0.name).tag(Optional($0.id)) }
+                }
+            }
+            if draft.existing == nil {
+                Section {
+                    draftSteps
+                } header: {
+                    HStack {
+                        Text("Steps")
+                        Spacer()
+                        if breaking {
+                            ProgressView().controlSize(.small)
+                            Text("Breaking it down…").font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Button { Task { await breakDown() } } label: {
+                                Label(steps.isEmpty ? "Break it down" : "Suggest more", systemImage: "sparkles")
+                            }
+                            .controlSize(.small)
+                            .disabled(!TaskWriter.isAvailable || title.trimmingCharacters(in: .whitespaces).isEmpty || draft.writing)
+                            .help(TaskWriter.isAvailable
+                                  ? "Apple Intelligence suggests small first steps, using the email too. Edit them before you add the to-do."
+                                  : "Apple Intelligence isn't available on this Mac. You can still add steps yourself.")
+                        }
+                    }
                 }
             }
             Section("Tags") {
@@ -94,7 +130,7 @@ struct TodoEditor: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 560)
+        .frame(width: 480, height: draft.existing == nil ? 680 : 560)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             if draft.existing != nil {
@@ -108,8 +144,57 @@ struct TodoEditor: View {
                     .keyboardShortcut(.return, modifiers: .command)
             }
         }
-        .onAppear(perform: fill)
+        .onAppear {
+            fill()
+            if draft.existing == nil { DispatchQueue.main.async { titleFocused = true } }
+        }
         .onChange(of: draft.writing) { if !draft.writing { title = draft.title; if notes.isEmpty { notes = draft.notes } } }
+    }
+
+    // MARK: Steps before the to-do exists
+
+    @ViewBuilder private var draftSteps: some View {
+        if let breakMessage {
+            Text(breakMessage).font(.caption).foregroundStyle(.orange)
+        }
+        ForEach(steps) { s in
+            DraftStepRow(step: s,
+                         onChange: { new in if let i = steps.firstIndex(where: { $0.id == s.id }) { steps[i].text = new } },
+                         onDelete: { steps.removeAll { $0.id == s.id } },
+                         onMove: { by in
+                             guard let i = steps.firstIndex(where: { $0.id == s.id }) else { return }
+                             let j = i + by
+                             if j >= 0 && j < steps.count { steps.swapAt(i, j) }
+                         })
+        }
+        HStack(spacing: 6) {
+            Image(systemName: "plus").foregroundStyle(.secondary).font(.caption)
+            TextField("", text: $newStep, prompt: Text(steps.isEmpty ? "Add a first step…" : "Add a step…"))
+                .labelsHidden()
+                .textFieldStyle(.plain)
+                .onSubmit {
+                    let t = newStep.trimmingCharacters(in: .whitespaces)
+                    guard !t.isEmpty else { return }
+                    steps.append(TodoStep(text: t))
+                    newStep = ""
+                }
+        }
+    }
+
+    private func breakDown() async {
+        breaking = true
+        breakMessage = nil
+        defer { breaking = false }
+        var context = ""
+        if let m = draft.message ?? draft.conversation.flatMap({ c in model.messageCache[c.id]?.last }) {
+            context = EmailNotes.withoutQuotedReplies(MIME.plainText(m.html))
+        }
+        guard let lines = await TaskWriter.breakDown(title: title, notes: notes, context: context) else {
+            breakMessage = "Couldn't come up with steps this time. Try again, or add a few words to the notes first."
+            return
+        }
+        let have = Set(steps.map { $0.text.lowercased() })
+        steps += lines.filter { !have.contains($0.lowercased()) }.map { TodoStep(text: $0) }
     }
 
     private func fill() {
@@ -127,9 +212,69 @@ struct TodoEditor: View {
             model.save()
             model.scheduleTodo(t)
         } else {
-            model.addTodo(title: clean, notes: notes, priority: priority, due: due, remind: remind,
-                          tagIDs: tagIDs, projectID: projectID, conversation: draft.conversation, message: draft.message)
+            let t = model.addTodo(title: clean, notes: notes, priority: priority, due: due, remind: remind,
+                                  tagIDs: tagIDs, projectID: projectID, conversation: draft.conversation, message: draft.message)
+            if !steps.isEmpty {
+                t.steps = steps
+                model.save()
+            }
         }
+    }
+}
+
+/// One step in the new to-do window: double-click (or ··· → Edit) to change it.
+private struct DraftStepRow: View {
+    let step: TodoStep
+    let onChange: (String) -> Void
+    let onDelete: () -> Void
+    let onMove: (Int) -> Void
+    @State private var editing = false
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "square").foregroundStyle(.secondary)
+            if editing {
+                TextField("", text: $text, axis: .vertical)
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .focused($focused)
+                    .onSubmit(commit)
+                    .onExitCommand { editing = false }
+                    .onChange(of: focused) { if !focused { commit() } }
+            } else {
+                Text(step.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) { start() }
+                    .help("Double-click to edit")
+            }
+            Menu {
+                Button("Edit") { start() }
+                Button("Move up") { onMove(-1) }
+                Button("Move down") { onMove(1) }
+                Divider()
+                Button("Delete step", role: .destructive, action: onDelete)
+            } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .opacity(0.6)
+        }
+    }
+
+    private func start() {
+        text = step.text
+        editing = true
+        DispatchQueue.main.async { focused = true }
+    }
+
+    private func commit() {
+        guard editing else { return }
+        editing = false
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { onDelete() } else if t != step.text { onChange(t) }
     }
 }
 
@@ -141,17 +286,18 @@ struct OptionalDateRow: View {
     @State private var showCalendar = false
 
     var body: some View {
-        HStack(spacing: 8) {
+        TodoFieldRow(indent: 0) {
             Toggle(isOn: Binding(get: { value != nil }, set: { value = $0 ? QuickTimes.morning(daysAhead: 1) : nil })) {
                 Label(label, systemImage: icon)
             }
-            .frame(width: TodoLayout.labelWidth, alignment: .leading)   // same label column on every row
+        } controls: {
             if let v = value {
                 // Our own calendar pop-up: it closes as soon as you click a day,
                 // and can't get left behind when the to-do moves to another list.
                 Button { showCalendar.toggle() } label: {
-                    Label(v.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().year()), systemImage: "calendar")
+                    Label(dayText(v), systemImage: "calendar")
                 }
+                .fixedSize()
                 .popover(isPresented: $showCalendar, arrowEdge: .bottom) {
                     DatePicker("", selection: Binding(
                         get: { value ?? Date() },
@@ -176,9 +322,14 @@ struct OptionalDateRow: View {
                 }
                 .fixedSize()
             }
-            Spacer(minLength: 0)
         }
         .onDisappear { showCalendar = false }
+    }
+
+    /// "Tue, Nov 24" this year, "Tue, Nov 24, 2027" otherwise (shorter, so it fits more often).
+    private func dayText(_ d: Date) -> String {
+        let base = Date.FormatStyle.dateTime.weekday(.abbreviated).month(.abbreviated).day()
+        return Calendar.current.isDate(d, equalTo: Date(), toGranularity: .year) ? d.formatted(base) : d.formatted(base.year())
     }
 }
 
@@ -215,10 +366,12 @@ struct TagToggles: View {
 /// Click again (or the chevron) to close it. Right-click still works too.
 struct TodoRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.todoCompact) private var compact
     @Bindable var todo: TodoItem
     var showThread = true
     let edit: () -> Void
     @State private var expanded = false
+    @State private var blocking = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -256,6 +409,14 @@ struct TodoRow: View {
                         if let r = todo.remindAt, r > Date(), !todo.done {
                             Chip(text: r.formatted(date: .abbreviated, time: .shortened), color: .blue, icon: "bell.fill")
                         }
+                        if let s = todo.blockStart, let e = todo.blockEnd, e > Date(), !todo.done {
+                            Chip(text: "Blocked \(blockText(s))", color: .teal, icon: "calendar.badge.checkmark")
+                        }
+                        if let p = model.plannedMinutes(todo), !todo.done {
+                            Chip(text: "~\(estimateText(p))", color: p == todo.estimateMinutes ? .gray : .purple, icon: "hourglass")
+                                .help(p == todo.estimateMinutes ? EstimateHowItWorks.short : "Your guess, adjusted for how long things usually take you.")
+                        }
+                        EnergyChips(todo: todo)
                         if let p = model.project(todo.projectID) {
                             Chip(text: p.name, color: Color(hex: p.colorHex), icon: "folder.fill")
                         }
@@ -291,7 +452,7 @@ struct TodoRow: View {
 
             if expanded {
                 TodoInlineEditor(todo: todo, openFullEditor: edit)
-                    .padding(.leading, 30)
+                    .padding(.leading, compact ? 0 : 30)     // in the narrow panel, use the full width
                     .transition(.opacity)
             }
         }
@@ -312,6 +473,7 @@ struct TodoRow: View {
                     DayRhythm.shared.togglePick(todo.id)
                 }
                 .disabled(!DayRhythm.shared.isPicked(todo.id) && DayRhythm.shared.picks.count >= 3)
+                Button("Block Time on Calendar…") { blocking = true }
             }
             Divider()
             Menu("Priority") { ForEach(Priority.allCases) { p in Button(p.label) { todo.priority = p; model.save() } } }
@@ -322,12 +484,44 @@ struct TodoRow: View {
             Divider()
             Button("Delete", role: .destructive) { model.deleteTodo(todo) }
         }
+        .sheet(isPresented: $blocking) { BlockTimeSheet(todo: todo, day: todo.dueDate.map { max($0, Date()) } ?? Date()) }
+    }
+}
+
+/// "Tue 2:00 PM", or "today 2:00 PM".
+func blockText(_ d: Date) -> String {
+    let cal = Calendar.current
+    let time = d.formatted(date: .omitted, time: .shortened)
+    if cal.isDateInToday(d) { return "today \(time)" }
+    if cal.isDateInTomorrow(d) { return "tomorrow \(time)" }
+    return "\(d.formatted(.dateTime.weekday(.abbreviated))) \(time)"
+}
+
+/// The Calendar row in a to-do: block time for it, or see when you did.
+struct BlockRow: View {
+    @Bindable var todo: TodoItem
+    @State private var blocking = false
+
+    var body: some View {
+        TodoFieldRow {
+            Label("Calendar", systemImage: "calendar.badge.plus")
+        } controls: {
+            if let s = todo.blockStart, let e = todo.blockEnd, e > Date() {
+                Text("Blocked \(blockText(s)) – \(e.formatted(date: .omitted, time: .shortened))").foregroundStyle(.teal)
+                Button("Block again…") { blocking = true }.controlSize(.small)
+            } else {
+                Button("Block time…") { blocking = true }
+                    .help("Put this on your calendar, in the first free slot that fits")
+            }
+        }
+        .sheet(isPresented: $blocking) { BlockTimeSheet(todo: todo, day: todo.dueDate.map { max($0, Date()) } ?? Date()) }
     }
 }
 
 /// The fields shown when you click a to-do open. Changes save as you make them.
 struct TodoInlineEditor: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.todoCompact) private var compact
     @Bindable var todo: TodoItem
     let openFullEditor: () -> Void
 
@@ -337,32 +531,37 @@ struct TodoInlineEditor: View {
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { model.save() }
 
-            HStack(spacing: 10) {
-                Text("Priority").font(.caption).foregroundStyle(.secondary).padding(.leading, 20).frame(width: TodoLayout.labelWidth, alignment: .leading)
+            TodoFieldRow {
+                Text("Priority").font(.caption).foregroundStyle(.secondary)
+            } controls: {
                 Picker("", selection: Binding(get: { todo.priority }, set: { todo.priority = $0; model.save() })) {
                     ForEach(Priority.allCases) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 200)
+                .fixedSize()
             }
 
             OptionalDateRow(label: "Due", icon: "flag", value: Binding(
                 get: { todo.dueDate },
                 set: { todo.dueDate = $0; model.save(); model.scheduleTodo(todo) }))
             TodoRepeatRow(todo: todo)
+            EstimateRow(todo: todo)
+            EnergyRow(todo: todo)
+            BlockRow(todo: todo)
             OptionalDateRow(label: "Remind me", icon: "bell", value: Binding(
                 get: { todo.remindAt },
                 set: { todo.remindAt = $0; model.save(); model.scheduleTodo(todo) }))
 
-            HStack(spacing: 10) {
-                Text("Project").font(.caption).foregroundStyle(.secondary).padding(.leading, 20).frame(width: TodoLayout.labelWidth, alignment: .leading)
+            TodoFieldRow {
+                Text("Project").font(.caption).foregroundStyle(.secondary)
+            } controls: {
                 Picker("", selection: Binding(get: { todo.projectID }, set: { todo.projectID = $0; model.save() })) {
                     Text("None").tag(String?.none)
                     ForEach(model.projects.filter { !$0.archived }) { Text($0.name).tag(Optional($0.id)) }
                 }
                 .labelsHidden()
-                .frame(width: 200)
+                .fixedSize()
             }
 
             TagToggles(selected: Binding(get: { todo.tagIDs }, set: { todo.tagIDs = $0; model.save() }))
@@ -403,7 +602,7 @@ struct TodoInlineEditor: View {
             }
         }
         .frame(maxWidth: TodoLayout.maxWidth, alignment: .leading)
-        .padding(10)
+        .padding(compact ? 8 : 10)
         .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
     }
 }
@@ -448,6 +647,7 @@ struct ThreadTodos: View {
             List {
                 ForEach(list) { t in
                     TodoRow(todo: t, showThread: false) { editing = TodoDraft(editing: t) }
+                        .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
                 }
             }
             .listStyle(.plain)
@@ -456,7 +656,8 @@ struct ThreadTodos: View {
                 NotesBox(meta: m)
             }
         }
-        .padding(12)
+        .padding(10)
+        .environment(\.todoCompact, true)      // narrow panel: rows wrap instead of being cut off
         .sheet(item: $editing) { TodoEditor(draft: $0) }
         .task(id: conversation.id) { meta = model.meta(conversation) }
     }
@@ -543,7 +744,11 @@ struct TodoDashboard: View {
             }
             Divider()
 
-            if page == .open { TodayRoutinesStrip(); DoneTodayStrip(); Divider() }
+            if page == .open {
+                TodayRoutinesStrip(); DoneTodayStrip(); DayFitBanner(); StalledProjectsCard()
+                EnergyBar(showOnlyFits: true).padding(.horizontal, 16).padding(.vertical, 6)
+                Divider()
+            }
 
             switch page {
             case .open: openList
@@ -551,6 +756,7 @@ struct TodoDashboard: View {
             case .deleted: ArchiveView(fixedTab: .deleted)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)   // every tab starts at the top, even when empty
         .sheet(item: $editing) { TodoEditor(draft: $0) }
     }
 
@@ -621,6 +827,15 @@ struct TodoDashboard: View {
                                        description: Text(late.isEmpty ? "Add one above, or from any email with “Add to-do from this email”." : "Give the ones above a new date when you're ready."))
             } else {
                 List {
+                    // You said how you feel / where you are: the to-dos that suit that, first.
+                    let fits = Array(rest.filter { !$0.done && EnergyNow.shared.goodFit($0) }.prefix(6))
+                    if !fits.isEmpty {
+                        Section {
+                            ForEach(fits) { t in TodoRow(todo: t) { editing = TodoDraft(editing: t) } }
+                        } header: {
+                            Label("Good fits right now", systemImage: "bolt.heart").foregroundStyle(.mint)
+                        }
+                    }
                     ForEach(groups, id: \.title) { g in
                         Section {
                             ForEach(g.items) { t in TodoRow(todo: t) { editing = TodoDraft(editing: t) } }
@@ -661,6 +876,7 @@ struct TodoDashboard: View {
         if let projectID { list = list.filter { $0.projectID == projectID } }
         if let tagID { list = list.filter { $0.tagIDs.contains(tagID) } }
         if hideDone { list = list.filter { !$0.done } }
+        if EnergyNow.shared.onlyFits && EnergyNow.shared.isSet { list = list.filter { $0.done || EnergyNow.shared.fits($0) } }
         if let expr = SearchExpr.parse(filter) {
             list = list.filter { t in
                 let tagNames = t.tagIDs.compactMap { model.tag($0)?.name }.joined(separator: " ")
@@ -719,4 +935,44 @@ struct TodoDashboard: View {
 enum TodoLayout {
     static let labelWidth: CGFloat = 120
     static let maxWidth: CGFloat = 640
+}
+
+extension TodoLayout {
+    /// The narrower label column used in the side panel next to an email.
+    static let compactLabelWidth: CGFloat = 100
+}
+
+/// True in narrow places (the to-do panel beside an email): less indenting, a narrower label column.
+private struct TodoCompactKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var todoCompact: Bool {
+        get { self[TodoCompactKey.self] }
+        set { self[TodoCompactKey.self] = newValue }
+    }
+}
+
+/// One labelled row in a to-do (Due, Repeat, Estimate…). Label and controls sit side by side when
+/// there's room; when there isn't, the controls move under the label and wrap, instead of being cut off.
+struct TodoFieldRow<Title: View, Controls: View>: View {
+    @Environment(\.todoCompact) private var compact
+    var indent: CGFloat = 20        // lines labels up after the Due / Remind me checkboxes
+    @ViewBuilder let title: Title
+    @ViewBuilder let controls: Controls
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                title
+                    .padding(.leading, indent)
+                    .frame(width: compact ? TodoLayout.compactLabelWidth : TodoLayout.labelWidth, alignment: .leading)
+                controls
+                Spacer(minLength: 0)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                title.padding(.leading, indent)
+                WrapLayout(spacing: 6) { controls }
+                    .padding(.leading, 20)
+            }
+        }
+    }
 }

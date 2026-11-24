@@ -167,8 +167,14 @@ extension AppModel {
     func wakeReminders() async -> Bool {
         let due = metas.values.filter { ($0.remindAt ?? .distantFuture) <= Date() }
         guard !due.isEmpty else { return false }
+        guard !wakingReminders else { return false }
+        wakingReminders = true
+        defer { wakingReminders = false }
+        var woke = false
         for m in due {
-            m.remindAt = nil
+            // The reminder is only cleared once the mail is really back in the inbox. If you're offline,
+            // it stays set and tries again next minute (instead of getting stuck in Upcoming for good).
+            var ok = true
             for key in memberKeys(m.key) {
                 guard let svc = mail(forKey: key) else { continue }
                 let account = String(key.split(separator: "|").first ?? "")
@@ -176,11 +182,15 @@ extension AppModel {
                 do {
                     let label = try await systemLabel(Config.reminderLabelName, for: account)
                     try await svc.modify(threadID, add: ["INBOX", "UNREAD"], remove: [label])
-                } catch { errorMessage = error.localizedDescription }
+                } catch {
+                    ok = false
+                    errorMessage = "Couldn't bring back a reminder yet (will retry): \(error.localizedDescription)"
+                }
             }
+            if ok { m.remindAt = nil; woke = true }
         }
         save()
-        return true
+        return woke
     }
 
     // MARK: - Merging conversations
@@ -330,6 +340,7 @@ extension AppModel {
         closeFolder()
         // Shown like a search result, with its subject in the search box: clear the box to go back to your inbox.
         searchText = thread.subject
+        highlightTerms = []          // opened from a to-do, not a search: nothing to highlight
         searchResults = [thread]
         focusConversation = groupKey(for: key) ?? key
     }

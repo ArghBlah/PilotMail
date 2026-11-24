@@ -75,7 +75,7 @@ enum AppleCalendar {
     }
 
     static func save(calendarID: String, eventID: String?, title: String, start: Date, end: Date,
-                     allDay: Bool, location: String, notes: String) throws {
+                     allDay: Bool, location: String, notes: String, rule: EventRepeat? = nil) throws {
         let e = eventID.flatMap(find) ?? EKEvent(eventStore: store)
         if let cal = store.calendar(withIdentifier: calendarID) { e.calendar = cal }
         e.title = title
@@ -84,7 +84,8 @@ enum AppleCalendar {
         e.isAllDay = allDay
         e.location = location.isEmpty ? nil : location
         e.notes = notes.isEmpty ? nil : notes
-        try store.save(e, span: .thisEvent, commit: true)
+        if let rule { e.recurrenceRules = [rule.ekRule(start: start)] }
+        try store.save(e, span: rule != nil ? .futureEvents : .thisEvent, commit: true)
     }
 
     static func delete(eventID: String) throws {

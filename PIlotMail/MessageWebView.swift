@@ -10,15 +10,20 @@ struct MessageWebView: NSViewRepresentable {
     let html: String
     let allowRemote: Bool
     let inline: [String: Data]
+    var highlight: [String] = []      // search words to mark in yellow
     @Binding var height: CGFloat
     let registry: WebViewRegistry
 
     func makeCoordinator() -> Coordinator { Coordinator(height: $height) }
 
+    /// One private (never saved) store shared by every email, instead of a new one per message:
+    /// a long conversation used to start a separate one for each email it showed.
+    @MainActor static let sharedStore = WKWebsiteDataStore.nonPersistent()
+
     func makeNSView(context: Context) -> PassThroughWebView {
         let config = WKWebViewConfiguration()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
-        config.websiteDataStore = .nonPersistent()
+        config.websiteDataStore = Self.sharedStore
         let wv = PassThroughWebView(frame: .zero, configuration: config)
         wv.navigationDelegate = context.coordinator
         wv.allowsBackForwardNavigationGestures = false
@@ -35,10 +40,19 @@ struct MessageWebView: NSViewRepresentable {
         if context.coordinator.loadedSignature != signature { load(wv, context.coordinator) }
     }
 
-    private var signature: String { "\(messageID)|\(allowRemote)|\(inline.count)" }
+    /// When the email scrolls away or the conversation closes: stop it and let go of everything it held.
+    static func dismantleNSView(_ wv: PassThroughWebView, coordinator: Coordinator) {
+        wv.stopLoading()
+        wv.navigationDelegate = nil
+        wv.onLayout = nil
+        coordinator.webView = nil
+    }
+
+    private var signature: String { "\(messageID)|\(allowRemote)|\(inline.count)|\(highlight.joined(separator: "\u{1F}"))" }
 
     private func load(_ wv: WKWebView, _ c: Coordinator) {
         c.loadedSignature = signature
+        c.highlight = highlight
         // Hand WebKit the exact bytes and say they're UTF-8, so nothing inside the email can change that.
         wv.load(Data(document.utf8), mimeType: "text/html", characterEncodingName: "utf-8",
                 baseURL: URL(string: "about:blank")!)
@@ -64,6 +78,7 @@ struct MessageWebView: NSViewRepresentable {
         img{max-width:100%;height:auto;}
         blockquote{border-left:3px solid #d0d0d0;margin:6px 0 6px 4px;padding-left:10px;color:#555;}
         pre{white-space:pre-wrap;}
+        mark.pilot-hit{background:#ffe066;color:inherit;border-radius:2px;padding:0 1px;box-shadow:0 0 0 1px #f5c400;}
         </style></head><body><div id="pilot-root">\(body)</div></body></html>
         """
     }
@@ -72,11 +87,46 @@ struct MessageWebView: NSViewRepresentable {
         var height: Binding<CGFloat>
         weak var webView: WKWebView?
         var loadedSignature = ""
+        var highlight: [String] = []
         private var pending = false
 
         init(height: Binding<CGFloat>) { self.height = height }
 
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { measure() }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            markSearchWords()
+            measure()
+        }
+
+        /// Wraps each search word in a yellow <mark>. Runs in the app's own script world; the email's scripts stay off.
+        func markSearchWords() {
+            let terms = highlight.filter { !$0.isEmpty }
+            guard !terms.isEmpty, let data = try? JSONSerialization.data(withJSONObject: terms),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            let js = """
+            (function(terms){
+              var root=document.getElementById("pilot-root"); if(!root) return 0;
+              var esc=function(s){return s.replace(/[.*+?^${}()|[\\]\\\\]/g,"\\\\$&");};
+              var re=new RegExp("("+terms.map(esc).join("|")+")","gi");
+              var walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,null);
+              var nodes=[],n; while((n=walker.nextNode())){ if(n.parentNode && !/^(STYLE|SCRIPT|MARK)$/.test(n.parentNode.nodeName)) nodes.push(n); }
+              var count=0;
+              nodes.forEach(function(node){
+                var t=node.nodeValue; re.lastIndex=0; if(!re.test(t)) return;
+                var frag=document.createDocumentFragment(), last=0; re.lastIndex=0; var m;
+                while((m=re.exec(t))){
+                  if(m.index>last) frag.appendChild(document.createTextNode(t.slice(last,m.index)));
+                  var mk=document.createElement("mark"); mk.className="pilot-hit"; mk.textContent=m[0]; frag.appendChild(mk);
+                  last=m.index+m[0].length; count++;
+                  if(m[0].length===0){re.lastIndex++;}
+                }
+                if(last<t.length) frag.appendChild(document.createTextNode(t.slice(last)));
+                node.parentNode.replaceChild(frag,node);
+              });
+              return count;
+            })(\(json))
+            """
+            webView?.evaluateJavaScript(js, in: nil, in: .defaultClient) { _ in }
+        }
 
         func measureSoon() {
             guard !pending else { return }

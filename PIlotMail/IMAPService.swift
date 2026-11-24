@@ -26,7 +26,10 @@ final class IMAPService: MailService, @unchecked Sendable {
     init(email: String, settings: IMAPSettings) {
         self.email = email
         self.settings = settings
-        queue = DispatchQueue(label: "PilotMail.imap.\(email)")
+        // Default priority, always: the system's network threads underneath run at Default, so asking
+        // for higher (which a tap in the window would pass along) just makes this thread wait on a
+        // lower-priority one. The waiting is on the network anyway, so nothing gets slower.
+        queue = DispatchQueue(label: "PilotMail.imap.\(email)", qos: .default)
     }
 
     var isGmail: Bool { false }
@@ -43,7 +46,7 @@ final class IMAPService: MailService, @unchecked Sendable {
     /// Checks the server name and password, receiving and sending, before the account is saved.
     static func test(email: String, settings: IMAPSettings, password: String) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .default).async(qos: .default, flags: .enforceQoS) {   // see `queue` in init
                 do {
                     let s = try IMAPSession(settings: settings, email: email, password: password)
                     s.close()
@@ -59,7 +62,7 @@ final class IMAPService: MailService, @unchecked Sendable {
 
     private func run<T>(_ work: @escaping () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<T, Error>) in
-            queue.async {
+            queue.async(qos: .default, flags: .enforceQoS) {
                 do { cont.resume(returning: try self.withSession(work)) }
                 catch { cont.resume(throwing: error) }
             }
@@ -305,10 +308,16 @@ final class IMAPService: MailService, @unchecked Sendable {
             if sorted.contains(where: \.flagged) { labels.insert("STARRED") }
             let last = sorted.last!
             let subject = sorted.first!.subject
+            let isMe = { (h: IMAPHeader) in MIME.address(h.from).lowercased() == self.email.lowercased() }
+            let latestIn = sorted.last { !isMe($0) }
             out.append(MailThread(account: email, threadID: root,
                                   subject: subject.isEmpty ? "(no subject)" : subject,
                                   from: MIME.displayName(last.from), participants: people, snippet: "",
-                                  date: last.date, unread: unread, messageCount: sorted.count, labelIDs: labels))
+                                  date: last.date, unread: unread, messageCount: sorted.count, labelIDs: labels,
+                                  fromAddress: MIME.address(latestIn?.from ?? "").lowercased(),
+                                  unsubscribe: latestIn?.listUnsubscribe ?? "",
+                                  oneClickUnsubscribe: latestIn?.oneClick ?? false,
+                                  lastFromMe: isMe(last)))
         }
         return out.sorted { $0.date > $1.date }
     }
@@ -475,7 +484,7 @@ final class IMAPService: MailService, @unchecked Sendable {
 
         let settings = settings, user = smtpUser, pass = password, from = email, payload = data
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .default).async(qos: .default, flags: .enforceQoS) {   // see `queue` in init
                 do { try SMTP.send(raw: payload, from: from, settings: settings, username: user, password: pass); cont.resume() }
                 catch { cont.resume(throwing: error) }
             }

@@ -168,8 +168,10 @@ struct IMAPHeader {
     let subject: String
     let messageID: String      // cleaned, used as the message's ID in the app
     let root: String           // the conversation it belongs to
+    var listUnsubscribe = ""
+    var oneClick = false
 
-    static let headerFields = "BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO)]"
+    static let headerFields = "BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)]"
 
     static func parse(_ line: IMAPLine, mailbox: String) -> IMAPHeader? {
         guard line.text.contains(" FETCH ("), let uid = number(after: "UID ", in: line.text) else { return nil }
@@ -186,7 +188,9 @@ struct IMAPHeader {
             subject: part.header("Subject") ?? "",
             messageID: cleanMID,
             root: mid.isEmpty ? cleanMID : RawMIME.threadRoot(messageID: mid, references: part.header("References") ?? "",
-                                                              inReplyTo: part.header("In-Reply-To") ?? ""))
+                                                              inReplyTo: part.header("In-Reply-To") ?? ""),
+            listUnsubscribe: part.header("List-Unsubscribe") ?? "",
+            oneClick: (part.header("List-Unsubscribe-Post") ?? "").lowercased().contains("one-click"))
     }
 
     static func number(after key: String, in text: String) -> Int? {
@@ -200,20 +204,28 @@ struct IMAPHeader {
         return Set(text[r.upperBound..<end].uppercased().split(separator: " ").map(String.init))
     }
 
-    static func internalDate(_ text: String) -> Date? {
-        guard let r = text.range(of: "INTERNALDATE \""), let end = text[r.upperBound...].firstIndex(of: "\"") else { return nil }
+    // Made once: creating a date formatter for every email header was a noticeable cost on big folders.
+    private static let internalFormat: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "d-MMM-yyyy HH:mm:ss Z"
-        return f.date(from: text[r.upperBound..<end].trimmingCharacters(in: .whitespaces))
+        return f
+    }()
+    private static let rfcFormats: [DateFormatter] = ["EEE, d MMM yyyy HH:mm:ss Z", "d MMM yyyy HH:mm:ss Z", "EEE, d MMM yyyy HH:mm Z"].map { fmt in
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = fmt
+        return f
+    }
+
+    static func internalDate(_ text: String) -> Date? {
+        guard let r = text.range(of: "INTERNALDATE \""), let end = text[r.upperBound...].firstIndex(of: "\"") else { return nil }
+        return internalFormat.date(from: text[r.upperBound..<end].trimmingCharacters(in: .whitespaces))
     }
 
     static func rfcDate(_ s: String) -> Date? {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
         let cleaned = s.replacingOccurrences(of: "\\s*\\(.*\\)$", with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
-        for fmt in ["EEE, d MMM yyyy HH:mm:ss Z", "d MMM yyyy HH:mm:ss Z", "EEE, d MMM yyyy HH:mm Z"] {
-            f.dateFormat = fmt
+        for f in rfcFormats {
             if let d = f.date(from: cleaned) { return d }
         }
         return nil

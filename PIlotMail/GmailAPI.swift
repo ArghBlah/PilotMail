@@ -1,7 +1,7 @@
 import Foundation
 
 /// A Gmail conversation as shown in the list (summary only; full messages load when opened).
-struct MailThread: Identifiable, Hashable, Sendable {
+struct MailThread: Identifiable, Hashable, Sendable, Codable {
     var id: String { "\(account)|\(threadID)" }
     let account: String
     let threadID: String
@@ -10,9 +10,15 @@ struct MailThread: Identifiable, Hashable, Sendable {
     let participants: [String]
     let snippet: String
     let date: Date              // latest message
-    let unread: Bool
+    var unread: Bool
     let messageCount: Int
     let labelIDs: Set<String>
+    // For calm email (CalmMail.swift):
+    var fromAddress: String = ""         // latest sender who isn't you, lowercased
+    var unsubscribe: String = ""         // their List-Unsubscribe header, if any
+    var oneClickUnsubscribe = false      // they support one-click unsubscribe
+    var lastFromMe = false               // the newest message is one you sent
+    var historyID = ""                   // Gmail's change marker: a new one means the conversation changed
 
     var webURL: URL {
         URL(string: "https://mail.google.com/mail/?authuser=\(account)#all/\(threadID)")!
@@ -59,8 +65,8 @@ struct MailFolder: Hashable, Identifiable, Sendable {
 // MARK: - Gmail JSON shapes
 
 private struct ThreadList: Decodable, Sendable { let threads: [ThreadRef]?; let nextPageToken: String? }
-private struct ThreadRef: Decodable, Sendable { let id: String }
-private struct ThreadDetail: Decodable, Sendable { let id: String; let messages: [GFullMessage]? }
+private struct ThreadRef: Decodable, Sendable { let id: String; let historyId: String? }
+private struct ThreadDetail: Decodable, Sendable { let id: String; let historyId: String?; let messages: [GFullMessage]? }
 private struct LabelList: Decodable, Sendable { let labels: [GLabel]? }
 private struct NewLabel: Encodable, Sendable {
     let name: String
@@ -110,16 +116,24 @@ struct GmailAPI {
         if labelID == "SPAM" || labelID == "TRASH" { q.append(("includeSpamTrash", "true")) }
         if let query, !query.isEmpty { q.append(("q", query)) }
         let refs = try await client.get(ThreadList.self, "\(base)/threads", query: q).threads ?? []
-        // Fetch summaries 10 at a time (fast, but stays under Gmail's rate limit).
+        // Conversations that haven't changed since last time (same historyId) come from memory;
+        // only new or changed ones are downloaded. A mail check is usually one request instead of ~75.
         var out: [MailThread] = []
-        for start in stride(from: 0, to: refs.count, by: 10) {
-            let chunk = refs[start..<min(start + 10, refs.count)]
+        var toFetch: [String] = []
+        for ref in refs {
+            if let h = ref.historyId, let t = SummaryCache.shared.get("\(client.email)|\(ref.id)", history: h) { out.append(t) }
+            else { toFetch.append(ref.id) }
+        }
+        // Fetch summaries 10 at a time (fast, but stays under Gmail's rate limit).
+        for start in stride(from: 0, to: toFetch.count, by: 10) {
+            let chunk = toFetch[start..<min(start + 10, toFetch.count)]
             let got = try await withThrowingTaskGroup(of: MailThread?.self) { group in
-                for ref in chunk { group.addTask { try await self.summary(ref.id) } }
+                for id in chunk { group.addTask { try await self.summary(id) } }
                 var part: [MailThread] = []
                 for try await t in group { if let t { part.append(t) } }
                 return part
             }
+            for t in got { SummaryCache.shared.put(t) }
             out += got
         }
         return out.sorted { $0.date > $1.date }
@@ -127,7 +141,8 @@ struct GmailAPI {
 
     func summary(_ id: String) async throws -> MailThread? {
         let d = try await client.get(ThreadDetail.self, "\(base)/threads/\(id)", query: [
-            ("format", "metadata"), ("metadataHeaders", "Subject"), ("metadataHeaders", "From")
+            ("format", "metadata"), ("metadataHeaders", "Subject"), ("metadataHeaders", "From"),
+            ("metadataHeaders", "List-Unsubscribe"), ("metadataHeaders", "List-Unsubscribe-Post")
         ])
         guard let msgs = d.messages, let first = msgs.first, let last = msgs.last else { return nil }
         let subject = first.payload?.header("Subject") ?? ""
@@ -136,6 +151,8 @@ struct GmailAPI {
             let n = MIME.displayName(m.payload?.header("From") ?? "")
             if !n.isEmpty && !people.contains(n) { people.append(n) }
         }
+        let fromMe = { (m: GFullMessage) in m.labelIds?.contains("SENT") == true }
+        let latestIn = msgs.last { !fromMe($0) }
         return MailThread(
             account: client.email, threadID: d.id,
             subject: subject.isEmpty ? "(no subject)" : subject,
@@ -145,7 +162,12 @@ struct GmailAPI {
             date: Date(timeIntervalSince1970: (Double(last.internalDate ?? "0") ?? 0) / 1000),
             unread: msgs.contains { $0.labelIds?.contains("UNREAD") == true },
             messageCount: msgs.count,
-            labelIDs: Set(msgs.flatMap { $0.labelIds ?? [] }))
+            labelIDs: Set(msgs.flatMap { $0.labelIds ?? [] }),
+            fromAddress: MIME.address(latestIn?.payload?.header("From") ?? "").lowercased(),
+            unsubscribe: latestIn?.payload?.header("List-Unsubscribe") ?? "",
+            oneClickUnsubscribe: (latestIn?.payload?.header("List-Unsubscribe-Post") ?? "").lowercased().contains("one-click"),
+            lastFromMe: fromMe(last),
+            historyID: d.historyId ?? "")
     }
 
     /// Every message in a conversation, fully decoded.
@@ -182,4 +204,16 @@ struct GmailAPI {
     func send(raw: String, threadID: String?) async throws {
         _ = try await client.send("POST", "\(base)/messages/send", body: SendBody(raw: raw, threadId: threadID), returning: Sent.self)
     }
+}
+
+extension MailFolder {
+    /// Stands in for "every account in the unified view".
+    static let allAccounts = "*"
+    var isUnified: Bool { account == Self.allAccounts }
+
+    /// Sent and Deleted Items across all your accounts (Gmail's SENT/TRASH; iCloud's Sent Messages/Deleted Messages).
+    static let unified: [MailFolder] = [
+        MailFolder(account: allAccounts, labelID: "SENT", name: "Sent", path: "Sent", depth: 0, icon: "paperplane"),
+        MailFolder(account: allAccounts, labelID: "TRASH", name: "Deleted Items", path: "Deleted Items", depth: 0, icon: "trash")
+    ]
 }

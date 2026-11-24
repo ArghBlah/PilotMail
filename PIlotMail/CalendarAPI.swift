@@ -1,7 +1,7 @@
 import Foundation
 
 /// A calendar event as shown in the list.
-struct CalEvent: Identifiable, Hashable, Sendable {
+struct CalEvent: Identifiable, Hashable, Sendable, Codable {
     var id: String { "\(account)|\(calendarID)|\(eventID)" }
     let account: String
     let calendarID: String
@@ -60,6 +60,7 @@ struct EventBody: Encodable, Sendable {
     let location: String
     let start: GTime
     let end: GTime
+    var recurrence: [String]? = nil   // RRULE lines, for repeating events (left out when nil)
 }
 private struct Created: Decodable, Sendable { let id: String }
 
@@ -127,17 +128,25 @@ struct CalendarAPI {
                          end: GTime(dateTime: iso.string(from: end), timeZone: tz))
     }
 
+    // Date formatters are slow to create, and a few months of calendars can mean thousands of dates,
+    // so these are made once and reused.
+    private static let isoPlain = ISO8601DateFormatter()
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let dayFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        f.timeZone = .autoupdatingCurrent
+        return f
+    }()
+
     static func parse(_ t: GTime) -> Date? {
-        if let d = t.dateTime {
-            let iso = ISO8601DateFormatter()
-            if let x = iso.date(from: d) { return x }
-            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            return iso.date(from: d)
-        }
-        if let d = t.date {
-            let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.timeZone = .current
-            return f.date(from: d)
-        }
+        if let d = t.dateTime { return isoPlain.date(from: d) ?? isoFractional.date(from: d) }
+        if let d = t.date { return dayFormat.date(from: d) }
         return nil
     }
 

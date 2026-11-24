@@ -300,7 +300,9 @@ final class RoutineStore {
         var seen = Set<String>()
         var out: [CalEvent] = []
         let taken = routineSeries
-        for ev in model.events.sorted(by: { $0.start < $1.start }) {
+        let today = Calendar.current.startOfDay(for: Date())
+        // Only series that still have dates coming up (the calendar now also loads the last few weeks, for the month view).
+        for ev in model.events.sorted(by: { $0.start < $1.start }) where ev.end >= today {
             guard let k = ev.seriesKey, !taken.contains(k), !notRoutine.contains(k), seen.insert(k).inserted else { continue }
             out.append(ev)
         }

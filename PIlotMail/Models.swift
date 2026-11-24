@@ -62,6 +62,11 @@ final class TodoItem {
     var stepsJSON: String = ""      // "Break it down": small steps, saved as JSON (see Steps.swift)
     var repeatJSON: String = ""     // repeating to-do: its RepeatRule as JSON (see RoutineViews.swift)
     var nextRepeatID: String?       // the next one, once this one is done
+    var estimateMinutes: Int?       // your guess at how long it takes (see Estimates.swift)
+    var blockStart: Date?           // time blocked for it on your calendar
+    var blockEnd: Date?
+    var energyRaw: Int = 0          // how much energy it takes: 0 not set, 1 low, 2 medium, 3 high (see EnergyContext.swift)
+    var placeRaw: String = ""       // where it can be done: computer, phone, errand, home ("" = anywhere)
 
     init(title: String) {
         self.id = UUID().uuidString

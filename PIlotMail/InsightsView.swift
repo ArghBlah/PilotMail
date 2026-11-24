@@ -152,6 +152,8 @@ struct InsightsView: View {
                     }
                 }
 
+                card("Your estimates") { EstimateInsights() }
+
                 HStack(alignment: .top, spacing: 14) {
                     card("By project") { breakdownList(byProject) }
                     card("By tag") {

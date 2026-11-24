@@ -3,11 +3,22 @@ import SwiftData
 
 /// Where your to-dos, tags, projects and merges are stored (on this Mac).
 enum PilotStore {
+    /// Set if your saved data couldn't be opened; the main window explains it.
+    @MainActor static var problem: String?
+
     @MainActor static let container: ModelContainer = {
         let schema = Schema([PilotTag.self, Project.self, TodoItem.self, ConversationMeta.self, MergeGroup.self])
         let config = ModelConfiguration("PilotMail2", schema: schema)
         do { return try ModelContainer(for: schema, configurations: config) }
-        catch { fatalError("Couldn't open Pilot Mail's data: \(error)") }
+        catch {
+            // Don't crash and don't touch the file: run on a temporary store and say so.
+            // Your saved data is still there for the next launch (or an update that fixes it).
+            problem = "Pilot Mail couldn't open your saved to-dos and projects (\(error.localizedDescription)). "
+                + "Nothing has been deleted. Changes made now won't be kept — quit and reopen to try again."
+            let temp = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+            if let c = try? ModelContainer(for: schema, configurations: temp) { return c }
+            fatalError("Couldn't open Pilot Mail's data: \(error)")
+        }
     }()
 }
 

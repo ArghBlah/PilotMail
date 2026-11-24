@@ -55,6 +55,7 @@ struct ArchiveView: View {
         if clearedTodos.isEmpty && clearedEvents.isEmpty {
             ContentUnavailableView("Nothing here yet", systemImage: "checkmark.seal",
                                    description: Text("When you click “Clear completed”, finished to-dos and ticked-off events move here."))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             List {
                 if !clearedTodos.isEmpty {
@@ -120,6 +121,7 @@ struct ArchiveView: View {
         if deleted.isEmpty {
             ContentUnavailableView("Nothing deleted", systemImage: "trash",
                                    description: Text("Deleted to-dos wait here so a slip of the finger is never permanent."))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             VStack(spacing: 0) {
                 List {

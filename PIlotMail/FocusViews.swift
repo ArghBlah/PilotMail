@@ -24,6 +24,10 @@ struct FocusView: View {
                     .help("Leave focus mode (Esc)")
             }
             .padding(14)
+            if focus.mode == .todo {
+                EnergyBar(compact: true).padding(.horizontal, 14).padding(.bottom, 8)
+                    .help("Tell focus mode how you feel and where you are, and it suggests to-dos that fit")
+            }
             Divider()
 
             HStack(alignment: .top, spacing: 0) {
@@ -121,6 +125,11 @@ struct TodoFocusPane: View {
                             PriorityBadge(priority: t.priority)
                             if let d = t.dueDate {
                                 Chip(text: t.needsNewDate ? "Was planned for \(d.formatted(date: .abbreviated, time: .omitted))" : "Due \(d.formatted(date: .abbreviated, time: .shortened))", color: t.needsNewDate ? .brown : .orange, icon: "flag.fill")
+                            }
+                            if let p = model.plannedMinutes(t) {
+                                let soFar = t.actualMinutes.map { " · \(estimateText(Int($0.rounded()))) so far" } ?? ""
+                                Chip(text: "Plan ~\(estimateText(p))\(soFar)", color: .purple, icon: "hourglass")
+                                    .help(EstimateHowItWorks.short)
                             }
                             if let p = model.project(t.projectID) {
                                 Chip(text: p.name, color: Color(hex: p.colorHex), icon: "folder.fill")

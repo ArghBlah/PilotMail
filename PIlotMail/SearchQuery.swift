@@ -8,7 +8,7 @@ import Foundation
 ///
 /// The same expression is used to search Gmail (translated to Gmail's syntax)
 /// and to filter your to-dos locally.
-indirect enum SearchExpr {
+indirect enum SearchExpr: Sendable {
     case word(String)
     case not(SearchExpr)
     case and([SearchExpr])
@@ -188,6 +188,30 @@ indirect enum SearchExpr {
                 i += 1
                 return nil
             }
+        }
+    }
+}
+
+extension SearchExpr {
+    /// The words and phrases to highlight in matching emails: everything you searched for,
+    /// except NOT parts and filters like from:, after: or has: (subject:/body: values do count).
+    var highlightTerms: [String] {
+        switch self {
+        case .word(let w):
+            var t = w
+            if !t.hasPrefix("\""), let colon = t.firstIndex(of: ":") {
+                let field = t[..<colon].lowercased()
+                guard ["subject", "body", "text"].contains(field) else { return [] }
+                t = String(t[t.index(after: colon)...])
+            }
+            t = t.trimmingCharacters(in: CharacterSet(charactersIn: "\"()"))
+            let upper = t.uppercased()
+            guard t.count >= 2, upper != "AND", upper != "OR", upper != "NOT" else { return [] }
+            return [t]
+        case .not: return []
+        case .and(let es), .or(let es):
+            var seen = Set<String>()
+            return es.flatMap(\.highlightTerms).filter { seen.insert($0.lowercased()).inserted }
         }
     }
 }

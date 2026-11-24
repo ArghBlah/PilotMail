@@ -30,8 +30,6 @@ protocol MailService: Sendable {
     func counts() async throws -> MailCounts
 }
 
-extension SearchExpr: @unchecked Sendable {}
-
 private struct MessageModify: Encodable, Sendable { let addLabelIds: [String]; let removeLabelIds: [String] }
 
 // GmailAPI only holds a GoogleClient (an actor), so it is safe to share between tasks.

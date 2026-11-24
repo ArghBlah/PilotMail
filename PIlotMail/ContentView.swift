@@ -26,6 +26,16 @@ struct ContentView: View {
     @State private var routines = RoutineStore.shared
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var sidebarAutoHidden = false   // we folded it for space (not you)
+    @State private var windowWidth: CGFloat = 1200
+    @State private var storeProblem: String?       // saved data couldn't be opened (see PilotStore)
+    @State private var searchOpen = false          // the search box is active
+    @State private var tipsHidden = false          // you closed the tips (or searched) this time
+    @AppStorage("showSearchTips") private var showSearchTips = true
+
+    /// The search tips card shows while the search box is active, until you press Return or Hide.
+    private var showTipsCard: Bool {
+        showSearchTips && !tipsHidden && !focus.isOpen && (searchOpen || !model.searchText.isEmpty) && model.searchResults == nil
+    }
 
     private var current: SidebarItem { sidebar ?? .mail }
 
@@ -42,6 +52,7 @@ struct ContentView: View {
         }
         // Narrow window: fold the sidebar away rather than squish everything; bring it back when there's room.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
+            windowWidth = w
             let needed: CGFloat = current.area == .mail ? 240 + MailView.listMin + MailView.threadMin + 20 : 240 + 520
             if w < needed, columns != .detailOnly {
                 columns = .detailOnly
@@ -76,15 +87,8 @@ struct ContentView: View {
             }
             if current == .mail {
                 ToolbarItem(placement: .principal) {
-                    Picker("View", selection: $model.mailFilter) {
-                        ForEach(MailFilter.allCases) { f in
-                            let n = model.count(f)
-                            Text(n > 0 && f != .inbox ? "\(f.rawValue) \(n)" : f.rawValue).tag(f)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 400)
-                    .disabled(model.searchResults != nil)
+                    MailTabBar(style: windowWidth >= 1320 ? .full : windowWidth >= 940 ? .icons : .menu)
+                        .disabled(model.searchResults != nil)
                 }
             }
             ToolbarItemGroup(placement: .primaryAction) {
@@ -121,12 +125,25 @@ struct ContentView: View {
                 }
             }
         }
-        .searchable(text: $model.searchText, placement: .toolbar, prompt: "Search all mail (AND, OR, NOT)")
+        .searchable(text: $model.searchText, isPresented: $searchOpen, placement: .toolbar, prompt: "Search all mail (AND, OR, NOT)")
         .onSubmit(of: .search) {
             sidebar = .mail
+            tipsHidden = true                    // out of the way so you can see the results
             Task { await model.runSearch() }
         }
-        .onChange(of: model.searchText) { if model.searchText.isEmpty { model.clearSearch() } }
+        .onChange(of: searchOpen) { if searchOpen { tipsHidden = false } }
+        .onChange(of: model.searchText) { old, new in
+            if new.isEmpty { model.clearSearch() }
+            if old.isEmpty && !new.isEmpty && model.searchResults == nil { tipsHidden = false }
+        }
+        .overlay(alignment: .topTrailing) {
+            if showTipsCard {
+                SearchTipsCard { tipsHidden = true }
+                    .padding(.top, 6).padding(.trailing, 10)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: showTipsCard)
         .onChange(of: model.focusConversation) { if model.focusConversation != nil { sidebar = .mail } }
         .onChange(of: routines.showPage) { if routines.showPage { sidebar = .routines; routines.showPage = false } }
         .onChange(of: sidebar) {
@@ -139,6 +156,7 @@ struct ContentView: View {
                 Button("") { sidebar = .todos }.keyboardShortcut("2", modifiers: .command)
                 Button("") { sidebar = .calendar }.keyboardShortcut("3", modifiers: .command)
                 Button("") { sidebar = .routines }.keyboardShortcut("4", modifiers: .command)
+                Button("") { searchOpen = true }.keyboardShortcut("f", modifiers: .command)   // ⌘F: search
             }
             .opacity(0)
             .allowsHitTesting(false)
@@ -158,7 +176,10 @@ struct ContentView: View {
             }
             }
         }
-        .onAppear { model.start(context: context); DayRhythm.shared.start() }
+        .onAppear { model.start(context: context); DayRhythm.shared.start(); storeProblem = PilotStore.problem }
+        .alert("Your saved to-dos couldn't be opened", isPresented: Binding(get: { storeProblem != nil }, set: { if !$0 { storeProblem = nil } })) {
+            Button("OK") { storeProblem = nil }
+        } message: { Text(storeProblem ?? "") }
         .sheet(item: Binding(get: { rhythm.active }, set: { rhythm.active = $0 })) { kind in
             CheckInSheet(kind: kind).environment(model)
         }
@@ -191,7 +212,7 @@ struct ContentView: View {
         case .project(let id): TodoDashboard(projectID: id, tagID: nil)
         case .tag(let id): TodoDashboard(projectID: nil, tagID: id)
         case .folder(let id):
-            if let f = model.folders.values.flatMap({ $0 }).first(where: { $0.id == id }) {
+            if let f = (MailFolder.unified + model.folders.values.flatMap({ $0 })).first(where: { $0.id == id }) {
                 MailView().task(id: id) { await model.openFolder(f) }
             } else {
                 ContentUnavailableView("Folder not found", systemImage: "folder.badge.questionmark")
@@ -205,7 +226,12 @@ struct ContentView: View {
     }
 }
 
+/// What search understands. Shown from the ? button, and as a card under the search box while you search.
+/// With `insert`, the filters are buttons that add themselves to the search box.
 struct SearchHelp: View {
+    var insert: ((String) -> Void)? = nil
+    private let filters = ["from:", "to:", "subject:", "has:attachment", "is:unread", "label:", "after:2026/01/31", "before:", "larger:5M"]
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Search all your mail").font(.headline)
@@ -217,16 +243,57 @@ struct SearchHelp: View {
                 Text("**\"exact phrase\"**")
             }
             Divider()
-            Text("Gmail filters work too:").font(.subheadline.bold())
-            Text("from:  to:  subject:  has:attachment  is:unread  label:  after:2026/01/31  before:  larger:5M")
-                .font(.caption.monospaced())
+            Text(insert == nil ? "Gmail filters work too:" : "Gmail filters work too (click one to add it):").font(.subheadline.bold())
+            if let insert {
+                WrapLayout(spacing: 5) {
+                    ForEach(filters, id: \.self) { f in
+                        Button(f) { insert(f) }
+                            .buttonStyle(.plain)
+                            .font(.caption.monospaced())
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                            .focusable(false)       // clicking one keeps you typing in the search box
+                    }
+                }
+            } else {
+                Text(filters.joined(separator: "  ")).font(.caption.monospaced())
+            }
             Divider()
             Text("Example").font(.subheadline.bold())
             Text("(invoice OR receipt) AND from:acme NOT newsletter").font(.caption.monospaced())
             Text("Press Return to search. Clear the box to go back.").font(.caption).foregroundStyle(.secondary)
         }
         .padding()
+        .frame(width: 380, alignment: .leading)
+    }
+}
+
+/// The search reference that appears under the search box while you search. It's part of the window
+/// (not a separate popup), so it never takes the cursor away from what you're typing.
+struct SearchTipsCard: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage("showSearchTips") private var showTips = true
+    var close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SearchHelp { filter in
+                let t = model.searchText
+                model.searchText = t.isEmpty || t.hasSuffix(" ") ? t + filter : t + " " + filter
+            }
+            Divider()
+            HStack {
+                Toggle("Show these tips when I search", isOn: $showTips)
+                    .toggleStyle(.checkbox).font(.caption).focusable(false)
+                Spacer()
+                Button("Hide", action: close).controlSize(.small).focusable(false)
+            }
+            .padding(.horizontal).padding(.vertical, 8)
+        }
         .frame(width: 380)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
+        .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
     }
 }
 
@@ -270,8 +337,29 @@ struct Sidebar: View {
                 }
             }
 
-            // Folders: one row per account. Click it to open or close that account's folders.
+            // Folders: Inbox / Sent / Deleted Items for every account at once, then one row per account.
             Section("Folders") {
+                let inboxOn = selection == .mail && model.mailFilter == .inbox && model.searchResults == nil
+                Button {
+                    model.clearSearch()
+                    model.mailFilter = .inbox
+                    selection = .mail
+                } label: {
+                    Label("Inbox", systemImage: "tray.2")
+                        .badge(unreadInbox)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.vertical, 2).padding(.horizontal, 6)
+                .background(inboxOn ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                .help("Your unified inbox, across every account in the unified view")
+                ForEach(MailFolder.unified) { f in
+                    row(.folder(f.id)) { Label(f.name, systemImage: f.icon) }
+                        .help("\(f.name) from every account in the unified view")
+                }
+                Divider().padding(.vertical, 2)
                 ForEach(model.accounts) { a in
                     let open = expanded(a.email)
                     Button {
@@ -335,6 +423,11 @@ struct Sidebar: View {
         }
         .listStyle(.sidebar)
         .sheet(isPresented: $showAddIMAP) { AddIMAPAccountSheet() }
+    }
+
+    private var unreadInbox: Int {
+        let included = Set(model.includedAccounts.map(\.email))
+        return model.inboxThreads.filter { $0.unread && included.contains($0.account) }.count
     }
 
     /// A sidebar row that highlights when it's the current view.

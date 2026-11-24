@@ -174,21 +174,28 @@ struct MailList: View {
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             Divider()
+            if model.mailFilter == .inbox && model.currentFolder == nil && model.searchResults == nil {
+                DeliveryBanner()
+            }
 
             if sections.allSatisfy({ $0.items.isEmpty }) {
                 if model.isLoadingFolder {
                     ProgressView("Loading folder…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ContentUnavailableView(emptyText, systemImage: "sparkles")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
                 List(selection: $selection) {
                     ForEach(sections) { s in
-                        Section(s.title) {
+                        Section {
                             ForEach(s.items) { c in
                                 ConversationRow(conversation: c).tag(c.id)
+                                    .conversationSwipes(c, selection: $selection, sheet: $sheet)
                                     .contextMenu { RowMenu(conversation: c, selection: $selection, sheet: $sheet, all: sections.flatMap(\.items)) }
                             }
+                        } header: {
+                            if s.newsletterSender != nil { NewsletterHeader(section: s) } else { Text(s.title) }
                         }
                     }
                 }
@@ -215,6 +222,8 @@ struct MailList: View {
         case .today: return "Nothing needs you today"
         case .setAside: return "Nothing set aside"
         case .upcoming: return "No reminders coming up"
+        case .waiting: return "Not waiting on anyone. Right-click a conversation → Waiting for a Reply to track one."
+        case .newsletters: return "No newsletters in your inbox"
         }
     }
 
@@ -298,6 +307,7 @@ struct ConversationRow: View {
                 }
                 Text(c.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 FlowChips(meta: meta, todoCount: todos.count, overdue: todos.contains(where: \.isOverdue))
+                CalmChips(conversation: c)
             }
         }
         .padding(.vertical, 3)
@@ -375,6 +385,8 @@ struct RowMenu: View {
         Button("Add to project…") { selection = Set(targets.map(\.id)); sheet = .project }
         Button("Tags…") { selection = Set(targets.map(\.id)); sheet = .tags }
         Button("Move to folder…") { selection = Set(targets.map(\.id)); sheet = .folder }
+        Divider()
+        CalmRowMenu(conversation: conversation)
         Divider()
         if targets.count > 1 {
             Button("Merge \(targets.count) conversations") { model.merge(targets); selection = [] }

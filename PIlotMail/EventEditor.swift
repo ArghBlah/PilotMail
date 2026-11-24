@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// Create or edit a Google Calendar event.
+/// Create or edit a calendar event (Google or Apple), including how it repeats.
 struct EventEditor: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let event: CalEvent?
+    var startAt: Date? = nil          // new events: a day picked in the month view
 
     @State private var title = ""
     @State private var start = Date()
@@ -14,6 +15,13 @@ struct EventEditor: View {
     @State private var notes = ""
     @State private var calendarKey = ""   // "account|calendarID"
     @State private var saving = false
+    @State private var rule: EventRepeat?
+    @State private var originalRule: EventRepeat?
+    @State private var loadingRule = false
+    @State private var askScope = false
+    @State private var askDelete = false
+
+    private var isSeries: Bool { event?.seriesID != nil }
 
     var body: some View {
         Form {
@@ -28,6 +36,11 @@ struct EventEditor: View {
             Toggle("All day", isOn: $allDay)
             DatePicker("Starts", selection: $start, displayedComponents: allDay ? [.date] : [.date, .hourAndMinute])
             DatePicker("Ends", selection: $end, in: start..., displayedComponents: allDay ? [.date] : [.date, .hourAndMinute])
+            RepeatRow(rule: $rule, start: start, loading: loadingRule)
+            if isSeries {
+                Text("This is a repeating event. When you save, you can change just this one or all of them.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             TextField("Location", text: $location)
             TextField("Notes", text: $notes, axis: .vertical).lineLimit(3...8)
             if let ev = event, ev.seriesKey != nil {
@@ -46,17 +59,52 @@ struct EventEditor: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480)
+        .frame(width: 500)
         .onAppear(perform: load)
+        .task {
+            guard let ev = event, ev.seriesID != nil else { return }
+            loadingRule = true
+            let r = await model.repeatRule(for: ev)
+            rule = r
+            originalRule = r
+            loadingRule = false
+        }
         .onChange(of: start) {
             if end < start { end = start.addingTimeInterval(allDay ? 0 : 3600) }
         }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            ToolbarItem(placement: .confirmationAction) {
-                Button(event == nil ? "Create" : "Save") { Task { await save() } }
-                    .disabled(title.isEmpty || calendarKey.isEmpty || saving)
+            if event != nil {
+                ToolbarItem(placement: .destructiveAction) {
+                    Button("Delete", role: .destructive) {
+                        if isSeries { askDelete = true } else { Task { if let e = event { await model.deleteEvent(e) }; dismiss() } }
+                    }
+                }
             }
+            ToolbarItem(placement: .confirmationAction) {
+                Button(event == nil ? "Create" : "Save") {
+                    // Changing how a series repeats only makes sense for the whole series.
+                    if isSeries && rule == originalRule { askScope = true }
+                    else { Task { await save(isSeries ? .series : .single) } }
+                }
+                .disabled(title.isEmpty || calendarKey.isEmpty || saving || loadingRule)
+            }
+        }
+        .confirmationDialog("Change a repeating event", isPresented: $askScope) {
+            Button("Only This Event") { Task { await save(.single) } }
+            Button("All Events in the Series") { Task { await save(.series) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("“All events” keeps each one on its own day and moves them by the same amount you moved this one.")
+        }
+        .confirmationDialog("Delete a repeating event", isPresented: $askDelete) {
+            Button("Delete Only This Event", role: .destructive) {
+                Task { if let e = event { await model.deleteEvent(e) }; dismiss() }
+            }
+            Button("Delete All Events in the Series", role: .destructive) {
+                Task { if let e = event { await model.deleteSeries(e) }; dismiss() }
+            }
+            Button("Cancel", role: .cancel) {}
         }
     }
 
@@ -69,23 +117,25 @@ struct EventEditor: View {
             calendarKey = "\(e.account)|\(e.calendarID)"
         } else {
             let cal = Calendar.current
-            let nextHour = cal.nextDate(after: Date(), matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? Date()
-            start = nextHour
-            end = nextHour.addingTimeInterval(3600)
+            if let day = startAt, !cal.isDateInToday(day) {
+                start = cal.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
+            } else {
+                start = cal.nextDate(after: Date(), matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? Date()
+            }
+            end = start.addingTimeInterval(3600)
             if let first = model.editableCalendars.first(where: { $0.cal.id == $0.account }) ?? model.editableCalendars.first {
                 calendarKey = "\(first.account)|\(first.cal.id)"
             }
         }
     }
 
-    private func save() async {
+    private func save(_ scope: EventScope) async {
         saving = true
         let parts = calendarKey.split(separator: "|", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return }
-        await model.saveEvent(account: parts[0], calendarID: parts[1], eventID: event?.eventID,
+        await model.saveEvent(account: parts[0], calendarID: parts[1], event: event,
                               title: title, start: start, end: end, allDay: allDay,
-                              location: location, notes: notes)
+                              location: location, notes: notes, rule: rule, scope: scope)
         dismiss()
     }
 }
-

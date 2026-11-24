@@ -7,6 +7,8 @@ struct SettingsView: View {
             InsightsView().tabItem { Label("Insights", systemImage: "chart.bar.xaxis") }
             AccountsSettings().tabItem { Label("Accounts", systemImage: "person.crop.circle") }
             ComposeSettings().tabItem { Label("Compose", systemImage: "square.and.pencil") }
+            CalmMailSettings().tabItem { Label("Calm Mail", systemImage: "leaf") }
+            SwipeSettingsView().tabItem { Label("Swipes", systemImage: "hand.draw") }
             FocusSettings().tabItem { Label("Focus", systemImage: "scope") }
             DaySettings().tabItem { Label("Day", systemImage: "sun.horizon") }
             AppearanceSettings().tabItem { Label("Appearance", systemImage: "paintpalette") }

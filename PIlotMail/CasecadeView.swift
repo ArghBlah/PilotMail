@@ -4,6 +4,10 @@ enum AllDayStyle: String, CaseIterable, Identifiable {
     case full = "Full rows", compact = "Compact", hidden = "Hidden"
     var id: String { rawValue }
 }
+enum CalendarStyle: String, CaseIterable, Identifiable {
+    case list = "List", month = "Month"
+    var id: String { rawValue }
+}
 enum CascadeColor: String, CaseIterable, Identifiable {
     case bar = "Side bar", tint = "Tinted row", corner = "Corner square"
     var id: String { rawValue }
@@ -38,47 +42,54 @@ struct CascadeView: View {
     @State private var todoDraft: TodoDraft?
     @State private var routineDraft: Routine?
     @State private var now = Date()
+    @AppStorage("cascadePlanPanel") private var showPlan = true
+    @State private var width: CGFloat = 1000
+    @State private var blockRequest: BlockRequest?
+    @State private var dropDay: Date?
+    @AppStorage("calendarStyle") private var style: CalendarStyle = .list
+
+    /// The to-do panel only appears when there's room for it beside the calendar.
+    private var planFits: Bool { width >= 760 }
 
     var body: some View {
         let list = entries(now: now)
+        let passed = passedItems(now: now)
         VStack(spacing: 0) {
             controls
             Divider()
-            TodayRoutinesStrip()
-            if list.isEmpty {
-                ContentUnavailableView("Nothing coming up", systemImage: "calendar",
-                                       description: Text(model.accounts.isEmpty ? "Add a Google account first." : "Enjoy the free time."))
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 4) {
-                            // Grouped by day under clear headings. "Today" is always there, with the
-                            // red now-line at the right spot in it, even when today has nothing else.
-                            ForEach(days(list, now: now), id: \.day) { group in
-                                DayHeader(day: group.day, now: now)
-                                    .id(Calendar.current.isDateInToday(group.day) ? "today" : "d\(group.day.timeIntervalSince1970)")
-                                let isToday = Calendar.current.isDateInToday(group.day)
-                                ForEach(Array(group.items.enumerated()), id: \.element.id) { i, entry in
-                                    if isToday && showNowLine(before: i, in: group.items, now: now) { NowLine(now: now).id("now") }
-                                    row(entry, firstOfDay: false)
-                                }
-                                if isToday && !group.items.contains(where: { !$0.allDay && $0.end > now }) {
-                                    NowLine(now: now).id("now")
-                                    if group.items.isEmpty {
-                                        Text("Nothing else on your calendar today")
-                                            .font(.callout).foregroundStyle(.secondary)
-                                            .padding(.leading, 102).padding(.bottom, 6)
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    TodayRoutinesStrip()
+                    if style == .month {
+                        MonthCalendarView(compact: width - (showPlan && planFits ? 260 : 0) < 900, blockRequest: $blockRequest)
+                    } else {
+                        DayFitBanner()
+                        // Things whose time has passed but that you haven't dealt with collect here, above the list,
+                        // instead of scrolling away.
+                        if !passed.isEmpty { PassedTray(items: passed, now: now, edit: { editing = $0 }, editTodo: { todoDraft = TodoDraft(editing: $0) }) }
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 4) {
+                                    // Grouped by day under clear headings. "Today" is always there, with the
+                                    // red now-line at the right spot in it, even when today has nothing else.
+                                    ForEach(days(list, now: now), id: \.day) { group in
+                                        dayGroup(group)
                                     }
                                 }
+                                .padding(16)
                             }
+                            .themedBackground()
+                            .onAppear { proxy.scrollTo("today", anchor: .top) }
                         }
-                        .padding(16)
                     }
-                    .themedBackground()
-                    .onAppear { proxy.scrollTo("today", anchor: .top) }
+                }
+                if showPlan && planFits {
+                    Divider()
+                    PlanPanel(request: $blockRequest).frame(width: 260)
                 }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         // Update countdowns every 30 seconds. Stops by itself when you leave this view.
         .task {
             while !Task.isCancelled {
@@ -90,6 +101,51 @@ struct CascadeView: View {
         .sheet(isPresented: $creating) { EventEditor(event: nil) }
         .sheet(item: $todoDraft) { TodoEditor(draft: $0) }
         .sheet(item: $routineDraft) { RoutineEditor(routine: $0) }
+        .sheet(item: $blockRequest) { BlockTimeSheet(todo: $0.todo, day: $0.day) }
+    }
+
+    /// One day: its heading and rows. Today and later days take a dropped to-do and block time for it.
+    private func dayGroup(_ group: (day: Date, items: [CascadeEntry])) -> some View {
+        let cal = Calendar.current
+        let isToday = cal.isDateInToday(group.day)
+        let past = group.day < cal.startOfDay(for: now)
+        let targeted = dropDay == group.day
+        return VStack(alignment: .leading, spacing: 4) {
+            DayHeader(day: group.day, now: now)
+                .id(isToday ? "today" : "d\(group.day.timeIntervalSince1970)")
+            ForEach(Array(group.items.enumerated()), id: \.element.id) { i, entry in
+                if isToday && showNowLine(before: i, in: group.items, now: now) { NowLine(now: now).id("now") }
+                row(entry, firstOfDay: false)
+            }
+            if isToday && !group.items.contains(where: { !$0.allDay && $0.end > now }) {
+                NowLine(now: now).id("now")
+                if group.items.isEmpty {
+                    Text("Nothing else on your calendar today")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .padding(.leading, 102).padding(.bottom, 6)
+                }
+            }
+            if targeted {
+                Label("Drop to block time on \(isToday ? "today" : group.day.formatted(.dateTime.weekday(.wide)))",
+                      systemImage: "calendar.badge.plus")
+                    .font(.callout.bold()).foregroundStyle(Color.accentColor)
+                    .padding(.leading, 102).padding(.vertical, 4)
+            }
+        }
+        .padding(.horizontal, targeted ? 6 : 0).padding(.bottom, targeted ? 6 : 0)
+        .background {
+            if targeted { RoundedRectangle(cornerRadius: 10).fill(Color.accentColor.opacity(0.08)) }
+        }
+        .overlay {
+            if targeted { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])) }
+        }
+        .dropDestination(for: String.self) { ids, _ in
+            guard !past, let id = ids.first, let t = model.todo(id: id) else { return false }
+            blockRequest = BlockRequest(todo: t, day: group.day)
+            return true
+        } isTargeted: { on in
+            if on && !past { dropDay = group.day } else if dropDay == group.day { dropDay = nil }
+        }
     }
 
     @ViewBuilder
@@ -115,6 +171,9 @@ struct CascadeView: View {
                     }
                     Divider()
                     Button("Delete event", role: .destructive) { Task { await model.deleteEvent(ev) } }
+                    if ev.seriesID != nil {
+                        Button("Delete All Repeats of This Event", role: .destructive) { Task { await model.deleteSeries(ev) } }
+                    }
                 }
         case .due(let t):
             CascadeTodoRow(todo: t, date: entry.start, isReminder: false, now: now, firstOfDay: firstOfDay) {
@@ -130,7 +189,15 @@ struct CascadeView: View {
     private var controls: some View {
         @Bindable var model = model
         return HStack(spacing: 12) {
-            Text("Cascade").font(.title2.bold())
+            Picker("View", selection: $style) {
+                Label("List", systemImage: "list.bullet").tag(CalendarStyle.list)
+                Label("Month", systemImage: "calendar").tag(CalendarStyle.month)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .help("List: everything coming up, in order. Month: a traditional calendar.")
+            Text(style == .list ? "Cascade" : "Month").font(.title2.bold())
             Picker("Look ahead", selection: $model.cascadeMonths) {
                 ForEach([1, 2, 3, 6, 12], id: \.self) { Text("\($0) month\($0 == 1 ? "" : "s")").tag($0) }
             }
@@ -148,6 +215,11 @@ struct CascadeView: View {
             }
             .fixedSize()
             Spacer()
+            if planFits {
+                Toggle(isOn: $showPlan) { Label("To-dos", systemImage: "sidebar.right") }
+                    .toggleStyle(.button)
+                    .help("Show your to-dos beside the calendar, to drag onto a day")
+            }
             Button { showCalendars.toggle() } label: { Label("Calendars", systemImage: "line.3.horizontal.decrease.circle") }
                 .popover(isPresented: $showCalendars) { CalendarToggles().padding().frame(width: 320) }
             Button { creating = true } label: { Label("New event", systemImage: "plus") }
@@ -163,8 +235,10 @@ struct CascadeView: View {
         if model.useAppleCalendar { included.insert(AppleCalendar.accountKey) }
         var out: [CascadeEntry] = model.events.compactMap { ev in
             // Routines live in their own strip, not in the calendar flow.
-            guard included.contains(ev.account), !model.isCleared(ev), !RoutineStore.shared.isRoutine(ev) else { return nil }
+            guard included.contains(ev.account), !model.isCleared(ev), !RoutineStore.shared.isRoutine(ev), ev.start <= horizon else { return nil }
             if ev.allDay && allDayStyle == .hidden { return nil }
+            // Passed and not ticked off: shown in the tray at the top instead.
+            if isPassed(ev, now: now) { return nil }
             // Ticked-off events stay (crossed out) until you clear them.
             let keep = ev.end > now || model.isCompleted(ev) || (keepFinished && ev.end >= startOfToday && !ev.allDay)
             return keep ? CascadeEntry(id: "e|\(ev.id)", start: ev.start, end: ev.end, allDay: ev.allDay, kind: .event(ev)) : nil
@@ -179,8 +253,8 @@ struct CascadeView: View {
                 }
                 continue
             }
-            // Due dates stay visible once overdue, so nothing slips away.
-            if showDue, let d = t.dueDate, d <= horizon {
+            // Overdue to-dos wait in the tray at the top; upcoming ones flow in the list.
+            if showDue, let d = t.dueDate, d <= horizon, d > now {
                 out.append(CascadeEntry(id: "d|\(t.id)", start: d, end: d, allDay: false, kind: .due(t)))
             }
             // Reminders show until their time has passed.
@@ -201,6 +275,33 @@ struct CascadeView: View {
         return groups.keys.sorted().map { (day: $0, items: groups[$0]!) }
     }
 
+
+    // MARK: Passed, not dealt with
+
+    /// An event from today whose time is over and that you haven't ticked off or let go of.
+    private func isPassed(_ ev: CalEvent, now: Date) -> Bool {
+        !ev.allDay && ev.end <= now && ev.start >= Calendar.current.startOfDay(for: now)
+            && !model.isCompleted(ev) && !PassedStore.shared.isDismissed("e|\(ev.id)")
+    }
+
+    /// What goes in the tray at the top: today's passed events, and overdue to-dos (until done or given a new date).
+    private func passedItems(now: Date) -> [CascadeEntry] {
+        var included = Set(model.includedAccounts.map(\.email))
+        if model.useAppleCalendar { included.insert(AppleCalendar.accountKey) }
+        var out: [CascadeEntry] = model.events.compactMap { ev in
+            guard included.contains(ev.account), !model.isCleared(ev), !RoutineStore.shared.isRoutine(ev), isPassed(ev, now: now) else { return nil }
+            return CascadeEntry(id: "e|\(ev.id)", start: ev.start, end: ev.end, allDay: false, kind: .event(ev))
+        }
+        if showDue {
+            for t in model.liveTodos where !t.done {
+                if let d = t.dueDate, d <= now {
+                    out.append(CascadeEntry(id: "d|\(t.id)", start: d, end: d, allDay: false, kind: .due(t)))
+                }
+            }
+        }
+        // Oldest first, so the newest one lands at the bottom, nearest the list.
+        return out.sorted { $0.end < $1.end }
+    }
     private func showNowLine(before i: Int, in list: [CascadeEntry], now: Date) -> Bool {
         let e = list[i]
         guard !e.allDay, e.end > now else { return false }
@@ -440,11 +541,14 @@ struct CascadeRow: View {
 }
 
 /// The animated glow on whatever is happening right now.
-/// Draws at about 20 frames a second for just this one row, and stops when the row scrolls off screen.
+/// About 15 frames a second for just this one row. It rests (a still glow) when Pilot Mail is in the
+/// background or Reduce Motion is on, and stops when the row scrolls off screen.
 struct HappeningBand: View {
     let color: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var activity = AppActivity.shared
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20)) { tl in
+        TimelineView(.animation(minimumInterval: 1.0 / 15, paused: reduceMotion || !activity.isActive)) { tl in
             GeometryReader { geo in
                 let w = geo.size.width
                 let t = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4) / 2.4
@@ -510,5 +614,126 @@ struct CalendarToggles: View {
             }
         }
         .toggleStyle(.checkbox)
+    }
+}
+
+// MARK: - The tray of passed, unfinished things
+
+/// Events you let go of from the tray, without ticking them off. Saved on this Mac; old ones tidy themselves away.
+@MainActor @Observable
+final class PassedStore {
+    static let shared = PassedStore()
+    private(set) var dismissed: [String: Date]
+
+    private init() {
+        let raw = UserDefaults.standard.dictionary(forKey: "passedDismissed") as? [String: Date] ?? [:]
+        dismissed = raw.filter { Date().timeIntervalSince($0.value) < 3 * 86400 }
+    }
+
+    func isDismissed(_ key: String) -> Bool { dismissed[key] != nil }
+
+    func dismiss(_ keys: [String]) {
+        for k in keys { dismissed[k] = Date() }
+        UserDefaults.standard.set(dismissed, forKey: "passedDismissed")
+    }
+}
+
+/// "Passed, not dealt with": sits above the list and grows as things pass, until you tick them off,
+/// give them a new date, or let them go.
+struct PassedTray: View {
+    @Environment(AppModel.self) private var model
+    let items: [CascadeEntry]
+    let now: Date
+    let edit: (CalEvent) -> Void
+    let editTodo: (TodoItem) -> Void
+    @AppStorage("passedTrayOpen") private var open = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button { withAnimation(.easeInOut(duration: 0.15)) { open.toggle() } } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right").font(.caption.bold())
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                        Image(systemName: "tray.full").foregroundStyle(.orange)
+                        Text("Passed, not dealt with").font(.headline)
+                        Text("\(items.count)").font(.caption.bold().monospacedDigit())
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.orange.opacity(0.2)))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                let events = items.compactMap { e -> String? in if case .event = e.kind { return e.id } else { return nil } }
+                if !events.isEmpty {
+                    Button("Let go of the events") { PassedStore.shared.dismiss(events) }
+                        .controlSize(.small)
+                        .help("Clears the passed events from here without ticking them off. Overdue to-dos stay until you finish them or pick a new date.")
+                }
+            }
+            if open {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(items) { entry in row(entry) }
+                    }
+                }
+                .frame(maxHeight: min(CGFloat(items.count) * 44 + 4, 220))
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(Color.orange.opacity(0.06))
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    @ViewBuilder private func row(_ entry: CascadeEntry) -> some View {
+        switch entry.kind {
+        case .event(let ev):
+            HStack(spacing: 8) {
+                Button { model.toggleCompleted(ev) } label: { Image(systemName: "square").font(.title3).foregroundStyle(.secondary) }
+                    .buttonStyle(.plain).help("Done: tick it off")
+                RoundedRectangle(cornerRadius: 2).fill(Color(hex: ev.calendarColor)).frame(width: 4, height: 22)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(ev.title).lineLimit(1)
+                    Text("\(ev.start.formatted(date: .omitted, time: .shortened))–\(ev.end.formatted(date: .omitted, time: .shortened)) · ended \(ago(ev.end))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Let go") { PassedStore.shared.dismiss([entry.id]) }.controlSize(.small)
+                    .help("Remove it from here without ticking it off")
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { edit(ev) }
+        case .due(let t), .reminder(let t):
+            HStack(spacing: 8) {
+                Button { model.toggleDone(t) } label: { Image(systemName: "circle").font(.title3).foregroundStyle(.orange) }
+                    .buttonStyle(.plain).help("Mark done")
+                Image(systemName: "flag.fill").font(.caption).foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(t.title).lineLimit(1)
+                    Text("was due \(entry.start.formatted(date: Calendar.current.isDateInToday(entry.start) ? .omitted : .abbreviated, time: .shortened))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Menu("New date") {
+                    Button("Later today") { model.reschedule(t, to: Date().addingTimeInterval(2 * 3600)) }
+                    Button("Tomorrow") { model.reschedule(t, daysFromToday: 1) }
+                    Button("Next week") { model.reschedule(t, daysFromToday: 7) }
+                    Divider()
+                    Button("Pick a date…") { editTodo(t) }
+                }
+                .controlSize(.small)
+                .fixedSize()
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { editTodo(t) }
+        }
+    }
+
+    private func ago(_ d: Date) -> String {
+        let mins = max(0, Int(now.timeIntervalSince(d) / 60))
+        if mins < 1 { return "just now" }
+        if mins < 60 { return "\(mins) min ago" }
+        return "\(mins / 60) h \(mins % 60) m ago"
     }
 }
