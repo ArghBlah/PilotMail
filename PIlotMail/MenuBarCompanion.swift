@@ -1,8 +1,190 @@
-//
-//  MenuBarCompanion.swift
-//  PIlotMail
-//
-//  Created by Erik Sebellin-Ross on 11/23/26.
-//
+import SwiftUI
+import AppKit
 
-import Foundation
+/// A clock that ticks once a second, for the menu bar label.
+@MainActor @Observable
+final class MenuClock {
+    static let shared = MenuClock()
+    var now = Date()
+    private init() {
+        Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: .seconds(1))
+                self?.now = Date()
+            }
+        }
+    }
+}
+
+/// What shows in the menu bar: the timer while it runs, a countdown when an event is close, otherwise the icon.
+struct MenuBarLabel: View {
+    @Environment(AppModel.self) private var model
+    @State private var focus = PilotFocus.shared
+    @State private var clockSource = MenuClock.shared
+
+    // One Text with the icon inside it: the menu bar shows that reliably.
+    var body: some View {
+        let now = clockSource.now
+        if focus.isActive {
+            let icon = Image(systemName: focus.phase.isBreak ? "cup.and.saucer.fill" : (focus.isRunning ? "timer" : "pause.circle"))
+            Text("\(icon) \(clock(focus.remaining(at: now)))").monospacedDigit()
+        } else if let next = model.nextEvent, next.start.timeIntervalSince(now) <= 15 * 60 {
+            Text("\(Image(systemName: "calendar.badge.clock")) \(short(next.title)) \(max(1, Int(next.start.timeIntervalSince(now) / 60))) min")
+        } else {
+            Image(systemName: "scope")
+        }
+    }
+
+    private func short(_ s: String) -> String { s.count > 18 ? String(s.prefix(17)) + "…" : s }
+}
+
+/// The little window that opens from the menu bar.
+struct CompanionView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    @State private var focus = PilotFocus.shared
+    @State private var rhythm = DayRhythm.shared
+    @State private var quick = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // Header
+            HStack {
+                Text(Date().formatted(.dateTime.weekday(.wide).month().day())).font(.headline)
+                Spacer()
+                Text("✓ \(model.doneToday.count) · \(duration(focus.focusedToday)) focused")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            // Now / next
+            TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                if let cur = model.currentEvent {
+                    row("calendar", .orange, "Now: \(cur.title)", "until \(cur.end.formatted(date: .omitted, time: .shortened))")
+                } else if let next = model.nextEvent, Calendar.current.isDateInToday(next.start) {
+                    let mins = Int(next.start.timeIntervalSince(ctx.date) / 60)
+                    row("calendar", mins <= 15 ? .orange : .secondary, next.title,
+                        mins < 60 ? "in \(mins) min" : "at \(next.start.formatted(date: .omitted, time: .shortened))")
+                } else {
+                    row("calendar", .secondary, "Nothing else on your calendar today", "")
+                }
+            }
+
+            Divider()
+
+            // The one thing + timer
+            if focus.isActive {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(focus.phase.isBreak ? focus.phase.label : focus.timerTitle).font(.title3.bold()).lineLimit(2)
+                    if let t = model.todo(id: focus.timerTodoID), let s = t.nextStep {
+                        Label("Next step: \(s.text)", systemImage: "arrow.turn.down.right").font(.callout).foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                            Text(clock(focus.remaining(at: ctx.date)))
+                                .font(.system(size: 28, weight: .semibold, design: .rounded)).monospacedDigit()
+                                .foregroundStyle(focus.phase.isBreak ? .green : .purple)
+                        }
+                        Spacer()
+                        if focus.isRunning { Button { focus.pause() } label: { Image(systemName: "pause.fill") } }
+                        else if focus.pausedLeft != nil { Button { focus.resume() } label: { Image(systemName: "play.fill") } }
+                        if focus.phase.isBreak { Button("Skip break") { focus.skipBreak() } }
+                        else { Button { focus.stop(record: true); bringUpMain() } label: { Image(systemName: "stop.fill") } }
+                    }
+                }
+            } else if let t = (rhythm.picks.first { !$0.done }) ?? model.focusQueue().first {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(rhythm.isPicked(t.id) ? "TODAY'S PICK" : "YOUR ONE THING").font(.caption2.bold()).foregroundStyle(.secondary)
+                    Text(t.title).font(.title3.bold()).lineLimit(3)
+                    if !t.resumeNote.isEmpty {
+                        Label(t.resumeNote, systemImage: "bookmark.fill").font(.callout).foregroundStyle(.orange).lineLimit(2)
+                    } else if let s = t.nextStep {
+                        Label("Next step: \(s.text)", systemImage: "arrow.turn.down.right").font(.callout).foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Button { focus.startFocus(todo: t) } label: { Label("Start \(focus.focusMinutes) min", systemImage: "play.fill") }
+                            .buttonStyle(.borderedProminent)
+                        Button { model.toggleDone(t) } label: { Label("Done", systemImage: "checkmark") }
+                        Spacer()
+                        Button("Focus mode") { focus.open(.todo, todo: t); bringUpMain() }
+                    }
+                    .controlSize(.small)
+                }
+            } else {
+                Text("Nothing to do. Enjoy it. ☀️").foregroundStyle(.secondary)
+            }
+
+            // Today's picks
+            if !rhythm.picks.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Today's picks").font(.caption.bold()).foregroundStyle(.orange)
+                    ForEach(rhythm.picks) { t in
+                        Button { model.toggleDone(t) } label: {
+                            HStack {
+                                Image(systemName: t.done ? "checkmark.circle.fill" : "circle").foregroundStyle(t.done ? .green : .secondary)
+                                Text(t.title).strikethrough(t.done).foregroundStyle(t.done ? .secondary : .primary).lineLimit(1)
+                                Spacer()
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if !model.needsNewDate.isEmpty {
+                Button { bringUpMain() } label: {
+                    Label("\(model.needsNewDate.count) to-do\(model.needsNewDate.count == 1 ? "" : "s") need a new date", systemImage: "calendar.badge.clock")
+                        .font(.callout).foregroundStyle(.brown)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Divider()
+
+            HStack {
+                Image(systemName: "plus.circle.fill").foregroundStyle(.secondary)
+                TextField("Quick add a to-do…", text: $quick)
+                    .textFieldStyle(.plain)
+                    .onSubmit {
+                        let s = quick.trimmingCharacters(in: .whitespaces)
+                        guard !s.isEmpty else { return }
+                        _ = model.addTodo(title: s)
+                        quick = ""
+                    }
+            }
+
+            HStack {
+                Button("Plan my day") { rhythm.show(.morning); bringUpMain() }
+                Button("Wrap up") { rhythm.show(.evening); bringUpMain() }
+                Spacer()
+                Button { bringUpMain() } label: { Image(systemName: "macwindow") }.help("Open Pilot Mail")
+                Button { NSApp.activate(ignoringOtherApps: true); openSettings() } label: { Image(systemName: "gearshape") }.help("Settings")
+            }
+            .controlSize(.small)
+        }
+        .padding(14)
+        .frame(width: 340)
+    }
+
+    private func row(_ icon: String, _ color: Color, _ title: String, _ detail: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon).foregroundStyle(color)
+            Text(title).lineLimit(1)
+            Spacer()
+            Text(detail).foregroundStyle(color == .secondary ? .secondary : color)
+        }
+        .font(.callout)
+    }
+
+    /// Brings the main window to the front, opening it if you closed it.
+    private func bringUpMain() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let w = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true && $0.canBecomeMain }) {
+            w.makeKeyAndOrderFront(nil)
+        } else {
+            openWindow(id: "main")
+        }
+    }
+}

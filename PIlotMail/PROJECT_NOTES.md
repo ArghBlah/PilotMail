@@ -44,6 +44,8 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 
 - MailService: the shared mail interface (+ GmailAPI conformance). IMAPService: IMAP account logic. IMAPSession: IMAP commands. MailSocket: TLS connection + SMTP sending. RawMIME: parses raw emails into Gmail's shape. IMAPAccountViews: Add iCloud account sheet
 - FocusEngine: PilotFocus (focus mode state + timer + focus records in UserDefaults "focusRecords"), focus queue scoring, Done today. FocusViews: focus screen, timer panel, toolbar TimerPill, Where-was-I and stretch-done sheets, Done today list/strip, Settings → Focus
+- EmailNotes: fills a new email to-do's notes (block starts with "— From the email —"): AI summary + key points, plus NSDataDetector dates/links/phones/addresses and money amounts. Setting key autoEmailNotes (default on). Check-ins catch up: DayRhythm.lastDue(); evening may be yesterday's (within 20h, shown first), morning dropped if the evening is later. Layout: MailView folds the to-do panel, then shrinks the list, then shows one column; ContentView folds the sidebar when narrow (sidebarAutoHidden)
+- Steps: TodoStep + TodoItem.steps (JSON in stepsJSON), needsNewDate, StepHelper (AI break-down), StepsEditor. DayRhythm: check-in + heads-up loop (20s), today's picks (UserDefaults todayPicks/todayPicksDay), reschedule helpers, NeedsNewDateCard, check-in sheets, Settings → Day. MenuBarCompanion: MenuBarExtra label + companion window (main window id "main")
 ## Decisions
 - Email HTML: JavaScript off, remote content blocked until "Load images", links open in browser
 - Text is decoded as UTF-8 first if valid (many senders mislabel their charset)
@@ -90,6 +92,8 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - v2.7: iCloud Mail (IMAP + SMTP), mark single messages read/unread, compose fields left-aligned with labels that hide when you click in
 - v2.7.1: Sendable fix, iCloud sign-in tries more username/password forms (worked)
 - v3.0 (Phase 1, Focus): focus mode (one to-do / emails one by one), focus + Pomodoro timer, "Where was I?" notes, Done today
+- v3.1 (Phase 2, Always visible): menu bar companion, morning/evening check-ins + today's 3 picks, heads-ups before events, gentle overdue ("Needs a new date" card, brown not red), Break it down (steps)
+- v3.1.1: email summary + key details copied into notes for to-dos from emails (EmailNotes), Break it down fixed (no blank steps; uses the email notes), double-click steps to edit, date pop-up closes on click, missed check-ins catch up, columns fold away instead of squishing (min window 720 wide), clearer Open email link
 
 ## Ideas under discussion
 - (Built in v2.3) Capture to-dos from other apps via hotkey, copied text, Shortcuts action
@@ -98,7 +102,8 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 
 ## Roadmap (agreed Nov 2026)
 - Phase 1 / v3.0 Focus: DONE (focus mode, timer + Pomodoro, Where was I, Done today)
+- Phase 2 / v3.1: DONE (built Nov 23)
 - Phase 2 / v3.1 Always visible: menu bar companion (task, timer, next event, transition warnings), morning + evening check-ins, gentle overdue ("Needs a new date"), "Break it down" with on-device AI
-- Phase 3 / v3.2 Routines and time: repeating to-dos and routines (ask: tick off repeating calendar events, or move routines off the calendar?), time estimates that learn (uses TodoItem.focusSeconds), drag to-do onto calendar
+- Phase 3 / v3.2 Routines and time: routines as their own thing, separate from the calendar flow but very visible (examples from the user: move car for street sweeping every 1st and 3rd Tue and Thu; shave every other day; work), repeating to-dos, time estimates that learn (uses TodoItem.focusSeconds), drag to-do onto calendar, open a to-do's email inside Pilot Mail even when it's not in a loaded list (today: falls back to Gmail on the web)
 - Phase 4 / v3.3 Calm email: batched delivery with times per weekday + VIP senders/threads + Deliver now, waiting-on tracking, stalled-project alerts, Newsletters tab with one-click unsubscribe
 - Later: energy and context tags; calm view for dreaded emails (AI summary + starter reply)

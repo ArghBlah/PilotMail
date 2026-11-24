@@ -252,6 +252,10 @@ extension AppModel {
         todos.append(t)
         save()
         scheduleTodo(t)
+        // To-dos from an email get a summary and the key details in their notes (in the background).
+        if t.conversationKey != nil, UserDefaults.standard.object(forKey: "autoEmailNotes") as? Bool ?? true {
+            Task { await EmailNotes.shared.fill(t, model: self) }
+        }
         return t
     }
 

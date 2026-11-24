@@ -107,12 +107,15 @@ struct TodoFocusPane: View {
                             .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                         }
 
+                        if DayRhythm.shared.isPicked(t.id) {
+                            Label("One of today's picks", systemImage: "sun.max.fill").font(.caption.bold()).foregroundStyle(.orange)
+                        }
                         Text(t.title).font(.system(size: 30, weight: .bold)).textSelection(.enabled)
 
                         HStack(spacing: 6) {
                             PriorityBadge(priority: t.priority)
                             if let d = t.dueDate {
-                                Chip(text: "Due \(d.formatted(date: .abbreviated, time: .shortened))", color: t.isOverdue ? .red : .orange, icon: "flag.fill")
+                                Chip(text: t.needsNewDate ? "Was planned for \(d.formatted(date: .abbreviated, time: .omitted))" : "Due \(d.formatted(date: .abbreviated, time: .shortened))", color: t.needsNewDate ? .brown : .orange, icon: "flag.fill")
                             }
                             if let p = model.project(t.projectID) {
                                 Chip(text: p.name, color: Color(hex: p.colorHex), icon: "folder.fill")
@@ -121,6 +124,9 @@ struct TodoFocusPane: View {
                                 Chip(text: "\(duration(t.focusSeconds)) so far", color: .purple, icon: "timer")
                             }
                         }
+                        StepsEditor(todo: t, big: true)
+                            .padding(14)
+                            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
                         if !t.notes.isEmpty {
                             Text(t.notes).foregroundStyle(.secondary).textSelection(.enabled)
                         }
@@ -411,14 +417,15 @@ struct StretchDoneSheet: View {
 struct DoneTodayList: View {
     @Environment(AppModel.self) private var model
     var compact = false
+    var day = Date()                 // which day to list (yesterday, for a missed evening check-in)
     @State private var focus = PilotFocus.shared
 
     var body: some View {
-        let items = model.doneToday
-        let sessions = focus.records.filter { Calendar.current.isDateInToday($0.end) }
+        let items = model.done(on: day)
+        let sessions = focus.records.filter { Calendar.current.isDate($0.end, inSameDayAs: day) }
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("Done today", systemImage: "checkmark.seal.fill").font(.headline).foregroundStyle(.green)
+                Label(Calendar.current.isDateInToday(day) ? "Done today" : Calendar.current.isDateInYesterday(day) ? "Done yesterday" : "Done \(day.formatted(.dateTime.weekday(.wide)))", systemImage: "checkmark.seal.fill").font(.headline).foregroundStyle(.green)
                 Spacer()
                 Text("\(items.count)").font(.headline.monospacedDigit())
             }
@@ -438,7 +445,7 @@ struct DoneTodayList: View {
                     }
                     if !sessions.isEmpty {
                         Divider().padding(.vertical, 2)
-                        Text("Focus: \(sessions.count) stretch\(sessions.count == 1 ? "" : "es"), \(duration(focus.focusedToday))")
+                        Text("Focus: \(sessions.count) stretch\(sessions.count == 1 ? "" : "es"), \(duration(sessions.reduce(0) { $0 + $1.end.timeIntervalSince($1.start) }))")
                             .font(.caption.bold()).foregroundStyle(.purple)
                         ForEach(sessions.reversed()) { s in
                             VStack(alignment: .leading, spacing: 1) {

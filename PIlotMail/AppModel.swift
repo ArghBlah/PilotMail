@@ -592,6 +592,9 @@ final class AppModel {
         return nil
     }
 
+    /// Downloads a thread's messages for other features (to-do notes). Same as opening it, without showing it.
+    func downloadMessagesFor(key: String) async -> [MailMessage]? { await downloadMessages(key) }
+
     @discardableResult
     private func downloadMessages(_ key: String) async -> [MailMessage]? {
         guard let svc = mail(forKey: key) else { return nil }

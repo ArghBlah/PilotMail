@@ -10,54 +10,96 @@ struct MailView: View {
     @Environment(AppModel.self) private var model
     @State private var selection: Set<String> = []
     @State private var sheet: ActionSheet?
+    @State private var showTodosPopover = false
     @AppStorage("showThreadTodos") private var showTodos = true
     // Column widths only change when you drag a divider, and are remembered between launches.
     @AppStorage("mailListWidth") private var listWidth: Double = 380
     @AppStorage("todoPanelWidth") private var todoWidth: Double = 290
+
+    // The narrowest each column can be and still read well. Below that, a whole column folds away.
+    static let listMin: Double = 280
+    static let threadMin: Double = 380
+    static let todoMin: Double = 220
+    private let dividers: Double = 7
 
     var body: some View {
         let sections = model.mailSections()
         let all = sections.flatMap(\.items)
         let selected = all.filter { selection.contains($0.id) }
 
-        HStack(spacing: 0) {
-            MailList(sections: sections, selection: $selection, sheet: $sheet)
-                .frame(width: listWidth)
+        GeometryReader { geo in
+            let w = Double(geo.size.width)
+            // 1. The to-do panel goes first when space runs out.
+            let todoFits = w >= Self.listMin + Self.threadMin + max(Self.todoMin, todoWidth) + dividers * 2
+            let todoOn = showTodos && todoFits
+            // 2. Then the list gives up width, down to its minimum.
+            let room = w - Self.threadMin - (todoOn ? todoWidth + dividers : 0) - dividers
+            let listW = max(Self.listMin, min(listWidth, room))
+            // 3. If even that doesn't fit, show the list or the conversation, one at a time.
+            let single = w < Self.listMin + Self.threadMin + dividers
 
-            ColumnDivider(width: $listWidth, range: 280...640, growsRight: true)
-
-            Group {
-                if selected.count == 1, let c = selected.first {
-                    ThreadView(conversation: c, sheet: $sheet)
-                        .id(c.id)
-                } else if selected.count > 1 {
-                    MultiSelection(conversations: selected) { selection = [] }
-                } else {
-                    ContentUnavailableView(model.accounts.isEmpty ? "Add a Google account to start" : "No conversation selected",
-                                           systemImage: "envelope.open",
-                                           description: Text("Tip: ⌘-click several conversations to merge them."))
-                }
-            }
-            .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
-
-            if showTodos {
-                ColumnDivider(width: $todoWidth, range: 220...420, growsRight: false)
-                Group {
+            HStack(spacing: 0) {
+                if single {
                     if selected.count == 1, let c = selected.first {
-                        ThreadTodos(conversation: c).id(c.id)
+                        VStack(spacing: 0) {
+                            HStack {
+                                Button { selection = [] } label: { Label("Back to list", systemImage: "chevron.left") }
+                                    .buttonStyle(.borderless)
+                                Spacer()
+                                Text("Widen the window to see the list and the conversation side by side")
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            Divider()
+                            ThreadView(conversation: c, sheet: $sheet).id(c.id)
+                        }
                     } else {
-                        ContentUnavailableView("To-dos", systemImage: "checklist",
-                                               description: Text("Open a conversation to see and add its to-dos."))
+                        MailList(sections: sections, selection: $selection, sheet: $sheet)
+                    }
+                } else {
+                    MailList(sections: sections, selection: $selection, sheet: $sheet)
+                        .frame(width: listW)
+
+                    ColumnDivider(width: $listWidth, range: Self.listMin...640, growsRight: true)
+
+                    Group {
+                        if selected.count == 1, let c = selected.first {
+                            ThreadView(conversation: c, sheet: $sheet)
+                                .id(c.id)
+                        } else if selected.count > 1 {
+                            MultiSelection(conversations: selected) { selection = [] }
+                        } else {
+                            ContentUnavailableView(model.accounts.isEmpty ? "Add a Google account to start" : "No conversation selected",
+                                                   systemImage: "envelope.open",
+                                                   description: Text("Tip: ⌘-click several conversations to merge them."))
+                        }
+                    }
+                    .frame(minWidth: Self.threadMin, maxWidth: .infinity, maxHeight: .infinity)
+
+                    if todoOn {
+                        ColumnDivider(width: $todoWidth, range: Self.todoMin...420, growsRight: false)
+                        todoPanel(selected)
+                            .frame(width: todoWidth)
+                            .frame(maxHeight: .infinity, alignment: .top)
                     }
                 }
-                .frame(width: todoWidth)
-                .frame(maxHeight: .infinity, alignment: .top)
             }
-        }
-        .toolbar {
-            ToolbarItem {
-                Button { showTodos.toggle() } label: { Label("Thread to-dos", systemImage: "sidebar.right") }
-                    .help("Show or hide this conversation's to-dos")
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+            .toolbar {
+                ToolbarItem {
+                    if showTodos && !todoFits {
+                        // Folded away for space: still one click away.
+                        Button { showTodosPopover.toggle() } label: { Label("Thread to-dos", systemImage: "checklist") }
+                            .help("The to-do panel is folded away because the window is narrow. Click to see it.")
+                            .popover(isPresented: $showTodosPopover, arrowEdge: .bottom) {
+                                todoPanel(selected).frame(width: 320, height: 460)
+                            }
+                    } else {
+                        Button { showTodos.toggle() } label: { Label("Thread to-dos", systemImage: "sidebar.right") }
+                            .help("Show or hide this conversation's to-dos")
+                    }
+                }
             }
         }
         .sheet(item: $sheet) { kind in
@@ -65,6 +107,15 @@ struct MailView: View {
         }
         .onAppear(perform: takeFocus)
         .onChange(of: model.focusConversation) { takeFocus() }
+    }
+
+    @ViewBuilder private func todoPanel(_ selected: [Conversation]) -> some View {
+        if selected.count == 1, let c = selected.first {
+            ThreadTodos(conversation: c).id(c.id)
+        } else {
+            ContentUnavailableView("To-dos", systemImage: "checklist",
+                                   description: Text("Open a conversation to see and add its to-dos."))
+        }
     }
 
     private func takeFocus() {

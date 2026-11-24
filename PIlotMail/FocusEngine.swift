@@ -237,7 +237,8 @@ extension AppModel {
         func score(_ t: TodoItem) -> Double {
             var s = 0.0
             if let d = t.dueDate {
-                if d < now { s += 100 }
+                if t.needsNewDate { s += 25 }          // from an earlier day: offered for a new date, not pushed
+                else if d < now { s += 100 }
                 else if d < endOfToday { s += 70 }
                 else if d < now.addingTimeInterval(3 * 86_400) { s += 35 }
                 else { s += 10 }
@@ -245,6 +246,7 @@ extension AppModel {
             if let r = t.remindAt, r <= now { s += 40 }
             s += [0, 12, 40][t.priorityRaw.clamped(0, 2)]
             if !t.resumeNote.isEmpty { s += 15 }     // you were in the middle of it
+            if DayRhythm.shared.isPicked(t.id) { s += 150 }   // you picked it for today
             s += min(10, now.timeIntervalSince(t.createdAt) / 86_400)   // slowly rises with age
             return s
         }
@@ -285,18 +287,22 @@ extension AppModel {
     }
 
     /// Everything you finished today: to-dos, completed emails, ticked-off events.
-    var doneToday: [DoneItem] {
-        let start = Calendar.current.startOfDay(for: Date())
+    var doneToday: [DoneItem] { done(on: Date()) }
+
+    /// Everything you finished on a given day.
+    func done(on day: Date) -> [DoneItem] {
+        let start = Calendar.current.startOfDay(for: day)
+        let end = Calendar.current.date(byAdding: .day, value: 1, to: start)!
         var out: [DoneItem] = []
         for t in todos where t.done && t.deletedAt == nil {
-            if let d = t.doneAt, d >= start { out.append(DoneItem(id: "t|\(t.id)", title: t.title, at: d, kind: .todo)) }
+            if let d = t.doneAt, d >= start, d < end { out.append(DoneItem(id: "t|\(t.id)", title: t.title, at: d, kind: .todo)) }
         }
         for m in metas.values where m.completed {
-            if let d = m.completedAt, d >= start {
+            if let d = m.completedAt, d >= start, d < end {
                 out.append(DoneItem(id: "m|\(m.key)", title: m.cachedTitle.isEmpty ? "Email" : m.cachedTitle, at: d, kind: .email))
             }
         }
-        for e in completedEvents.values where e.completedAt >= start {
+        for e in completedEvents.values where e.completedAt >= start && e.completedAt < end {
             out.append(DoneItem(id: e.key, title: e.title, at: e.completedAt, kind: .event))
         }
         return out.sorted { $0.at > $1.at }

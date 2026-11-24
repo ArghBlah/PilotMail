@@ -21,12 +21,15 @@ struct ContentView: View {
     @State private var sidebar: SidebarItem? = .mail
     @State private var showSearchHelp = false
     @State private var focus = PilotFocus.shared
+    @State private var rhythm = DayRhythm.shared
+    @State private var columns: NavigationSplitViewVisibility = .all
+    @State private var sidebarAutoHidden = false   // we folded it for space (not you)
 
     private var current: SidebarItem { sidebar ?? .mail }
 
     var body: some View {
         @Bindable var model = model
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             Sidebar(selection: $sidebar)
                 .disabled(focus.isOpen)   // so keys like Space can't act on hidden mail while you focus
                 .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 360)
@@ -35,6 +38,18 @@ struct ContentView: View {
                 .id(current)   // build each area fresh, so switching back always works
                 .disabled(focus.isOpen)
         }
+        // Narrow window: fold the sidebar away rather than squish everything; bring it back when there's room.
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
+            let needed: CGFloat = current.area == .mail ? 240 + MailView.listMin + MailView.threadMin + 20 : 240 + 520
+            if w < needed, columns != .detailOnly {
+                columns = .detailOnly
+                sidebarAutoHidden = true
+            } else if w >= needed + 60, sidebarAutoHidden {
+                columns = .all
+                sidebarAutoHidden = false
+            }
+        }
+        .onChange(of: columns) { if columns == .all { sidebarAutoHidden = false } }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 // Always-visible switcher between the three main areas.
@@ -137,7 +152,10 @@ struct ContentView: View {
             }
             }
         }
-        .onAppear { model.start(context: context) }
+        .onAppear { model.start(context: context); DayRhythm.shared.start() }
+        .sheet(item: Binding(get: { rhythm.active }, set: { rhythm.active = $0 })) { kind in
+            CheckInSheet(kind: kind).environment(model)
+        }
         .overlay {
             if focus.isOpen {
                 FocusView()

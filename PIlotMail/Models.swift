@@ -59,6 +59,7 @@ final class TodoItem {
     var resumeNote: String = ""     // "Where was I?": the next step, written when you stopped
     var resumeNoteAt: Date?
     var focusSeconds: Double = 0    // time spent on it with the focus timer
+    var stepsJSON: String = ""      // "Break it down": small steps, saved as JSON (see Steps.swift)
 
     init(title: String) {
         self.id = UUID().uuidString

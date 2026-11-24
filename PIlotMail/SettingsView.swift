@@ -8,6 +8,7 @@ struct SettingsView: View {
             AccountsSettings().tabItem { Label("Accounts", systemImage: "person.crop.circle") }
             ComposeSettings().tabItem { Label("Compose", systemImage: "square.and.pencil") }
             FocusSettings().tabItem { Label("Focus", systemImage: "scope") }
+            DaySettings().tabItem { Label("Day", systemImage: "sun.horizon") }
             AppearanceSettings().tabItem { Label("Appearance", systemImage: "paintpalette") }
             CaptureSettings().tabItem { Label("Capture", systemImage: "square.and.arrow.down.on.square") }
             TagsSettings().tabItem { Label("Tags", systemImage: "tag") }
@@ -15,7 +16,7 @@ struct SettingsView: View {
             ScrollView { CalendarToggles().padding() }.tabItem { Label("Calendars", systemImage: "calendar") }
             PrivacySettings().tabItem { Label("Privacy", systemImage: "hand.raised") }
         }
-        .frame(width: 880, height: 640)
+        .frame(width: 960, height: 660)
     }
 }
 

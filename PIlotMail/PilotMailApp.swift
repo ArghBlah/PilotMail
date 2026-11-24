@@ -14,6 +14,7 @@ enum PilotStore {
 @main
 struct PilotMailApp: App {
     @State private var model = AppModel.shared
+    @AppStorage("showMenuBar") private var showMenuBar = true
 
     init() {
         // Turn on the system-wide quick-capture shortcut as soon as the app starts.
@@ -21,10 +22,11 @@ struct PilotMailApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        // "main" lets the menu bar companion reopen this window if you close it.
+        WindowGroup(id: "main") {
             ContentView()
                 .environment(model)
-                .frame(minWidth: 1100, minHeight: 650)
+                .frame(minWidth: 720, minHeight: 520)   // columns fold away to fit (see MailView)
                 .themedWindow()
         }
         .modelContainer(PilotStore.container)
@@ -32,6 +34,12 @@ struct PilotMailApp: App {
             CommandGroup(after: .newItem) {
                 Button("Quick Capture To-do…") { QuickCapture.shared.show() }
                     .keyboardShortcut("k", modifiers: [.command, .shift])
+            }
+            CommandMenu("Day") {
+                Button("Plan My Day…") { DayRhythm.shared.show(.morning) }
+                Button("Wrap Up the Day…") { DayRhythm.shared.show(.evening) }
+                Divider()
+                Button("Focus Mode") { PilotFocus.shared.open() }
             }
         }
 
@@ -42,6 +50,16 @@ struct PilotMailApp: App {
             }
         }
         .defaultSize(width: 680, height: 640)
+
+        // The menu bar companion: timer, next event, your one thing, today's picks, quick add.
+        MenuBarExtra(isInserted: $showMenuBar) {
+            CompanionView()
+                .environment(model)
+                .modelContainer(PilotStore.container)
+        } label: {
+            MenuBarLabel().environment(model)
+        }
+        .menuBarExtraStyle(.window)
 
         Settings {
             SettingsView()

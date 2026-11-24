@@ -47,6 +47,79 @@ enum TaskWriter {
         return fallback
     }
 
+    /// A short summary of an email plus the things worth keeping (asks, deadlines, names, numbers).
+    /// Returns nil when Apple Intelligence isn't available.
+    static func summarize(text: String, subject: String, sender: String, task: String) async -> String? {
+        #if canImport(FoundationModels)
+        if #available(macOS 26.0, *), isAvailable {
+            do {
+                let session = LanguageModelSession(instructions: """
+                    You write notes for a to-do that came from an email, so the person never has to reread the email.
+                    Reply in exactly this format, plain text, no markdown, no bold:
+                    Summary: one or two sentences saying what the email is about and what is being asked.
+                    Key points:
+                    - one short line per important fact: requests, deadlines, decisions, names, amounts, places
+                    Use 2 to 6 key points. Copy exact dates, times, numbers and names from the email. Do not invent anything.
+                    """)
+                let prompt = """
+                    To-do: \(task)
+                    From: \(sender)
+                    Subject: \(subject)
+                    Email:
+                    \(String(text.prefix(6000)))
+                    """
+                let response = try await session.respond(to: prompt)
+                let out = response.content
+                    .replacingOccurrences(of: "**", with: "")
+                    .split(separator: "\n", omittingEmptySubsequences: true)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { $0.contains(where: \.isLetter) || $0.contains(where: \.isNumber) }
+                    .map { $0.hasPrefix("* ") || $0.hasPrefix("• ") ? "- " + $0.dropFirst(2) : $0 }
+                    .joined(separator: "\n")
+                if !out.isEmpty { return out }
+            } catch {
+                // The model declined or failed.
+            }
+        }
+        #endif
+        return nil
+    }
+
+    /// Splits a to-do into small, concrete steps. Returns nil when Apple Intelligence isn't available.
+    static func breakDown(title: String, notes: String, context: String) async -> [String]? {
+        #if canImport(FoundationModels)
+        if #available(macOS 26.0, *), isAvailable {
+            do {
+                let session = LanguageModelSession(instructions: """
+                    You help a person with ADHD get started on a task by breaking it into small steps.
+                    Reply with 3 to 7 steps, one per line, in the order they should be done.
+                    Each step is a short imperative phrase (3 to 12 words) that takes under 15 minutes.
+                    Make the FIRST step tiny and easy, something that takes 2 minutes, like "Open the draft document".
+                    Be concrete and specific to the task. No numbering, no bullets, no explanation, no headings.
+                    """)
+                var prompt = "Task: \(title)"
+                if !notes.isEmpty { prompt += "\nNotes: \(String(notes.prefix(1500)))" }
+                if !context.isEmpty { prompt += "\nFrom this email:\n\(String(context.prefix(3000)))" }
+                let response = try await session.respond(to: prompt)
+                // Keep only real steps: strip numbering, bullets and markdown, drop blank or junk lines.
+                let steps = response.content
+                    .replacingOccurrences(of: "**", with: "")
+                    .components(separatedBy: .newlines)
+                    .map { line in
+                        line.replacingOccurrences(of: "^\\s*([-•*–]|\\d+[.):]|step \\d+[.:)]?)\\s*", with: "",
+                                                  options: [.regularExpression, .caseInsensitive])
+                            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'.")))
+                    }
+                    .filter { line in line.filter(\.isLetter).count >= 3 && line.count < 160 && !line.hasSuffix(":") }
+                if !steps.isEmpty { return Array(steps.prefix(8)) }
+            } catch {
+                // The model declined or failed.
+            }
+        }
+        #endif
+        return nil
+    }
+
     private static func simpleSuggestion(text: String, subject: String, sender: String, highlighted: Bool) -> String {
         if highlighted {
             let firstSentence = text.split(whereSeparator: { ".!?\n".contains($0) }).first.map(String.init) ?? text

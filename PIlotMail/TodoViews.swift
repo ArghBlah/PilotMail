@@ -138,21 +138,46 @@ struct OptionalDateRow: View {
     let label: String
     let icon: String
     @Binding var value: Date?
+    @State private var showCalendar = false
 
     var body: some View {
         HStack {
             Toggle(isOn: Binding(get: { value != nil }, set: { value = $0 ? QuickTimes.morning(daysAhead: 1) : nil })) {
                 Label(label, systemImage: icon)
             }
-            if value != nil {
+            if let v = value {
                 Spacer()
-                DatePicker("", selection: Binding(get: { value ?? Date() }, set: { value = $0 })).labelsHidden()
+                // Our own calendar pop-up: it closes as soon as you click a day,
+                // and can't get left behind when the to-do moves to another list.
+                Button { showCalendar.toggle() } label: {
+                    Label(v.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().year()), systemImage: "calendar")
+                }
+                .popover(isPresented: $showCalendar, arrowEdge: .bottom) {
+                    DatePicker("", selection: Binding(
+                        get: { value ?? Date() },
+                        set: { new in
+                            // Keep the time of day; only the day changes here.
+                            let cal = Calendar.current
+                            let old = value ?? new
+                            let t = cal.dateComponents([.hour, .minute], from: old)
+                            value = cal.date(bySettingHour: t.hour ?? 9, minute: t.minute ?? 0, second: 0, of: new) ?? new
+                            showCalendar = false
+                        }), displayedComponents: .date)
+                        .datePickerStyle(.graphical)
+                        .labelsHidden()
+                        .padding(10)
+                }
+                DatePicker("", selection: Binding(get: { value ?? Date() }, set: { value = $0 }), displayedComponents: .hourAndMinute)
+                    .datePickerStyle(.stepperField)
+                    .labelsHidden()
+                    .fixedSize()
                 Menu("Quick") {
                     ForEach(QuickTimes.all, id: \.name) { qt in Button(qt.name) { value = qt.date } }
                 }
                 .fixedSize()
             }
         }
+        .onDisappear { showCalendar = false }
     }
 }
 
@@ -211,9 +236,16 @@ struct TodoRow: View {
                             .lineLimit(expanded ? nil : 3)
                     }
                     HStack(spacing: 4) {
+                        if DayRhythm.shared.isPicked(todo.id) && !todo.done {
+                            Chip(text: "Today", color: .orange, icon: "sun.max.fill")
+                        }
                         if let d = todo.dueDate {
-                            Chip(text: "Due \(d.formatted(date: .abbreviated, time: .shortened))",
-                                 color: todo.isOverdue ? .red : .orange, icon: "flag.fill")
+                            if todo.needsNewDate {
+                                Chip(text: "Needs a new date", color: .brown, icon: "calendar.badge.clock")
+                            } else {
+                                Chip(text: "Due \(d.formatted(date: .abbreviated, time: .shortened))",
+                                     color: .orange, icon: "flag.fill")
+                            }
                         } else if !expanded && !todo.done {
                             Text("No due date · click to add").font(.caption2).foregroundStyle(.tertiary)
                         }
@@ -232,9 +264,10 @@ struct TodoRow: View {
                             .font(.caption).foregroundStyle(.orange).lineLimit(2)
                             .help("Where you left off")
                     }
+                    if !expanded { StepsSummary(todo: todo) }
                     if showThread && !todo.conversationTitle.isEmpty {
                         Button { model.open(todo) } label: {
-                            Label(todo.conversationTitle, systemImage: "envelope").font(.caption).lineLimit(1)
+                            Label("Open email: \(todo.conversationTitle)", systemImage: "envelope").font(.caption).lineLimit(1)
                         }
                         .buttonStyle(.link)
                     }
@@ -266,6 +299,15 @@ struct TodoRow: View {
                 Button("Focus on This") { PilotFocus.shared.open(.todo, todo: todo) }
                 Button("Start Focus Timer") { PilotFocus.shared.startFocus(todo: todo) }
                 Button("Where Was I…") { PilotFocus.shared.askResumeFor = todo.id }
+                Button("Break It Down") {
+                    expanded = true
+                    Task { await StepHelper.shared.breakDown(todo, model: model) }
+                }
+                .disabled(!TaskWriter.isAvailable)
+                Button(DayRhythm.shared.isPicked(todo.id) ? "Remove from Today's Picks" : "Pick for Today") {
+                    DayRhythm.shared.togglePick(todo.id)
+                }
+                .disabled(!DayRhythm.shared.isPicked(todo.id) && DayRhythm.shared.picks.count >= 3)
             }
             Divider()
             Menu("Priority") { ForEach(Priority.allCases) { p in Button(p.label) { todo.priority = p; model.save() } } }
@@ -319,6 +361,25 @@ struct TodoInlineEditor: View {
             }
 
             TagToggles(selected: Binding(get: { todo.tagIDs }, set: { todo.tagIDs = $0; model.save() }))
+
+            StepsEditor(todo: todo)
+                .padding(8)
+                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+
+            if todo.conversationKey != nil {
+                HStack(spacing: 8) {
+                    Button { model.open(todo) } label: { Label("Open the email", systemImage: "envelope.open") }
+                    if EmailNotes.shared.working.contains(todo.id) {
+                        ProgressView().controlSize(.small)
+                        Text("Adding the email's summary to the notes…").font(.caption).foregroundStyle(.secondary)
+                    } else if !EmailNotes.shared.hasEmailNotes(todo) {
+                        Button { Task { await EmailNotes.shared.fill(todo, model: model) } } label: {
+                            Label("Add email summary to notes", systemImage: "text.badge.plus")
+                        }
+                    }
+                }
+                .controlSize(.small)
+            }
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Notes").font(.caption).foregroundStyle(.secondary)
@@ -508,47 +569,67 @@ struct TodoDashboard: View {
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
             }
-            HStack {
-                Picker("Group", selection: $grouping) { ForEach(TodoGrouping.allCases) { Text($0.rawValue).tag($0) } }
-                    .fixedSize()
-                Picker("Sort", selection: $sort) { ForEach(TodoSort.allCases) { Text($0.rawValue).tag($0) } }
-                    .fixedSize()
-                Toggle("Hide done", isOn: $hideDone).toggleStyle(.checkbox)
-                    .help("Done to-dos stay crossed out until you clear them. Tick this to hide them for now.")
-                Button {
-                    let n = model.completedToClear
-                    model.clearCompleted()
-                    justCleared = n
-                } label: { Label("Clear completed (\(model.completedToClear))", systemImage: "checkmark.circle.badge.xmark") }
-                    .disabled(model.completedToClear == 0)
-                    .help("Moves crossed-out items to Completed, where you can look back or restore them")
-                Spacer()
-                TextField("Filter (AND, OR, NOT)", text: $filter).textFieldStyle(.roundedBorder).frame(width: 220)
+            // One row when there's room; two rows in a narrow window, so nothing gets squished.
+            ViewThatFits(in: .horizontal) {
+                HStack { listOptions; Spacer(); filterField }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack { listOptions }
+                    filterField
+                }
             }
         }
     }
 
+    @ViewBuilder private var listOptions: some View {
+        Picker("Group", selection: $grouping) { ForEach(TodoGrouping.allCases) { Text($0.rawValue).tag($0) } }
+            .fixedSize()
+        Picker("Sort", selection: $sort) { ForEach(TodoSort.allCases) { Text($0.rawValue).tag($0) } }
+            .fixedSize()
+        Toggle("Hide done", isOn: $hideDone).toggleStyle(.checkbox)
+            .fixedSize()
+            .help("Done to-dos stay crossed out until you clear them. Tick this to hide them for now.")
+        Button {
+            let n = model.completedToClear
+            model.clearCompleted()
+            justCleared = n
+        } label: { Label("Clear completed (\(model.completedToClear))", systemImage: "checkmark.circle.badge.xmark") }
+            .fixedSize()
+            .disabled(model.completedToClear == 0)
+            .help("Moves crossed-out items to Completed, where you can look back or restore them")
+    }
+
+    private var filterField: some View {
+        TextField("Filter (AND, OR, NOT)", text: $filter).textFieldStyle(.roundedBorder).frame(minWidth: 160, maxWidth: 220)
+    }
+
     @ViewBuilder private var openList: some View {
-        let groups = grouped(filtered)
-        if filtered.isEmpty {
-            ContentUnavailableView("No to-dos here", systemImage: "checkmark.seal",
-                                   description: Text("Add one above, or from any email with “Add to-do from this email”."))
-        } else {
-            List {
-                ForEach(groups, id: \.title) { g in
-                    Section {
-                        ForEach(g.items) { t in TodoRow(todo: t) { editing = TodoDraft(editing: t) } }
-                    } header: {
-                        HStack {
-                            if let c = g.color { Circle().fill(c).frame(width: 8, height: 8) }
-                            Text(g.title)
-                            Text("\(g.items.count)").foregroundStyle(.secondary)
+        // To-dos from earlier days sit calmly in their own card instead of a red "Overdue" pile.
+        let late = filtered.filter(\.needsNewDate)
+        let rest = filtered.filter { !$0.needsNewDate }
+        let groups = grouped(rest)
+        VStack(spacing: 0) {
+            NeedsNewDateCard(items: late)
+            if rest.isEmpty {
+                ContentUnavailableView(late.isEmpty ? "No to-dos here" : "Nothing else planned",
+                                       systemImage: "checkmark.seal",
+                                       description: Text(late.isEmpty ? "Add one above, or from any email with “Add to-do from this email”." : "Give the ones above a new date when you're ready."))
+            } else {
+                List {
+                    ForEach(groups, id: \.title) { g in
+                        Section {
+                            ForEach(g.items) { t in TodoRow(todo: t) { editing = TodoDraft(editing: t) } }
+                        } header: {
+                            HStack {
+                                if let c = g.color { Circle().fill(c).frame(width: 8, height: 8) }
+                                Text(g.title)
+                                Text("\(g.items.count)").foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
+                .listStyle(.inset)
+                .themedBackground()
             }
-            .listStyle(.inset)
-            .themedBackground()
         }
     }
 
@@ -562,7 +643,7 @@ struct TodoDashboard: View {
     private var stats: some View {
         let open = filtered.filter { !$0.done }
         return HStack(spacing: 12) {
-            Label("\(open.filter(\.isOverdue).count) overdue", systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+            Label("\(open.filter(\.needsNewDate).count) need a new date", systemImage: "calendar.badge.clock").foregroundStyle(.brown)
             Label("\(open.filter { $0.dueDate.map(Calendar.current.isDateInToday) ?? false }.count) today", systemImage: "sun.max").foregroundStyle(.orange)
             Label("\(open.filter { $0.priority == .high }.count) high", systemImage: "exclamationmark.circle").foregroundStyle(.pink)
         }
@@ -614,13 +695,13 @@ struct TodoDashboard: View {
             case .priority: add("\(t.priority.label) priority", t.priority == .high ? .red : nil, t)
             case .due:
                 guard let d = t.dueDate else { add("No due date", nil, t); continue }
-                if t.isOverdue && !Calendar.current.isDateInToday(d) { add("Overdue", .red, t) }
+                if t.needsNewDate { add("Needs a new date", .brown, t) }
                 else { add(model.dayTitle(d), nil, t) }
             }
         }
         var groups = order.compactMap { dict[$0] }
         if grouping == .priority { groups.sort { $0.title < $1.title } ; groups = groups.sorted { rank($0.title) < rank($1.title) } }
-        if grouping == .due { groups.sort { ($0.title == "Overdue" ? 0 : $0.title == "No due date" ? 2 : 1) < ($1.title == "Overdue" ? 0 : $1.title == "No due date" ? 2 : 1) } }
+        if grouping == .due { groups.sort { ($0.title == "Needs a new date" ? 0 : $0.title == "No due date" ? 2 : 1) < ($1.title == "Needs a new date" ? 0 : $1.title == "No due date" ? 2 : 1) } }
         return groups
     }
 
