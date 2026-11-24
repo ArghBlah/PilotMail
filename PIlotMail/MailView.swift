@@ -130,6 +130,7 @@ struct MailView: View {
 
 struct MailList: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(PilotLook.key) private var classic = false
     let sections: [ConversationSection]
     @Binding var selection: Set<String>
     @Binding var sheet: ActionSheet?
@@ -181,6 +182,10 @@ struct MailList: View {
             if sections.allSatisfy({ $0.items.isEmpty }) {
                 if model.isLoadingFolder {
                     ProgressView("Loading folder…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if !classic && model.lastChecked == nil && model.isLoading && !model.accounts.isEmpty {
+                    LoadingRows()          // the very first load, with nothing saved yet
+                } else if !classic && model.mailFilter == .inbox && model.currentFolder == nil && model.searchResults == nil {
+                    InboxZeroView()
                 } else {
                     ContentUnavailableView(emptyText, systemImage: "sparkles")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -191,6 +196,7 @@ struct MailList: View {
                         Section {
                             ForEach(s.items) { c in
                                 ConversationRow(conversation: c).tag(c.id)
+                                    .rowHoverActions(c, selection: $selection, sheet: $sheet)
                                     .conversationSwipes(c, selection: $selection, sheet: $sheet)
                                     .contextMenu { RowMenu(conversation: c, selection: $selection, sheet: $sheet, all: sections.flatMap(\.items)) }
                             }
@@ -201,6 +207,8 @@ struct MailList: View {
                 }
                 .listStyle(.inset)
                 .themedBackground()
+                // Archived or completed rows slide away and the rest close the gap (Modern).
+                .pilotAnimation(sections.flatMap { $0.items.map(\.id) })
                 .onKeyPress(phases: .down) { press in handleKey(press) }
             }
         }
@@ -354,6 +362,7 @@ struct Chip: View {
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(color.opacity(0.15), in: Capsule())
             .foregroundStyle(color)
+            .pilotDimWhenInactive()
     }
 }
 

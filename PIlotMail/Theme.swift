@@ -108,9 +108,21 @@ struct AppearanceSettings: View {
     @AppStorage("theme") private var theme: AppTheme = .classic
     @AppStorage("customAccent") private var customAccent = ""
     @AppStorage("alwaysLoadRemote") private var alwaysLoadRemote = false
+    @AppStorage(PilotLook.key) private var classic = false
 
     var body: some View {
         Form {
+            Section("Look") {
+                Picker("Look", selection: $classic) {
+                    Text("Modern").tag(false)
+                    Text("Classic").tag(true)
+                }
+                .pickerStyle(.segmented)
+                Text(classic
+                     ? "Classic: Pilot Mail as it looked before 4.0. No glass, no animated symbols, no hover buttons."
+                     : "Modern: Liquid Glass on floating pieces, symbols and numbers that animate, buttons that appear when you point at an email, and a light trackpad tap when you tick off a to-do. Motion stops if Reduce Motion is on in System Settings.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Mode") {
                 Picker("Appearance", selection: $appearance) {
                     ForEach(Appearance.allCases) { Text($0.rawValue).tag($0) }

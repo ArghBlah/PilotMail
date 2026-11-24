@@ -326,6 +326,7 @@ struct TimerPill: View {
                     HStack(spacing: 4) {
                         Image(systemName: focus.phase.isBreak ? "cup.and.saucer.fill" : (focus.isRunning ? "timer" : "pause.circle"))
                         Text(clock(focus.remaining(at: ctx.date))).monospacedDigit()
+                            .pilotRollingNumber(clock(focus.remaining(at: ctx.date)))
                     }
                     .foregroundStyle(focus.phase.isBreak ? .green : .purple)
                 }
@@ -487,8 +488,8 @@ struct DoneTodayStrip: View {
             Button { withAnimation(.easeOut(duration: 0.15)) { show.toggle() } } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right").font(.caption.bold()).rotationEffect(.degrees(show ? 90 : 0))
-                    Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
-                    Text(n == 0 ? "Nothing done yet today, and that's fine" : "\(n) done today")
+                    Image(systemName: "checkmark.seal.fill").foregroundStyle(.green).pilotBounce(n)
+                    Text(n == 0 ? "Nothing done yet today, and that's fine" : "\(n) done today").pilotRollingNumber(n)
                     if focus.focusedToday >= 60 { Text("· \(duration(focus.focusedToday)) focused").foregroundStyle(.purple) }
                     Spacer()
                 }

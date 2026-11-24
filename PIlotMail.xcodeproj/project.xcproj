@@ -11,6 +11,7 @@
     ],
   },
   "files": [
+    { "path": "Design.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "LaunchCache.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "SwipeActions.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "AppleCalendar.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
@@ -67,7 +68,7 @@
         "IPHONEOS_DEPLOYMENT_TARGET": "$(RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET)",
         "LD_RUNPATH_SEARCH_PATHS": "@executable_path/Frameworks",
         "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": "@executable_path/../Frameworks",
-        "MACOSX_DEPLOYMENT_TARGET": "$(RECOMMENDED_MACOSX_DEPLOYMENT_TARGET)",
+        "MACOSX_DEPLOYMENT_TARGET": "27.0",
         "MARKETING_VERSION": "1.0",
         "PRODUCT_BUNDLE_IDENTIFIER": "com.ErikSebellinRoss.PilotMail",
         "PRODUCT_NAME": "$(TARGET_NAME)",

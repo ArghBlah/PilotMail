@@ -136,7 +136,7 @@ struct ThreadView: View {
                     .font(.system(size: 15, weight: .medium))
                     .imageScale(.large)
                 }
-                .buttonStyle(.bordered)
+                .pilotGlassButtons(classic: .bordered)   // Modern: Liquid Glass buttons
                 .controlSize(.large)
             }
             Text("\(conversation.messageCount) message\(conversation.messageCount == 1 ? "" : "s") · \(conversation.participants.joined(separator: ", "))")
@@ -275,6 +275,7 @@ struct MessageCard: View {
                         .help("Tip: highlight a sentence first to turn just that request into a to-do")
                 }
                 .controlSize(.small)
+                .pilotGlassButtons()
             }
         }
         .padding(12)
@@ -318,7 +319,7 @@ struct ActionBar: View {
             bar("Delete", "trash", "⌫") { Task { await model.delete(conversation) } }
             Spacer()
             Button(action: addTodo) { Label("New to-do", systemImage: "plus.circle.fill") }
-                .buttonStyle(.borderedProminent)
+                .pilotGlassButtons(prominent: true, classic: .borderedProminent)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(.bar)

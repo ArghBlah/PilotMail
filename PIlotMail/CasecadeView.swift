@@ -80,6 +80,7 @@ struct CascadeView: View {
                             }
                             .themedBackground()
                             .onAppear { proxy.scrollTo("today", anchor: .top) }
+                            .pilotFeedbackWhenSet(dropDay)     // a light tap as a dragged to-do reaches each day
                         }
                     }
                 }

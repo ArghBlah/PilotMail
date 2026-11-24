@@ -37,6 +37,7 @@ struct MonthCalendarView: View {
             .padding(16)
         }
         .themedBackground()
+        .pilotFeedbackWhenSet(dropDay)     // a light tap as a dragged to-do reaches each day
         .sheet(item: $editing) { EventEditor(event: $0) }
         .sheet(item: Binding(get: { creatingOn.map { DayBox(day: $0) } }, set: { creatingOn = $0?.day })) {
             EventEditor(event: nil, startAt: $0.day)

@@ -376,11 +376,14 @@ struct TodoRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
-                Button { model.toggleDone(todo) } label: {
+                // Modern: the tick bounces, the trackpad taps, and the row settles into its new place.
+                Button { withPilotAnimation { model.toggleDone(todo) } } label: {
                     Image(systemName: todo.done ? "checkmark.circle.fill" : "circle")
                         .font(.title3).foregroundStyle(todo.done ? .green : .secondary)
+                        .pilotBounce(todo.done)
                 }
                 .buttonStyle(.plain)
+                .pilotFeedback(todo.done)
                 .help(todo.done ? "Mark not done" : "Mark done")
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -388,6 +391,7 @@ struct TodoRow: View {
                         PriorityBadge(priority: todo.priority)
                         Text(todo.title).strikethrough(todo.done).foregroundStyle(todo.done ? .secondary : .primary)
                             .lineLimit(expanded ? nil : 3)
+                            .pilotAnimation(todo.done)
                     }
                     HStack(spacing: 4) {
                         if DayRhythm.shared.isPicked(todo.id) && !todo.done {
@@ -712,6 +716,7 @@ struct TodoDashboard: View {
                     Text(title).font(.largeTitle.bold())
                     if page == .open {
                         Text("\(filtered.filter { !$0.done }.count) open").foregroundStyle(.secondary)
+                            .pilotRollingNumber(filtered.filter { !$0.done }.count)
                     }
                     Spacer()
                     if page == .open { stats }

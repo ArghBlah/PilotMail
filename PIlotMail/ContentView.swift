@@ -31,6 +31,7 @@ struct ContentView: View {
     @State private var searchOpen = false          // the search box is active
     @State private var tipsHidden = false          // you closed the tips (or searched) this time
     @AppStorage("showSearchTips") private var showSearchTips = true
+    @AppStorage(PilotLook.key) private var classic = false
 
     /// The search tips card shows while the search box is active, until you press Return or Hide.
     private var showTipsCard: Bool {
@@ -65,8 +66,8 @@ struct ContentView: View {
         .onChange(of: columns) { if columns == .all { sidebarAutoHidden = false } }
         .toolbar {
             ToolbarItem(placement: .navigation) {
-                // Always-visible switcher between the three main areas.
-                Picker("Area", selection: Binding(
+                // Always-visible switcher between the main areas (Modern: the highlight slides, like the mail tabs).
+                AreaSwitcher(area: Binding(
                     get: { current.area },
                     set: { area in
                         switch area {
@@ -75,14 +76,7 @@ struct ContentView: View {
                         case .calendar: sidebar = .calendar
                         case .routines: sidebar = .routines
                         }
-                    })) {
-                    Label("Mail", systemImage: "tray.2").tag(AppMode.mail)
-                    Label("To-dos", systemImage: "checklist").tag(AppMode.todos)
-                    Label("Calendar", systemImage: "calendar").tag(AppMode.calendar)
-                    Label("Routines", systemImage: "repeat.circle").tag(AppMode.routines)
-                }
-                .pickerStyle(.segmented)
-                .labelStyle(.iconOnly)
+                    }))
                 .help("Switch between Mail (⌘1), To-dos (⌘2), Calendar (⌘3) and Routines (⌘4)")
             }
             if current == .mail {
@@ -100,10 +94,12 @@ struct ContentView: View {
                 .help("Focus mode (⇧⌘F): just one thing at a time")
                 OutboxButton()
                 Button { Task { await model.checkMail() } } label: {
-                    if model.isCheckingMail || model.isLoading {
+                    if (model.isCheckingMail || model.isLoading) && classic {
                         ProgressView().controlSize(.small)
                     } else {
+                        // Modern: the tray itself breathes while mail is being checked.
                         Label("Check Mail", systemImage: "tray.and.arrow.down")
+                            .pilotBusy(model.isCheckingMail || model.isLoading)
                     }
                 }
                 .labelStyle(SwitchableLabelStyle(titled: checkMailTitled))
@@ -125,7 +121,7 @@ struct ContentView: View {
                 }
             }
         }
-        .searchable(text: $model.searchText, isPresented: $searchOpen, placement: .toolbar, prompt: "Search all mail (AND, OR, NOT)")
+        .searchable(text: $model.searchText, isPresented: $searchOpen, placement: .toolbar, prompt: "Search mail")   // (AND, OR, NOT and the rest are on the tips card)
         .onSubmit(of: .search) {
             sidebar = .mail
             tipsHidden = true                    // out of the way so you can see the results
@@ -308,9 +304,7 @@ struct SearchTipsCard: View {
             .padding(.horizontal).padding(.vertical, 8)
         }
         .frame(width: 380)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
-        .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+        .pilotFloating(in: RoundedRectangle(cornerRadius: 14))
     }
 }
 

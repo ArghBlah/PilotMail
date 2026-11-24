@@ -577,6 +577,8 @@ struct MailTabBar: View {
     // (counts and translations change how wide they are).
     @State private var fullWidth: CGFloat = 640
     @State private var iconsWidth: CGFloat = 300
+    @AppStorage(PilotLook.key) private var classic = false
+    @Namespace private var tabSpace
 
     private var style: Style {
         available >= fullWidth ? .full : available >= iconsWidth ? .icons : .menu
@@ -603,8 +605,8 @@ struct MailTabBar: View {
         // Invisible measuring copies (they take no space).
         .background(alignment: .leading) {
             ZStack(alignment: .leading) {
-                tabs(.full, counts).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fullWidth = $0 }
-                tabs(.icons, counts).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { iconsWidth = $0 }
+                tabs(.full, counts, measuring: true).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fullWidth = $0 }
+                tabs(.icons, counts, measuring: true).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { iconsWidth = $0 }
             }
             .hidden()
             .allowsHitTesting(false)
@@ -612,26 +614,29 @@ struct MailTabBar: View {
         }
     }
 
-    private func tabs(_ style: Style, _ counts: [MailFilter: Int]) -> some View {
+    private func tabs(_ style: Style, _ counts: [MailFilter: Int], measuring: Bool = false) -> some View {
         HStack(spacing: 2) {
             ForEach(MailFilter.allCases) { f in
-                tab(f, style: style, count: counts[f, default: 0])
+                tab(f, style: style, count: counts[f, default: 0], measuring: measuring)
             }
         }
         .padding(2)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.12)))
+        // Classic: its own grey track. Modern: the toolbar's Liquid Glass is the track.
+        .background(RoundedRectangle(cornerRadius: 8).fill(classic ? Color.secondary.opacity(0.12) : .clear))
         .fixedSize()
+        .pilotDimWhenInactive()
     }
 
-    private func tab(_ f: MailFilter, style: Style, count: Int) -> some View {
+    private func tab(_ f: MailFilter, style: Style, count: Int, measuring: Bool) -> some View {
         let on = model.mailFilter == f
-        return Button { model.mailFilter = f } label: {
+        return Button { withPilotAnimation { model.mailFilter = f } } label: {
             HStack(spacing: 4) {
                 Image(systemName: f.icon)
                 if style == .full { Text(f.rawValue).lineLimit(1) }
                 if count > 0 {
                     Text(count > 99 ? "99+" : "\(count)")
                         .font(.caption2.monospacedDigit().bold())
+                        .pilotRollingNumber(count)
                         .frame(minWidth: 16)
                         .padding(.horizontal, 4).padding(.vertical, 1)
                         .background(Capsule().fill(on ? Color.white.opacity(0.25) : Color.secondary.opacity(0.18)))
@@ -639,7 +644,16 @@ struct MailTabBar: View {
             }
             .padding(.horizontal, 9).padding(.vertical, 4)
             .foregroundStyle(on ? Color.white : Color.primary)
-            .background(RoundedRectangle(cornerRadius: 6).fill(on ? Color.accentColor : Color.clear))
+            .background {
+                if on {
+                    // Modern: the highlight slides from tab to tab.
+                    if classic || measuring {
+                        RoundedRectangle(cornerRadius: 6).fill(Color.accentColor)
+                    } else {
+                        Capsule().fill(Color.accentColor.gradient).matchedGeometryEffect(id: "selectedTab", in: tabSpace)
+                    }
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

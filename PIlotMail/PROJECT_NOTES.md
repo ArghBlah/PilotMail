@@ -26,6 +26,7 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - Merged conversations = local only (MergeGroup); Gmail is never changed
 
 ## Files
+- Design (4.0): the Modern/Classic look and its helpers, hover actions on mail rows, loading rows, inbox zero.
 - PilotMailApp: app entry, windows. ContentView: window, sidebar, toolbar, search
 - Config, Keychain, GoogleAuth, Account: sign-in and authorized requests
 - GmailAPI, MIME: Gmail calls, decoding/encoding email. CalendarAPI: calendar calls
@@ -130,6 +131,8 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - v3.10: to-do fields use TodoFieldRow (TodoViews): label + controls side by side, else controls under the label in a WrapLayout (ViewThatFits). Environment todoCompact (set by ThreadTodos): no 30 pt editor indent, 100 pt label column, tighter padding/list insets. Due date omits the year when it's this year. WrapLayout never lets an item exceed the row width.
 - v3.10.1: IMAP queue and SMTP/test work pinned to .default QoS with .enforceQoS (CFStream threads run at Default; userInitiated caused a priority-inversion warning). Removed redundant SearchExpr Sendable extension in MailService (declared on the enum since 3.8).
 - v3.10.2: MailTabBar(available:) picks full/icons/menu by its own measured widths (hidden copies in background) against ContentView.tabRoom (window width minus a conservative estimate of everything else in the toolbar). Check Mail shows its title only at ≥1500 pt (SwitchableLabelStyle).
+- v4.0 (design): requires macOS 27. Design.swift: PilotLook (UserDefaults "classicLook"; Settings → Appearance → Look: Modern/Classic). Helpers gate every 4.0 change: pilotAnimation, pilotRollingNumber, pilotBounce, pilotBusy, pilotFeedback(+WhenSet), pilotFloating (glassEffect vs old material card), pilotDimWhenInactive (appearsActive), pilotGlassButtons(prominent:classic:) — use instead of .buttonStyle. RowHoverActions (Complete, Set Aside, Remind…, To-do), LoadingRows (first launch), InboxZeroView. MailTabBar: no track in Modern, sliding capsule (matchedGeometryEffect; not on measuring copies), rolling counts. Next: command bar (⌘K).
+- v4.0.1: AreaSwitcher (Design.swift) replaces the segmented area Picker in Modern (sliding capsule). Search prompt shortened to "Search mail". RowHoverActions: hover tracked on row and on the buttons (overlay intercepts the row's hover), hide after 180 ms; buttons centred on the trailing edge.
 
 ## Ideas under discussion
 - (Built in v2.3) Capture to-dos from other apps via hotkey, copied text, Shortcuts action
