@@ -389,10 +389,10 @@ extension AppModel {
 
     // MARK: - Sending mail
 
-    func send(from account: String, to: String, cc: String, bcc: String, subject: String, body: String,
+    func send(from account: String, to: String, cc: String, bcc: String, subject: String, body: String, html: String? = nil,
               replyingTo: MailMessage?, attachments: [MIME.OutgoingAttachment]) async -> Bool {
         guard let svc = mail(account) else { errorMessage = "Not signed in to \(account)"; return false }
-        let raw = MIME.build(from: account, to: to, cc: cc, bcc: bcc, subject: subject, body: body,
+        let raw = MIME.build(from: account, to: to, cc: cc, bcc: bcc, subject: subject, body: body, html: html,
                              inReplyTo: replyingTo?.messageIDHeader, references: replyingTo?.references,
                              attachments: attachments)
         do {

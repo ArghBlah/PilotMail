@@ -42,6 +42,8 @@ struct PilotMailApp: App {
         }
         .modelContainer(PilotStore.container)
         .commands {
+            // View → Show/Hide Toolbar and Customize Toolbar…
+            ToolbarCommands()
             CommandGroup(after: .newItem) {
                 Button("Quick Capture To-do…") { QuickCapture.shared.show() }
                     .keyboardShortcut("k", modifiers: [.command, .shift])

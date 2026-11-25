@@ -39,6 +39,17 @@ final class AppModel {
     var sentThreads: [MailThread] = []                 // recent Sent conversations, for Waiting On
     var searchResults: [MailThread]?
     var searchText = ""
+    /// While a saved search fills in the search box, the tips card stays away.
+    @ObservationIgnored var quietSearchText = false
+    // "Load more" (4.5): how many conversations each list asks for. They go back to the usual size at launch.
+    var inboxLimit = Config.inboxPageSize
+    /// The most "Load more" goes up to for one list (Gmail sends at most 500 at a time).
+    static let maxListSize = 500
+    var folderLimit = 100
+    /// Accounts whose inbox filled the whole limit (so there may be older ones to load).
+    var inboxFull: Set<String> = []
+    var folderFull = false
+    var isLoadingMore = false
     var highlightTerms: [String] = []                  // words from your search, highlighted in the emails found
     var isSearching = false
     var messageCache: [String: [MailMessage]] = [:]   // keyed by "account|threadID"
@@ -59,7 +70,9 @@ final class AppModel {
     var tagFilter: String?
 
     // Calendar
-    var events: [CalEvent] = []
+    var events: [CalEvent] = [] { didSet { eventsVersion &+= 1 } }
+    /// Goes up whenever `events` changes, so things worked out from the events can tell when to redo them.
+    @ObservationIgnored private(set) var eventsVersion = 0
     var calendars: [String: [CalListEntry]] = [:]
     var hiddenCalendars: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "hiddenCalendars") ?? []) {
         didSet { UserDefaults.standard.set(Array(hiddenCalendars), forKey: "hiddenCalendars") }
@@ -292,6 +305,7 @@ final class AppModel {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
+        let span = PilotPerf.begin("Refresh everything"); defer { PilotPerf.end(span) }
         let first = lastChecked == nil          // the first load since launch
         await wakeReminders()
 
@@ -317,6 +331,7 @@ final class AppModel {
         guard !isCheckingMail && !isLoading else { return }
         isCheckingMail = true
         defer { isCheckingMail = false }
+        let span = PilotPerf.begin("Check mail"); defer { PilotPerf.end(span) }
         await wakeReminders()
         let before = Set(inboxThreads.map { "\($0.id)#\($0.messageCount)" })
         let problems = await loadInboxes()
@@ -355,8 +370,9 @@ final class AppModel {
     private func loadInbox(_ email: String) async -> String? {
         guard let svc = mail(email) else { return nil }
         do {
-            let fresh = try await svc.threads(labelID: "INBOX", query: nil, max: Config.inboxPageSize)
+            let fresh = try await svc.threads(labelID: "INBOX", query: nil, max: inboxLimit)
             guard account(email) != nil else { return nil }       // removed while loading
+            if fresh.count >= inboxLimit { inboxFull.insert(email) } else { inboxFull.remove(email) }
             // A conversation with new messages: its saved copy in memory is out of date.
             let old = Dictionary(inboxThreads.filter { $0.account == email }.map { ($0.id, $0.messageCount) },
                                  uniquingKeysWith: { a, _ in a })
@@ -540,31 +556,72 @@ final class AppModel {
 
     /// Shows a folder/label (Inbox, Sent, Trash, your labels…) in the mail list.
     func openFolder(_ folder: MailFolder) async {
-        if currentFolder?.id != folder.id { folderThreads = [] }
+        let span = PilotPerf.begin("Open folder"); defer { PilotPerf.end(span) }
+        if currentFolder?.id != folder.id { folderThreads = []; folderLimit = 100; folderFull = false }
         currentFolder = folder
         searchResults = nil
         if folder.isUnified {
             // Sent / Deleted Items across every account in the unified view.
-            isLoadingFolder = true
+            isLoadingFolder = folderThreads.isEmpty
             defer { isLoadingFolder = false }
             var all: [MailThread] = []
             var problems: [String] = []
+            var full = false
+            let each = folderLimit * 60 / 100            // 60 per account to start, more with "Load more"
             for a in includedAccounts {
                 guard let svc = mail(a.email) else { continue }
-                do { all += try await svc.threads(labelID: folder.labelID, query: nil, max: 60) }
+                do {
+                    let got = try await svc.threads(labelID: folder.labelID, query: nil, max: each)
+                    if got.count >= each { full = true }
+                    all += got
+                }
                 catch { problems.append("\(a.email): \(error.localizedDescription)") }
             }
-            if currentFolder?.id == folder.id { folderThreads = all.sorted { $0.date > $1.date } }
+            if currentFolder?.id == folder.id { folderThreads = all.sorted { $0.date > $1.date }; folderFull = full }
             if !problems.isEmpty { errorMessage = "\(folder.name): " + problems.joined(separator: "\n") }
             return
         }
         guard let svc = mail(folder.account) else { return }
-        isLoadingFolder = true
+        isLoadingFolder = folderThreads.isEmpty       // "Load more" keeps the list showing while it works
         defer { isLoadingFolder = false }
         do {
-            let threads = try await svc.threads(labelID: folder.labelID, query: nil, max: 100)
-            if currentFolder?.id == folder.id { folderThreads = threads }
+            let threads = try await svc.threads(labelID: folder.labelID, query: nil, max: folderLimit)
+            if currentFolder?.id == folder.id { folderThreads = threads; folderFull = threads.count >= folderLimit }
         } catch { errorMessage = "\(folder.path): \(error.localizedDescription)" }
+    }
+
+    // MARK: - Load more (4.5)
+
+    /// Whether the list on screen might have older conversations to show.
+    var canLoadMore: Bool {
+        guard searchResults == nil else { return false }
+        if currentFolder != nil { return folderFull && folderLimit < AppModel.maxListSize }
+        return mailFilter == .inbox && !inboxFull.isEmpty && inboxLimit < AppModel.maxListSize
+    }
+
+    /// Fetches the next 100 older conversations for the list you're looking at (the inbox or a folder).
+    func loadMore() async {
+        guard canLoadMore, !isLoadingMore else { return }
+        isLoadingMore = true
+        defer { isLoadingMore = false }
+        if let f = currentFolder {
+            folderLimit = min(folderLimit + 100, AppModel.maxListSize)
+            await openFolder(f)
+        } else {
+            inboxLimit = min(inboxLimit + 100, AppModel.maxListSize)
+            let problems = await loadInboxes()
+            if !problems.isEmpty { errorMessage = problems.joined(separator: "\n") }
+        }
+    }
+
+    // MARK: - Saved searches (4.5)
+
+    /// Runs a saved search: fills in the search box and shows the results.
+    func runSaved(_ s: SavedSearch) async {
+        quietSearchText = true
+        searchText = s.query
+        await runSearch()
+        quietSearchText = false
     }
 
     func closeFolder() {
@@ -584,11 +641,21 @@ final class AppModel {
     // MARK: - Search
 
     /// Runs a Boolean search across every included account.
+    /// Starts a search, stopping any search still running (pressing Return twice, or searching again quickly).
     func runSearch() async {
+        searchTask?.cancel()
+        let task = Task { await performSearch() }
+        searchTask = task
+        await task.value
+    }
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+
+    private func performSearch() async {
         let text = searchText.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty, let expr = SearchExpr.parse(text) else { searchResults = nil; highlightTerms = []; return }
         isSearching = true
         defer { isSearching = false }
+        let span = PilotPerf.begin("Search"); defer { PilotPerf.end(span) }
         // Every account at once.
         let services = includedAccounts.compactMap { a in mail(a.email).map { (a.email, $0) } }
         let results = await withTaskGroup(of: (String, Result<[MailThread], Error>).self) { group in
@@ -603,7 +670,7 @@ final class AppModel {
             return all
         }
         // A newer search started while this one ran: let that one show its results.
-        guard text == searchText.trimmingCharacters(in: .whitespaces) else { return }
+        guard !Task.isCancelled, text == searchText.trimmingCharacters(in: .whitespaces) else { return }
         var out: [MailThread] = []
         for (email, r) in results {
             switch r {

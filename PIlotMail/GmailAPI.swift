@@ -125,14 +125,31 @@ struct GmailAPI {
             else { toFetch.append(ref.id) }
         }
         // Fetch summaries 10 at a time (fast, but stays under Gmail's rate limit).
+        // Each one reports success or failure instead of throwing, so one failure never ends the group
+        // while the others are still finishing (that crashed the app during a search in 4.4).
         for start in stride(from: 0, to: toFetch.count, by: 10) {
-            let chunk = toFetch[start..<min(start + 10, toFetch.count)]
-            let got = try await withThrowingTaskGroup(of: MailThread?.self) { group in
-                for id in chunk { group.addTask { try await self.summary(id) } }
-                var part: [MailThread] = []
-                for try await t in group { if let t { part.append(t) } }
+            try Task.checkCancellation()
+            let chunk = Array(toFetch[start..<min(start + 10, toFetch.count)])
+            let results = await withTaskGroup(of: Result<MailThread?, Error>.self) { group in
+                for id in chunk {
+                    group.addTask {
+                        do { return .success(try await self.summary(id)) } catch { return .failure(error) }
+                    }
+                }
+                var part: [Result<MailThread?, Error>] = []
+                for await r in group { part.append(r) }
                 return part
             }
+            var got: [MailThread] = []
+            var firstError: Error?
+            for r in results {
+                switch r {
+                case .success(let t): if let t { got.append(t) }
+                case .failure(let e): if firstError == nil { firstError = e }
+                }
+            }
+            // Same as before: if a whole chunk failed, report it; a few missing ones are skipped.
+            if got.isEmpty, let firstError { throw firstError }
             for t in got { SummaryCache.shared.put(t) }
             out += got
         }

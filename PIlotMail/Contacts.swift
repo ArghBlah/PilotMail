@@ -84,6 +84,32 @@ final class ContactBook {
         people[a] = c
     }
 
+    /// Once: takes your own name off other people's addresses (saved before 4.7.1). Your names are the ones on
+    /// messages you sent. Your other addresses (like a work address with your name in it) keep it.
+    /// The right name comes back the next time that person's mail is read.
+    private func repairMyName(_ model: AppModel, mine: Set<String>) -> Bool {
+        let flag = "contactNamesRepaired471"
+        guard !UserDefaults.standard.bool(forKey: flag) else { return false }
+        var myNames = Set<String>()
+        for msgs in model.messageCache.values {
+            for m in msgs where mine.contains(MIME.address(m.from).lowercased()) && !m.fromName.isEmpty {
+                myNames.insert(m.fromName.lowercased())
+            }
+        }
+        for t in model.inboxThreads where t.lastFromMe && !t.from.isEmpty { myNames.insert(t.from.lowercased()) }
+        guard !myNames.isEmpty else { return false }      // nothing to go on yet: try again next time
+        var changed = false
+        for (a, c) in people where myNames.contains(c.name.lowercased()) && !mine.contains(a) {
+            // Keep it on addresses that are clearly yours too (e.g. erik.sebellin-ross@work.com).
+            let words = c.name.lowercased().split(whereSeparator: { !$0.isLetter && $0 != "-" }).filter { $0.count >= 4 }
+            if words.contains(where: { a.contains($0) }) { continue }
+            people[a]?.name = ""
+            changed = true
+        }
+        UserDefaults.standard.set(true, forKey: flag)
+        return changed
+    }
+
     /// Called when you send: To, Cc and Bcc all count.
     func recordSent(_ fields: [String]) {
         for f in fields { for (n, a) in Self.split(f) { bump(n, a, sent: true, at: Date()) } }
@@ -108,10 +134,13 @@ final class ContactBook {
             }
         }
         // People who wrote to you recently, from the inbox list (newsletters left out).
+        // The list's name is whoever sent the newest message: when that was you, it's your name, not theirs,
+        // so the address is learned without a name (4.7.1; it used to label other people with your name).
         for t in model.inboxThreads where t.unsubscribe.isEmpty && !t.fromAddress.isEmpty && !mine.contains(t.fromAddress) {
             let k = "t|\(t.id)|\(t.messageCount)"
-            if markHarvested(k) { bump(t.from, t.fromAddress, sent: false, at: t.date); changed = true }
+            if markHarvested(k) { bump(t.lastFromMe ? "" : t.from, t.fromAddress, sent: false, at: t.date); changed = true }
         }
+        if repairMyName(model, mine: mine) { changed = true }
         if changed {
             persist()
             saveHarvested()

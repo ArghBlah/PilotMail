@@ -50,6 +50,7 @@ struct MessageWebView: NSViewRepresentable {
     /// When the email scrolls away or the conversation closes: stop it and let go of everything it held.
     static func dismantleNSView(_ wv: PassThroughWebView, coordinator: Coordinator) {
         coordinator.alive = false          // answers still on their way are ignored
+        coordinator.finishShowing()
         wv.stopLoading()
         wv.navigationDelegate = nil
         wv.onLayout = nil
@@ -61,6 +62,8 @@ struct MessageWebView: NSViewRepresentable {
     private func load(_ wv: WKWebView, _ c: Coordinator) {
         c.loadedSignature = signature
         c.highlight = highlight
+        c.finishShowing()
+        c.showing = PilotPerf.begin("Show email")
         // Hand WebKit the exact bytes and say they're UTF-8, so nothing inside the email can change that.
         wv.load(Data(document.utf8), mimeType: "text/html", characterEncodingName: "utf-8",
                 baseURL: URL(string: "about:blank")!)
@@ -105,7 +108,14 @@ struct MessageWebView: NSViewRepresentable {
 
         init(height: Binding<CGFloat>) { self.height = height }
 
+        /// The "Show email" bar in Instruments, from load to finished.
+        var showing: PilotPerf.Span?
+        func finishShowing() {
+            if let s = showing { PilotPerf.end(s); showing = nil }
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            finishShowing()
             recent = []
             settledWidth = nil
             markSearchWords()

@@ -111,7 +111,8 @@ enum MIME {
     struct OutgoingAttachment: Sendable, Codable, Hashable { let filename: String; let data: Data }
 
     /// Builds a raw RFC 2822 message, base64url-encoded the way Gmail's send API wants it.
-    static func build(from: String, to: String, cc: String, bcc: String, subject: String, body: String,
+    /// With `html`, the message carries both a plain-text and a formatted version (4.7).
+    static func build(from: String, to: String, cc: String, bcc: String, subject: String, body: String, html: String? = nil,
                       inReplyTo: String?, references: String?, attachments: [OutgoingAttachment]) -> String {
         var lines: [String] = []
         lines.append("From: \(from)")
@@ -125,12 +126,33 @@ enum MIME {
         }
         lines.append("MIME-Version: 1.0")
 
-        let textPart = [
+        let plainPart = [
             "Content-Type: text/plain; charset=UTF-8",
             "Content-Transfer-Encoding: base64",
             "",
             wrap(Data(body.utf8).base64EncodedString())
         ].joined(separator: "\r\n")
+
+        // The text of the message: plain only, or plain + formatted side by side.
+        let textPart: String
+        if let html {
+            let alt = "pilot-alt-\(UUID().uuidString)"
+            let page = "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"></head><body>\(html)</body></html>"
+            textPart = [
+                "Content-Type: multipart/alternative; boundary=\"\(alt)\"",
+                "",
+                "--\(alt)",
+                plainPart,
+                "--\(alt)",
+                "Content-Type: text/html; charset=UTF-8",
+                "Content-Transfer-Encoding: base64",
+                "",
+                wrap(Data(page.utf8).base64EncodedString()),
+                "--\(alt)--"
+            ].joined(separator: "\r\n")
+        } else {
+            textPart = plainPart
+        }
 
         if attachments.isEmpty {
             lines.append(textPart)

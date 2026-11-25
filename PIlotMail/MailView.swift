@@ -165,9 +165,6 @@ struct MailList: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 Spacer()
-                if model.searchResults != nil {
-                    Button("Clear search") { model.clearSearch() }.controlSize(.small)
-                }
                 if model.isSearching || model.isLoadingFolder || model.isCheckingMail { ProgressView().controlSize(.small) }
                 if let d = model.lastChecked {
                     Text("Checked \(d.formatted(date: .omitted, time: .shortened))")
@@ -178,6 +175,22 @@ struct MailList: View {
                     .help("Check for new mail (⌘R)")
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
+            // While search results are showing: what you searched for, and Save / Clear on their own row,
+            // so they always have room (4.5.1).
+            if model.searchResults != nil {
+                HStack(spacing: 8) {
+                    Label(model.searchText, systemImage: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(model.searchText)
+                    Spacer(minLength: 4)
+                    SaveSearchButton()
+                    Button("Clear search") { model.clearSearch() }.controlSize(.small)
+                }
+                .padding(.horizontal, 10).padding(.bottom, 6)
+            }
             Divider()
             if model.mailFilter == .inbox && model.currentFolder == nil && model.searchResults == nil {
                 DeliveryBanner()
@@ -207,6 +220,7 @@ struct MailList: View {
                             if s.newsletterSender != nil { NewsletterHeader(section: s) } else { Text(s.title) }
                         }
                     }
+                    if model.canLoadMore { LoadMoreRow() }
                 }
                 .listStyle(.inset)
                 .themedBackground()
@@ -371,6 +385,31 @@ struct FlowChips: View {
                 Chip(text: "\(todoCount) to-do\(todoCount == 1 ? "" : "s")", color: overdue ? .red : .orange, icon: "checklist")
             }
         }
+    }
+}
+
+/// The last row of the inbox or a folder when there's more to fetch: older conversations, 100 at a time.
+struct LoadMoreRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack {
+            Spacer()
+            if model.isLoadingMore {
+                ProgressView().controlSize(.small)
+                Text("Loading older conversations…").font(.callout).foregroundStyle(.secondary)
+            } else {
+                Button { Task { await model.loadMore() } } label: {
+                    Label("Load 100 more", systemImage: "arrow.down.circle")
+                }
+                .pilotGlassButtons()
+                .help("Shows older conversations, 100 at a time")
+            }
+            Spacer()
+        }
+        .padding(.vertical, 8)
+        .selectionDisabled()
+        .listRowSeparator(.hidden)
     }
 }
 

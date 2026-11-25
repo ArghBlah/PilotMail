@@ -605,8 +605,8 @@ struct MailTabBar: View {
         // Invisible measuring copies (they take no space).
         .background(alignment: .leading) {
             ZStack(alignment: .leading) {
-                tabs(.full, counts, measuring: true).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fullWidth = $0 }
-                tabs(.icons, counts, measuring: true).onGeometryChange(for: CGFloat.self) { $0.size.width } action: { iconsWidth = $0 }
+                tabs(.full, counts, measuring: true).onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { w in if abs(fullWidth - w) > 1 { fullWidth = w } }
+                tabs(.icons, counts, measuring: true).onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { w in if abs(iconsWidth - w) > 1 { iconsWidth = w } }
             }
             .hidden()
             .allowsHitTesting(false)

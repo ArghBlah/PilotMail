@@ -44,12 +44,31 @@ struct RoutineOccurrence: Identifiable, Hashable {
 final class RoutineStore {
     static let shared = RoutineStore()
 
-    private(set) var routines: [Routine] = []
+    private(set) var routines: [Routine] = [] { didSet { routinesVersion &+= 1 } }
+    @ObservationIgnored private var routinesVersion = 0
+
+    // Remembered answers for `occurrences(on:)` (4.4.1). The screens ask for the same days many times
+    // per redraw (streaks look back a year, "next time" looks ahead four months), and each answer used to
+    // go through every calendar event. Now each day is worked out once, until events or routines change.
+    @ObservationIgnored private var occurrenceCache: [Date: [RoutineOccurrence]] = [:]
+    @ObservationIgnored private var seriesIndex: [String: [CalEvent]] = [:]   // series key -> its events
+    @ObservationIgnored private var cacheStamp: (events: Int, routines: Int, today: Date, months: Int)?
+
+    /// Clears the remembered answers if the events, the routines or the date have changed.
+    private func refreshCache(_ model: AppModel) {
+        let today = Calendar.current.startOfDay(for: Date())
+        if let s = cacheStamp, s.events == model.eventsVersion, s.routines == routinesVersion, s.today == today, s.months == model.cascadeMonths { return }
+        occurrenceCache = [:]
+        var index: [String: [CalEvent]] = [:]
+        for ev in model.events { if let k = ev.seriesKey { index[k, default: []].append(ev) } }
+        seriesIndex = index
+        cacheStamp = (model.eventsVersion, routinesVersion, today, model.cascadeMonths)
+    }
     /// Calendar series you said are not routines (or un-routined): never moved in again automatically.
     private(set) var notRoutine: Set<String> = []
     /// Series already looked at by "spot routines" (so each is only considered once).
     private var considered: Set<String> = []
-    private var rules: [String: RepeatRule] = [:]       // series key -> rule from the calendar (cached)
+    private var rules: [String: RepeatRule] = [:] { didSet { routinesVersion &+= 1 } }   // series key -> rule from the calendar (cached)
     private var notified: Set<String> = []
     var lastAutoMoved: [String] = []                    // routine IDs moved in by the last automatic check
     var showPage = false                                // asks the main window to open the Routines page
@@ -169,13 +188,16 @@ final class RoutineStore {
     func occurrences(on day: Date, model: AppModel) -> [RoutineOccurrence] {
         let cal = Calendar.current
         let start = cal.startOfDay(for: day)
+        refreshCache(model)
+        if let known = occurrenceCache[start] { return known }
         var out: [RoutineOccurrence] = []
         for r in routines where !r.paused {
             if r.fromCalendar && hasEvents(r, model: model, coveringDay: start) {
                 // Follow the calendar exactly (it knows about one-off changes and skips).
-                for ev in model.events where ev.seriesKey.map(r.calendarSeries.contains) == true
-                    && cal.isDate(ev.start, inSameDayAs: start) {
-                    out.append(RoutineOccurrence(routine: r, day: start, start: ev.allDay ? nil : ev.start, end: ev.allDay ? nil : ev.end))
+                for key in r.calendarSeries {
+                    for ev in seriesIndex[key] ?? [] where cal.isDate(ev.start, inSameDayAs: start) {
+                        out.append(RoutineOccurrence(routine: r, day: start, start: ev.allDay ? nil : ev.start, end: ev.allDay ? nil : ev.end))
+                    }
                 }
             } else if let rule = r.rule ?? (r.calendarSeries.first.flatMap { rules[$0] }),
                       rule.occurs(on: start, lastDone: r.lastDone) {
@@ -183,7 +205,9 @@ final class RoutineStore {
                 out.append(RoutineOccurrence(routine: r, day: start, start: s, end: s?.addingTimeInterval(Double(r.durationMinutes * 60))))
             }
         }
-        return out.sorted { ($0.start ?? .distantPast, $0.routine.title) < ($1.start ?? .distantPast, $1.routine.title) }
+        let sorted = out.sorted { ($0.start ?? .distantPast, $0.routine.title) < ($1.start ?? .distantPast, $1.routine.title) }
+        occurrenceCache[start] = sorted
+        return sorted
     }
 
     /// Whether the calendar's events are loaded for that day (otherwise use the rule).

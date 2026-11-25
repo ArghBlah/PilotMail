@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import AppKit
 
 /// The contents of a compose window. Saved with the window so it survives relaunching.
 struct ComposeDraft: Codable, Hashable {
@@ -9,7 +10,8 @@ struct ComposeDraft: Codable, Hashable {
     var cc = ""
     var bcc = ""
     var subject = ""
-    var body = ""                 // what you type
+    var body = ""                 // what you type (plain text)
+    var richBody: Data?           // the same, with its formatting (RTF); nil when there's none (4.7)
     var quote = ""                // the quoted / forwarded message, added below your signature
     var signatureID: String?      // nil = no signature
     var signatureChosen = false   // true once you pick one by hand (then switching From won't change it)
@@ -71,6 +73,21 @@ struct ComposeDraft: Codable, Hashable {
         if !quote.isEmpty { out += "\n\n" + quote }
         return out
     }
+
+    /// The formatted (HTML) version, or nil when you didn't use any formatting (then it goes as plain text).
+    @MainActor func finalHTML(signature: String?) -> String? {
+        guard let richBody, let a = NSAttributedString(rtf: richBody, documentAttributes: nil),
+              a.string == body, RichText.hasFormatting(a) else { return nil }
+        // Leading and trailing blank lines, as in the plain version.
+        let ns = a.string as NSString
+        var start = 0, end = ns.length
+        while start < end, ns.character(at: start) == 10 { start += 1 }
+        while end > start, ns.character(at: end - 1) == 10 { end -= 1 }
+        var out = RichText.html(a.attributedSubstring(from: NSRange(location: start, length: end - start)))
+        if let s = signature?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { out += "<br><br>" + RichText.plainHTML(s) }
+        if !quote.isEmpty { out += "<br><br>" + RichText.quoteHTML(quote) }
+        return "<div style=\"font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.4\">\(out)</div>"
+    }
 }
 
 struct ComposeView: View {
@@ -83,7 +100,15 @@ struct ComposeView: View {
     @State private var showLater = false
     @State private var laterDate = QuickTimes.morning(daysAhead: 1)
     @State private var showQuote = false
+    // Drafts (4.6)
+    @State private var original: ComposeDraft?          // how it looked when the window opened
+    @State private var finished = false                 // sent or discarded: don't save it again
+    @State private var savedAt: Date?
+    @State private var confirmDiscard = false
+    @State private var host = HostWindow()
+    @State private var richText = RichTextController()
     let outgoing = Outgoing.shared
+    let drafts = DraftStore.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -118,9 +143,9 @@ struct ComposeView: View {
                 Divider()
             }
 
-            TextEditor(text: $draft.body)
-                .font(.body)
-                .padding(8)
+            FormattingBar(controller: richText)
+            Divider()
+            RichTextEditor(text: $draft.body, rich: $draft.richBody, controller: richText)
                 .frame(minHeight: 200)
 
             signatureArea
@@ -159,8 +184,18 @@ struct ComposeView: View {
             }
         }
         .frame(minWidth: 560, minHeight: 560)
+        .background(HostWindowReader { host.window = $0 })
         .navigationTitle(draft.subject.isEmpty ? "New Message" : draft.subject)
         .toolbar {
+            ToolbarItem {
+                Button { confirmDiscard = true } label: { Label("Discard", systemImage: "trash") }
+                    .help("Throw this message away without sending it")
+                    .confirmationDialog("Discard this message?", isPresented: $confirmDiscard) {
+                        Button("Discard", role: .destructive) { discard() }
+                    } message: {
+                        Text("It won't be sent, and its draft is deleted.")
+                    }
+            }
             ToolbarItem {
                 Button { attach() } label: { Label("Attach", systemImage: "paperclip") }
             }
@@ -194,10 +229,74 @@ struct ComposeView: View {
             ContactBook.shared.harvest(model)
             if !draft.signatureChosen && draft.signatureID == nil { draft.signatureID = outgoing.defaultSignatureID(for: draft.from) }
             if let back = outgoing.returnedAttachments.removeValue(forKey: draft.id) { attachments = back }
+            // A window macOS reopened after a restart starts from what it held when it first opened.
+            // If the draft was saved since, carry on from the saved version.
+            if let saved = drafts.drafts.first(where: { $0.id == draft.id }) {
+                draft = saved.draft
+                if attachments.isEmpty { attachments = saved.attachments }
+                savedAt = saved.savedAt
+            }
+            original = draft
+            drafts.opened(draft.id) { [host] in
+                host.window?.makeKeyAndOrderFront(nil)
+                NSApp.activate()
+            }
         }
+        .onDisappear {
+            drafts.closed(draft.id)
+            saveDraft()                              // closing the window keeps what you wrote
+        }
+        // Saved a second after you stop typing (and whenever attachments change).
+        .task(id: draft) {
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            saveDraft()
+        }
+        .onChange(of: attachments) { saveDraft() }
         .onChange(of: draft.from) {
             // Each account brings its own signature, unless you picked one yourself.
             if !draft.signatureChosen { draft.signatureID = outgoing.defaultSignatureID(for: draft.from) }
+        }
+    }
+
+    // MARK: Drafts (4.6)
+
+    /// Whether there's anything worth keeping: something you typed or changed, or an attachment.
+    private var hasContent: Bool {
+        guard let o = original else { return false }
+        let typed = !draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let changed = draft.to != o.to || draft.cc != o.cc || draft.bcc != o.bcc
+            || draft.subject != o.subject || draft.quote != o.quote
+        return typed || changed || !attachments.isEmpty
+    }
+
+    private func saveDraft() {
+        guard !finished, original != nil else { return }
+        if hasContent || drafts.contains(draft.id) {
+            drafts.save(draft, attachments: attachments)
+            savedAt = Date()
+        }
+    }
+
+    private func discard() {
+        finished = true
+        drafts.remove(draft.id)
+        // Close the window itself. (Called from the "Discard?" question, `dismiss` only closed the question.)
+        let w = host.window
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            if let w { w.performClose(nil) } else { dismiss() }
+        }
+    }
+
+    private var savedNote: some View {
+        Group {
+            if let savedAt {
+                Label("Draft saved \(savedAt.formatted(date: .omitted, time: .shortened))", systemImage: "checkmark.icloud")
+                    .labelStyle(.titleAndIcon)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .help("Close the window any time: it's under Drafts in the sidebar")
+            }
         }
     }
 
@@ -224,6 +323,7 @@ struct ComposeView: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 Spacer()
+                savedNote
             }
             if let s = outgoing.signature(draft.signatureID), !s.text.isEmpty {
                 Text(s.text)
@@ -278,6 +378,7 @@ struct ComposeView: View {
         let sameAccount = draft.from == draft.threadAccount
         let threadID = sameAccount ? draft.threadID : nil
         let body = draft.finalBody(signature: outgoing.signature(draft.signatureID)?.text)
+        let html = draft.finalHTML(signature: outgoing.signature(draft.signatureID)?.text)
         let delay = outgoing.delaySeconds
         ContactBook.shared.recordSent([draft.to, draft.cc, draft.bcc])
         if draft.trackReply == true {
@@ -288,12 +389,16 @@ struct ComposeView: View {
 
         if at != nil || delay > 0 {
             let raw = MIME.build(from: draft.from, to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject, body: body,
+                                 html: html,
                                  inReplyTo: sameAccount ? draft.inReplyTo : nil, references: sameAccount ? draft.references : nil,
                                  attachments: attachments)
             let item = ScheduledSend(account: draft.from, raw: raw, threadID: threadID,
                                      sendAt: at ?? Date().addingTimeInterval(TimeInterval(delay)),
                                      subject: draft.subject, to: draft.to, draft: draft, attachments: attachments)
             outgoing.queue(item, showUndo: at == nil)
+            // The outbox holds it now (Undo brings the window back, and the draft with it).
+            finished = true
+            drafts.remove(draft.id)
             dismiss()
             return
         }
@@ -306,9 +411,13 @@ struct ComposeView: View {
                         html: "", attachments: [], inline: [:])
         }
         let ok = await model.send(from: draft.from, to: draft.to, cc: draft.cc, bcc: draft.bcc,
-                                  subject: draft.subject, body: body, replyingTo: replying, attachments: attachments)
+                                  subject: draft.subject, body: body, html: html, replyingTo: replying, attachments: attachments)
         sending = false
-        if ok { dismiss() }
+        if ok {
+            finished = true
+            drafts.remove(draft.id)
+            dismiss()
+        }
     }
 }
 

@@ -316,6 +316,21 @@ struct CommandBar: View {
                 withPilotAnimation { model.mailFilter = f }
             })
         }
+        // Drafts (4.6): type part of the subject, or "draft".
+        for d in DraftStore.shared.drafts.prefix(10) {
+            list.append(CommandItem(id: "draft|" + d.id.uuidString, kind: .action, title: "Continue draft: \(d.title)", subtitle: d.detail,
+                                    keywords: "draft unsent writing " + d.draft.to, icon: "pencil.and.list.clipboard", tint: .indigo) {
+                DraftStore.shared.reopen(d, openWindow: openWindow)
+            })
+        }
+        // Saved searches (4.5): type part of the name, or "saved".
+        for s in SavedSearches.shared.all {
+            list.append(CommandItem(id: "saved|" + s.id.uuidString, kind: .action, title: s.name, subtitle: "Saved search",
+                                    keywords: "saved search " + s.query, icon: "bookmark.fill", tint: .blue) {
+                sidebar = .mail
+                Task { await model.runSaved(s) }
+            })
+        }
         list += [
             CommandItem(id: "clear", kind: .action, title: "Clear completed to-dos", keywords: "tidy clean done", icon: "checkmark.circle.badge.xmark", tint: .secondary) {
                 model.clearCompleted()

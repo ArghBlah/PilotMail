@@ -53,20 +53,18 @@ struct ContentView: View {
                 .disabled(focus.isOpen)
         }
         // Narrow window: fold the sidebar away rather than squish everything; bring it back when there's room.
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
-            windowWidth = w
-            let needed: CGFloat = current.area == .mail ? 240 + MailView.listMin + MailView.threadMin + 20 : 240 + 520
-            if w < needed, columns != .detailOnly {
-                columns = .detailOnly
-                sidebarAutoHidden = true
-            } else if w >= needed + 60, sidebarAutoHidden {
-                columns = .all
-                sidebarAutoHidden = false
-            }
+        // (4.4.1) The width is only passed on in 40-point steps, and after the current layout pass has
+        // finished. Passing every pixel rebuilt the toolbar continuously while you dragged, and folding the
+        // sidebar in the middle of a layout pass could make the window lay itself out again and again.
+        .onGeometryChange(for: CGFloat.self) { ($0.size.width / 40).rounded(.down) * 40 } action: { w in
+            DispatchQueue.main.async { applyWidth(w) }
         }
         .onChange(of: columns) { if columns == .all { sidebarAutoHidden = false } }
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
+        // A customizable toolbar (4.4): right-click it → Customize Toolbar… to add, remove or reorder buttons.
+        // When the window is too narrow, macOS tucks the buttons that don't fit into a » menu at the end.
+        // Keyboard shortcuts live in the hidden buttons below, so they work even for buttons you remove.
+        .toolbar(id: "pilotMain") {
+            ToolbarItem(id: "areas", placement: .navigation) {
                 // Always-visible switcher between the main areas (Modern: the highlight slides, like the mail tabs).
                 AreaSwitcher(area: Binding(
                     get: { current.area },
@@ -80,20 +78,24 @@ struct ContentView: View {
                     }))
                 .help("Switch between Mail (⌘1), To-dos (⌘2), Calendar (⌘3) and Routines (⌘4)")
             }
+            .customizationBehavior(.disabled)
             if current == .mail {
-                ToolbarItem(placement: .principal) {
+                ToolbarItem(id: "mailTabs", placement: .principal) {
                     MailTabBar(available: tabRoom)
                         .disabled(model.searchResults != nil)
                 }
+                .customizationBehavior(.disabled)
             }
-            ToolbarItemGroup(placement: .primaryAction) {
-                TimerPill()
-                Button { PilotFocus.shared.isOpen ? PilotFocus.shared.close() : PilotFocus.shared.open(current == .mail ? .email : .todo) } label: {
-                    Label("Focus", systemImage: "scope")
-                }
-                .keyboardShortcut("f", modifiers: [.command, .shift])
-                .help("Focus mode (⇧⌘F): just one thing at a time")
-                OutboxButton()
+            // Only shows while something's happening, so it can't be removed by accident.
+            ToolbarItem(id: "timer") { TimerPill() }
+                .customizationBehavior(.disabled)
+            ToolbarItem(id: "focus") {
+                Button { toggleFocus() } label: { Label("Focus", systemImage: "scope") }
+                    .help("Focus mode (⇧⌘F): just one thing at a time")
+            }
+            ToolbarItem(id: "outbox") { OutboxButton() }
+                .customizationBehavior(.disabled)
+            ToolbarItem(id: "checkMail") {
                 Button { Task { await model.checkMail() } } label: {
                     if (model.isCheckingMail || model.isLoading) && classic {
                         ProgressView().controlSize(.small)
@@ -103,22 +105,26 @@ struct ContentView: View {
                             .pilotBusy(model.isCheckingMail || model.isLoading)
                     }
                 }
-                .labelStyle(SwitchableLabelStyle(titled: checkMailTitled))
-                .keyboardShortcut("r", modifiers: [.command])
                 .help(lastCheckedText + " · ⌘R checks mail, ⇧⌘R refreshes everything")
+            }
+            ToolbarItem(id: "clearCompleted") {
                 Button { model.clearCompleted() } label: { Label("Clear Completed", systemImage: "checkmark.circle.badge.xmark") }
                     .disabled(model.completedToClear == 0)
-                    .keyboardShortcut("k", modifiers: [.command, .option])
                     .help("Clear Completed (⌥⌘K): moves crossed-out items to the Completed tab in To-dos, where you can restore them")
+            }
+            ToolbarItem(id: "refreshAll") {
                 Button { Task { await model.refresh() } } label: { Label("Refresh everything", systemImage: "arrow.clockwise") }
-                    .keyboardShortcut("r", modifiers: [.command, .shift])
-                Button { openWindow(value: ComposeDraft.new(from: model.includedAccounts.first?.email ?? model.accounts.first?.email ?? "")) } label: {
-                    Label("New Message", systemImage: "square.and.pencil")
-                }
-                .keyboardShortcut("n", modifiers: [.command])
-                if current.area == .mail {
+                    .help("Refresh everything (⇧⌘R): mail, folders and calendars")
+            }
+            ToolbarItem(id: "newMessage") {
+                Button { newMessage() } label: { Label("New Message", systemImage: "square.and.pencil") }
+                    .help("New message (⌘N)")
+            }
+            if current.area == .mail {
+                ToolbarItem(id: "searchHelp") {
                     Button { showSearchHelp.toggle() } label: { Label("Search help", systemImage: "questionmark.circle") }
                         .popover(isPresented: $showSearchHelp) { SearchHelp() }
+                        .help("What search understands")
                 }
             }
         }
@@ -131,11 +137,15 @@ struct ContentView: View {
         .onChange(of: searchOpen) { if searchOpen { tipsHidden = false } }
         .onChange(of: model.searchText) { old, new in
             if new.isEmpty { model.clearSearch() }
-            if old.isEmpty && !new.isEmpty && model.searchResults == nil { tipsHidden = false }
+            if old.isEmpty && !new.isEmpty && model.searchResults == nil && !model.quietSearchText { tipsHidden = false }
         }
         .overlay(alignment: .topTrailing) {
             if showTipsCard {
-                SearchTipsCard { tipsHidden = true }
+                SearchTipsCard(close: { tipsHidden = true }, runSaved: { s in
+                    sidebar = .mail
+                    tipsHidden = true
+                    Task { await model.runSaved(s) }
+                })
                     .padding(.top, 6).padding(.trailing, 10)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
@@ -170,6 +180,13 @@ struct ContentView: View {
                 Button("") { searchOpen = true }.keyboardShortcut("f", modifiers: .command)   // ⌘F: search
                 Button("") { withPilotAnimation { commandBar.toggle() } }.keyboardShortcut("k", modifiers: .command)   // ⌘K: command bar
                     .onChange(of: commandBar) { model.commandBarOpen = commandBar }
+                // The toolbar buttons' shortcuts (here so they keep working if you remove a button).
+                Button("") { toggleFocus() }.keyboardShortcut("f", modifiers: [.command, .shift])
+                Button("") { Task { await model.checkMail() } }.keyboardShortcut("r", modifiers: .command)
+                Button("") { Task { await model.refresh() } }.keyboardShortcut("r", modifiers: [.command, .shift])
+                Button("") { model.clearCompleted() }.keyboardShortcut("k", modifiers: [.command, .option])
+                    .disabled(model.completedToClear == 0)
+                Button("") { newMessage() }.keyboardShortcut("n", modifiers: .command)
             }
             .opacity(0)
             .allowsHitTesting(false)
@@ -234,8 +251,25 @@ struct ContentView: View {
     }
 
 
-    /// Check Mail shows its name only when the window is wide enough to spare it.
-    private var checkMailTitled: Bool { windowWidth >= 1500 }
+    private func applyWidth(_ w: CGFloat) {
+        if windowWidth != w { windowWidth = w }
+        let needed: CGFloat = current.area == .mail ? 240 + MailView.listMin + MailView.threadMin + 20 : 240 + 520
+        if w < needed, columns != .detailOnly {
+            columns = .detailOnly
+            sidebarAutoHidden = true
+        } else if w >= needed + 80, sidebarAutoHidden {
+            columns = .all
+            sidebarAutoHidden = false
+        }
+    }
+
+    private func toggleFocus() {
+        PilotFocus.shared.isOpen ? PilotFocus.shared.close() : PilotFocus.shared.open(current == .mail ? .email : .todo)
+    }
+
+    private func newMessage() {
+        openWindow(value: ComposeDraft.new(from: model.includedAccounts.first?.email ?? model.accounts.first?.email ?? ""))
+    }
 
     /// How much of the toolbar is left for the mail tabs: the window minus everything else up there
     /// (window buttons, area switcher, the buttons on the right and the search box). Rough but on the
@@ -243,7 +277,6 @@ struct ContentView: View {
     private var tabRoom: CGFloat {
         var used: CGFloat = 400                            // window buttons, sidebar button, title, area switcher
         used += 7 * 40                                     // Focus, Check Mail, Clear, Refresh, New, ?, to-do panel
-        if checkMailTitled { used += 90 }                  // "Check Mail" written out
         if focus.isActive || focus.phase.isBreak { used += 100 }   // the running timer
         if !Outgoing.shared.outbox.isEmpty { used += 120 } // "Outbox (n)"
         used += 250                                        // search box
@@ -304,9 +337,33 @@ struct SearchTipsCard: View {
     @Environment(AppModel.self) private var model
     @AppStorage("showSearchTips") private var showTips = true
     var close: () -> Void
+    var runSaved: (SavedSearch) -> Void
+    private var saved = SavedSearches.shared
+
+    init(close: @escaping () -> Void, runSaved: @escaping (SavedSearch) -> Void) {
+        self.close = close
+        self.runSaved = runSaved
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // Your saved searches first (4.5.1): one click runs one.
+            if !saved.all.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Saved searches").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(saved.all) { s in
+                                SavedSearchTipRow(search: s) { runSaved(s) }
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 150)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal).padding(.top, 10).padding(.bottom, 8)
+                Divider()
+            }
             SearchHelp { filter in
                 let t = model.searchText
                 model.searchText = t.isEmpty || t.hasSuffix(" ") ? t + filter : t + " " + filter
@@ -362,6 +419,20 @@ struct Sidebar: View {
                             Label { Text(t.name) } icon: { Image(systemName: "tag.fill").foregroundStyle(Color(hex: t.colorHex)) }
                         }
                     }
+                }
+            }
+
+            // Drafts (4.6): messages you started and haven't sent. Only shows when there are some.
+            if !DraftStore.shared.drafts.isEmpty {
+                Section("Drafts (\(DraftStore.shared.drafts.count))") {
+                    DraftRows()
+                }
+            }
+
+            // Saved searches (4.5): only once you've saved one.
+            if !SavedSearches.shared.all.isEmpty {
+                Section("Saved Searches") {
+                    SavedSearchRows(selection: $selection)
                 }
             }
 

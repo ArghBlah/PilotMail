@@ -207,6 +207,12 @@ struct MessageCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            // Reply, forward and the rest sit at the top of an open email (4.4.2), so you don't have to
+            // scroll past a long message to answer it.
+            if expanded {
+                actionBar
+                Divider()
+            }
             Button(action: toggle) {
                 HStack(alignment: .top) {
                     Circle().fill(model.accountColor(message.account)).frame(width: 28, height: 28)
@@ -261,21 +267,6 @@ struct MessageCard: View {
                         }
                     }
                 }
-
-                HStack {
-                    Button { reply(false) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
-                    Button { reply(true) } label: { Label("Reply All", systemImage: "arrowshape.turn.up.left.2") }
-                    Button(action: forward) { Label("Forward", systemImage: "arrowshape.turn.up.right") }
-                    Button(action: toggleUnread) {
-                        Label(message.unread ? "Mark Read" : "Mark Unread", systemImage: message.unread ? "envelope.open" : "envelope.badge")
-                    }
-                    .help("Changes just this message, not the whole conversation")
-                    Spacer()
-                    Button(action: addTodo) { Label("Add to-do from this email", systemImage: "checklist.checked") }
-                        .help("Tip: highlight a sentence first to turn just that request into a to-do")
-                }
-                .controlSize(.small)
-                .pilotGlassButtons()
             }
         }
         .padding(12)
@@ -286,6 +277,36 @@ struct MessageCard: View {
                 inlineData = await model.loadInlineImages(message)
             }
         }
+    }
+
+    /// Reply, Reply All, Forward, Mark Unread, and the to-do button. When the reading pane is narrow,
+    /// the buttons drop their names and show just their icons (the names are in the tooltips).
+    private var actionBar: some View {
+        ViewThatFits(in: .horizontal) {
+            actionButtons(titled: true)
+            actionButtons(titled: false)
+        }
+        .controlSize(.small)
+        .pilotGlassButtons()
+    }
+
+    private func actionButtons(titled: Bool) -> some View {
+        HStack {
+            Button { reply(false) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+                .help("Reply")
+            Button { reply(true) } label: { Label("Reply All", systemImage: "arrowshape.turn.up.left.2") }
+                .help("Reply All")
+            Button(action: forward) { Label("Forward", systemImage: "arrowshape.turn.up.right") }
+                .help("Forward")
+            Button(action: toggleUnread) {
+                Label(message.unread ? "Mark Read" : "Mark Unread", systemImage: message.unread ? "envelope.open" : "envelope.badge")
+            }
+            .help("\(message.unread ? "Mark Read" : "Mark Unread"): changes just this message, not the whole conversation")
+            Spacer(minLength: 8)
+            Button(action: addTodo) { Label("Add to-do from this email", systemImage: "checklist.checked") }
+                .help("Add to-do from this email. Tip: highlight a sentence first to turn just that request into a to-do")
+        }
+        .labelStyle(SwitchableLabelStyle(titled: titled))
     }
 
     private func save(_ a: AttachmentInfo) async {

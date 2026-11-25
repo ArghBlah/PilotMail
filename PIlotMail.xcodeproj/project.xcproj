@@ -11,6 +11,7 @@
     ],
   },
   "files": [
+    { "path": "SavedSearches.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "Design.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "LaunchCache.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "SwipeActions.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
@@ -37,6 +38,7 @@
         "resources",
       ],
       "build-settings": {
+        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "1",
         "DEVELOPMENT_TEAM": "MQ44N8J7VB",
