@@ -382,3 +382,36 @@ struct AreaSwitcher: View {
         }
     }
 }
+
+// MARK: - Segmented choice drawn in SwiftUI (4.8.3)
+
+/// Looks like a segmented picker, but is made of plain SwiftUI buttons. Use it inside list rows:
+/// the system segmented control updates its accessibility details while SwiftUI is still updating the row,
+/// and inside a list that can loop forever (the Block time / Save freeze).
+struct PilotSegments<Value: Hashable>: View {
+    @Binding var selection: Value
+    let options: [(Value, String)]
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options.indices, id: \.self) { i in
+                let (value, title) = options[i]
+                let on = value == selection
+                Button { selection = value } label: {
+                    Text(title)
+                        .font(.callout)
+                        .padding(.horizontal, 10).padding(.vertical, 3)
+                        .frame(minWidth: 44)
+                        .foregroundStyle(on ? Color.white : Color.primary)
+                        .background(on ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 5))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 7))
+        .accessibilityElement(children: .contain)
+    }
+}

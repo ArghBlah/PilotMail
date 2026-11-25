@@ -230,6 +230,10 @@ struct ContentView: View {
         .sheet(isPresented: Binding(get: { model.askDownloadFor != nil }, set: { if !$0 { model.askDownloadFor = nil } })) {
             if let email = model.askDownloadFor { DownloadChoiceSheet(email: email) }
         }
+        // "Block time on your calendar" (4.8.1): shown here, by the window, instead of by a to-do row.
+        .sheet(item: Binding(get: { model.blockRequest }, set: { model.blockRequest = $0 })) { r in
+            BlockTimeSheet(todo: r.todo, day: r.day, model: model).environment(model)
+        }
     }
 
     @ViewBuilder private var detail: some View {

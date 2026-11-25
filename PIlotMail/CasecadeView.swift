@@ -102,7 +102,7 @@ struct CascadeView: View {
         .sheet(isPresented: $creating) { EventEditor(event: nil) }
         .sheet(item: $todoDraft) { TodoEditor(draft: $0) }
         .sheet(item: $routineDraft) { RoutineEditor(routine: $0) }
-        .sheet(item: $blockRequest) { BlockTimeSheet(todo: $0.todo, day: $0.day) }
+        .sheet(item: $blockRequest) { BlockTimeSheet(todo: $0.todo, day: $0.day, model: model) }
     }
 
     /// One day: its heading and rows. Today and later days take a dropped to-do and block time for it.

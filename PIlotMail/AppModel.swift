@@ -102,6 +102,8 @@ final class AppModel {
     // Your organizing layer (saved on this Mac)
     var metas: [String: ConversationMeta] = [:]
     var todos: [TodoItem] = []
+    /// "Block time on your calendar" waiting to be shown by the main window (see askToBlock).
+    var blockRequest: BlockRequest?
     var tags: [PilotTag] = []
     var projects: [Project] = []
     var groups: [MergeGroup] = []

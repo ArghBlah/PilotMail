@@ -371,7 +371,6 @@ struct TodoRow: View {
     var showThread = true
     let edit: () -> Void
     @State private var expanded = false
-    @State private var blocking = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -477,7 +476,7 @@ struct TodoRow: View {
                     DayRhythm.shared.togglePick(todo.id)
                 }
                 .disabled(!DayRhythm.shared.isPicked(todo.id) && DayRhythm.shared.picks.count >= 3)
-                Button("Block Time on Calendar…") { blocking = true }
+                Button("Block Time on Calendar…") { model.askToBlock(todo) }
             }
             Divider()
             Menu("Priority") { ForEach(Priority.allCases) { p in Button(p.label) { todo.priority = p; model.save() } } }
@@ -488,7 +487,6 @@ struct TodoRow: View {
             Divider()
             Button("Delete", role: .destructive) { model.deleteTodo(todo) }
         }
-        .sheet(isPresented: $blocking) { BlockTimeSheet(todo: todo, day: todo.dueDate.map { max($0, Date()) } ?? Date()) }
     }
 }
 
@@ -503,8 +501,8 @@ func blockText(_ d: Date) -> String {
 
 /// The Calendar row in a to-do: block time for it, or see when you did.
 struct BlockRow: View {
+    @Environment(AppModel.self) private var model
     @Bindable var todo: TodoItem
-    @State private var blocking = false
 
     var body: some View {
         TodoFieldRow {
@@ -512,13 +510,12 @@ struct BlockRow: View {
         } controls: {
             if let s = todo.blockStart, let e = todo.blockEnd, e > Date() {
                 Text("Blocked \(blockText(s)) – \(e.formatted(date: .omitted, time: .shortened))").foregroundStyle(.teal)
-                Button("Block again…") { blocking = true }.controlSize(.small)
+                Button("Block again…") { model.askToBlock(todo) }.controlSize(.small)
             } else {
-                Button("Block time…") { blocking = true }
+                Button("Block time…") { model.askToBlock(todo) }
                     .help("Put this on your calendar, in the first free slot that fits")
             }
         }
-        .sheet(isPresented: $blocking) { BlockTimeSheet(todo: todo, day: todo.dueDate.map { max($0, Date()) } ?? Date()) }
     }
 }
 
@@ -564,11 +561,10 @@ struct TodoInlineEditor: View {
             TodoFieldRow {
                 Text("Priority").font(.caption).foregroundStyle(.secondary)
             } controls: {
-                Picker("", selection: Binding(get: { todo.priority }, set: { todo.priority = $0; model.save() })) {
-                    ForEach(Priority.allCases) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                // (4.8.3) Not a system segmented picker: inside a list row, that control updates the
+                // accessibility info while SwiftUI is mid-update, which loops forever (the Block time / Save freeze).
+                PilotSegments(selection: Binding(get: { todo.priority }, set: { todo.priority = $0; model.save() }),
+                              options: Priority.allCases.map { ($0, $0.label) })
                 .fixedSize()
             }
 

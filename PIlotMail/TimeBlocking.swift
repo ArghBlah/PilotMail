@@ -54,6 +54,16 @@ extension AppModel {
     var unblockedTodos: [TodoItem] {
         focusQueue().filter { ($0.blockEnd ?? .distantPast) < Date() }
     }
+
+    /// Opens "Block time on your calendar" for a to-do (4.8.1). The window is shown by the main window,
+    /// not by the to-do's row, and a moment after the click: opening it from inside the list, in the same
+    /// moment the click changed the list, froze the app.
+    func askToBlock(_ t: TodoItem) {
+        let day = t.dueDate.map { max($0, Date()) } ?? Date()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.blockRequest = BlockRequest(todo: t, day: day)
+        }
+    }
 }
 
 /// Which to-do is being scheduled, and on which day.
@@ -64,56 +74,82 @@ struct BlockRequest: Identifiable {
 }
 
 /// "Block time for this": picks the first free slot; you can change the time, length and calendar.
+/// (4.8.2) Rebuilt with plain rows: no grouped Form at a fixed height, no Menu with fixedSize and a popover,
+/// and the starting values worked out before it appears instead of being changed as it opens.
+/// Together those made SwiftUI's layout go round in circles and freeze the app.
 struct BlockTimeSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let todo: TodoItem
     @State private var day: Date
-    @State private var start = Date()
-    @State private var minutes = 30
-    @State private var calendarKey = UserDefaults.standard.string(forKey: "blockCalendar") ?? ""
+    @State private var start: Date
+    @State private var minutes: Int
+    @State private var calendarKey: String
+    @State private var noRoom: Bool
     @State private var saving = false
-    @State private var noRoom = false
-    @State private var customLength = false
-    private let lengths = [15, 20, 30, 45, 60, 90, 120, 180, 240]
+    private let lengths = [15, 20, 30, 45, 60, 90, 120, 180, 240, 300, 360, 480]
+    private let calendars: [AppModel.EditableCalendar]
+    private let adjusted: Bool
 
-    init(todo: TodoItem, day: Date) {
+    @MainActor init(todo: TodoItem, day: Date, model: AppModel) {
         self.todo = todo
-        _day = State(initialValue: Calendar.current.startOfDay(for: day))
+        let d = Calendar.current.startOfDay(for: day)
+        let planned = model.plannedMinutes(todo)
+        let m = planned ?? todo.estimateMinutes ?? 30
+        let cals = model.editableCalendars
+        let saved = UserDefaults.standard.string(forKey: "blockCalendar") ?? ""
+        let slot = model.freeSlot(on: d, minutes: m)
+        calendars = cals
+        adjusted = planned != nil && planned != todo.estimateMinutes
+        _day = State(initialValue: d)
+        _minutes = State(initialValue: m)
+        _calendarKey = State(initialValue: cals.contains { $0.id == saved } ? saved : (cals.first?.id ?? ""))
+        _start = State(initialValue: slot ?? Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: d) ?? d)
+        _noRoom = State(initialValue: slot == nil)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             Label("Block time on your calendar", systemImage: "calendar.badge.plus").font(.title3.bold())
-            Text(todo.title).font(.headline)
-            Form {
-                DatePicker("Day", selection: $day, displayedComponents: .date)
-                    .onChange(of: day) { suggest() }
-                DatePicker("Starts", selection: $start, displayedComponents: .hourAndMinute)
-                LabeledContent("Length") {
-                    Menu(estimateText(minutes)) {
-                        ForEach(lengths, id: \.self) { m in Button(estimateText(m)) { minutes = m; suggest() } }
-                        Divider()
-                        Button("Custom…") { customLength = true }
-                    }
-                    .fixedSize()
-                    .popover(isPresented: $customLength, arrowEdge: .bottom) {
-                        CustomDuration(minutes: minutes > 240 ? minutes : 300) { m in minutes = m; suggest() }
-                    }
+            Text(todo.title).font(.headline).lineLimit(2)
+
+            row("Day") {
+                DatePicker("", selection: $day, displayedComponents: .date)
+                    .labelsHidden()
+                    .datePickerStyle(.field)
+            }
+            row("Starts") {
+                DatePicker("", selection: $start, displayedComponents: .hourAndMinute)
+                    .labelsHidden()
+                    .datePickerStyle(.field)
+            }
+            row("Length") {
+                Picker("", selection: $minutes) {
+                    ForEach(lengthChoices, id: \.self) { m in Text(estimateText(m)).tag(m) }
                 }
-                Picker("Calendar", selection: $calendarKey) {
-                    ForEach(model.editableCalendars) { c in Text("\(c.cal.name) · \(c.accountLabel)").tag(c.id) }
+                .labelsHidden()
+                .frame(width: 140)
+            }
+            row("Calendar") {
+                if calendars.isEmpty {
+                    Text("No calendar you can add to. Check Settings → Calendars.").foregroundStyle(.secondary)
+                } else {
+                    Picker("", selection: $calendarKey) {
+                        ForEach(calendars) { c in Text("\(c.cal.name) · \(c.accountLabel)").tag(c.id) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 300)
                 }
             }
-            .formStyle(.grouped)
-            .frame(height: 230)
+
             if noRoom {
                 Label("That day looks full, so this starts at the time you pick and may overlap a meeting.", systemImage: "exclamationmark.circle")
                     .font(.caption).foregroundStyle(.orange)
-            } else if let plan = model.plannedMinutes(todo), plan != todo.estimateMinutes {
+            } else if adjusted {
                 Text("Length is set from your estimate, adjusted for how long things usually take you.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -131,27 +167,38 @@ struct BlockTimeSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(saving || model.editableCalendars.isEmpty)
+                .disabled(saving || calendars.isEmpty)
             }
+            .padding(.top, 4)
         }
         .padding(20)
-        .frame(width: 480)
-        .onAppear {
-            minutes = model.plannedMinutes(todo) ?? todo.estimateMinutes ?? 30
-            if model.editableCalendars.first(where: { $0.id == calendarKey }) == nil {
-                calendarKey = model.editableCalendars.first?.id ?? ""
-            }
-            suggest()
+        .frame(width: 460, alignment: .leading)
+        // Changing the day or length picks a new free time (after the change, never during drawing).
+        .onChange(of: day) { suggest() }
+        .onChange(of: minutes) { suggest() }
+    }
+
+    /// The usual lengths, plus your estimate if it's an unusual one (say 35 min).
+    private var lengthChoices: [Int] {
+        lengths.contains(minutes) ? lengths : (lengths + [minutes]).sorted()
+    }
+
+    private func row<C: View>(_ label: String, @ViewBuilder _ content: () -> C) -> some View {
+        HStack(spacing: 10) {
+            Text(label).frame(width: 70, alignment: .trailing).foregroundStyle(.secondary)
+            content()
+            Spacer(minLength: 0)
         }
     }
 
     private func suggest() {
         if let slot = model.freeSlot(on: day, minutes: minutes) {
-            start = slot
-            noRoom = false
+            if start != slot { start = slot }
+            if noRoom { noRoom = false }
         } else {
-            start = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
-            noRoom = true
+            let nine = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
+            if start != nine { start = nine }
+            if !noRoom { noRoom = true }
         }
     }
 }
