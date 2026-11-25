@@ -240,9 +240,16 @@ struct ComposeSettings: View {
     @Environment(AppModel.self) private var model
     @Bindable var outgoing = Outgoing.shared
     @State private var selected: String?
+    @AppStorage(DraftStore.gmailKey) private var draftsToGmail = true
 
     var body: some View {
         Form {
+            Section("Drafts") {
+                Toggle("Also keep drafts in Gmail", isOn: $draftsToGmail)
+                    .onChange(of: draftsToGmail) { DraftStore.shared.gmailSettingChanged() }
+                Text("Drafts are always saved on this Mac. With this on, a copy also goes to the Drafts folder of the Gmail account you're writing from, a few seconds after you stop typing, so you can see or finish it on the web or your phone. Sending or discarding it here removes the copy. iCloud drafts stay on this Mac, and drafts you start elsewhere don't appear in Pilot Mail.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Signatures") {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading) {

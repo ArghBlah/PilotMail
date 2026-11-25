@@ -337,6 +337,8 @@ final class AppModel {
         let problems = await loadInboxes()
         CalmMail.shared.mailArrived(self, before: before)
         lastChecked = Date()
+        DraftStore.shared.model = self
+        await DraftStore.shared.retryOrphans()
         if !problems.isEmpty { errorMessage = problems.joined(separator: "\n") }
         if Set(inboxThreads.map { "\($0.id)#\($0.messageCount)" }) != before {
             saveLaunchSnapshot()

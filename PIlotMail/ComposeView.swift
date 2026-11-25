@@ -227,6 +227,7 @@ struct ComposeView: View {
         .onAppear {
             if draft.from.isEmpty { draft.from = model.accounts.first?.email ?? "" }
             ContactBook.shared.harvest(model)
+            drafts.model = model
             if !draft.signatureChosen && draft.signatureID == nil { draft.signatureID = outgoing.defaultSignatureID(for: draft.from) }
             if let back = outgoing.returnedAttachments.removeValue(forKey: draft.id) { attachments = back }
             // A window macOS reopened after a restart starts from what it held when it first opened.
@@ -291,11 +292,15 @@ struct ComposeView: View {
     private var savedNote: some View {
         Group {
             if let savedAt {
-                Label("Draft saved \(savedAt.formatted(date: .omitted, time: .shortened))", systemImage: "checkmark.icloud")
+                let inGmail = DraftStore.gmailOn && drafts.drafts.first { $0.id == draft.id }?.gmailAccount == draft.from
+                Label("Draft saved \(savedAt.formatted(date: .omitted, time: .shortened))\(inGmail ? " · also in Gmail" : "")",
+                      systemImage: "checkmark.icloud")
                     .labelStyle(.titleAndIcon)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .help("Close the window any time: it's under Drafts in the sidebar")
+                    .help(inGmail
+                          ? "Close the window any time: it's under Drafts in the sidebar, and in this account's Drafts folder in Gmail"
+                          : "Close the window any time: it's under Drafts in the sidebar")
             }
         }
     }

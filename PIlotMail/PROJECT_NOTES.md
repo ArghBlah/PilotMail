@@ -104,7 +104,7 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - Reminders only fire while the app is running
 - Lists load 75 inbox / 100 folder conversations per account, then "Load 100 more" (up to 500)
 - IMAP: no preview line (snippet) under each conversation in the list; your replies live in Sent, not inside the conversation; no push (checks every 2 minutes)
-- Inline images are not cached (downloaded again when shown); drafts saved locally (not in Gmail Drafts); rich-text compose (bold, italic, underline, lists, links)
+- Inline images are not cached (downloaded again when shown); drafts saved locally and copied to Gmail Drafts (one way); rich-text compose (bold, italic, underline, lists, links)
 - Ideas: menu-bar mini list, recurring to-dos, saved searches, rich-text replies, desktop widget
 
 ## Change log
@@ -149,6 +149,7 @@ modeled on Mail Pilot: email as a to-do list. Built in Xcode by Erik, with an AI
 - v4.6.1: Discard now closes the compose window (host.window.performClose after 0.15 s; dismiss() from inside the confirmationDialog only closed the dialog).
 - v4.7: Rich-text compose. RichText.swift: RichTextEditor (NSViewRepresentable, PilotTextView: NSTextView subclass; ⌘B/⌘I/⌘U via performKeyEquivalent; Return continues/ends • and 1. lists), RichTextController (toggle bold/italic via NSFontManager traits, underline, list markers as text "• " / "n. ", links via .link attribute with popover, clear formatting), FormattingBar above the message, RichText helpers (hasFormatting, html(), plainHTML, quoteHTML blockquote, url(from:) adds https:// or mailto:). ComposeDraft.richBody: RTF Data? (nil when unformatted; body stays the plain text so drafts/templates/Calm features work). finalHTML(signature:) builds HTML only when formatting is used; MIME.build(html:) sends multipart/alternative (plain + HTML), nested inside multipart/mixed with attachments; AppModel.send(html:).
 - v4.7.1: Address suggestions showed the user's own name on other people's addresses: ContactBook.harvest took MailThread.from (newest sender, often you) with fromAddress (latest sender who isn't you). Now uses no name when t.lastFromMe. One-time repair (UserDefaults contactNamesRepaired471) clears names matching your sent-message names on addresses that aren't yours (addresses containing a 4+ letter word of the name are kept).
+- v4.8: Drafts copied to Gmail. GmailAPI createDraft/updateDraft (PUT, falls back to create if gone)/deleteDraft. SavedDraft.gmailID/gmailAccount (optional; older files decode). DraftStore: debounced sync 4 s after a save, MIME.build with finalBody/finalHTML + attachments + threading when same account; From change deletes the old account's copy; remove() deletes the Gmail copy (failures kept in orphans, retried after each mail check); unchanged saves are skipped; setting Settings → Compose → "Also keep drafts in Gmail" (UserDefaults draftsToGmail, default on; switching off deletes copies). DraftStore.model set from checkMail and ComposeView. Compose note shows "· also in Gmail". One-way only: drafts made elsewhere aren't imported; iCloud drafts local.
 
 ## Ideas under discussion
 - (Built in v2.3) Capture to-dos from other apps via hotkey, copied text, Shortcuts action

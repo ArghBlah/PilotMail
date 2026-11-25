@@ -221,7 +221,28 @@ struct GmailAPI {
     func send(raw: String, threadID: String?) async throws {
         _ = try await client.send("POST", "\(base)/messages/send", body: SendBody(raw: raw, threadId: threadID), returning: Sent.self)
     }
+
+    // MARK: Drafts (4.8): a copy of each Pilot Mail draft in Gmail's Drafts folder.
+
+    /// Creates a Gmail draft; returns its ID.
+    func createDraft(raw: String, threadID: String?) async throws -> String {
+        try await client.send("POST", "\(base)/drafts", body: DraftBody(id: nil, message: SendBody(raw: raw, threadId: threadID)),
+                              returning: DraftRef.self).id
+    }
+
+    /// Replaces a Gmail draft's contents. Returns the ID it has afterwards.
+    func updateDraft(_ id: String, raw: String, threadID: String?) async throws -> String {
+        try await client.send("PUT", "\(base)/drafts/\(id)", body: DraftBody(id: id, message: SendBody(raw: raw, threadId: threadID)),
+                              returning: DraftRef.self).id
+    }
+
+    func deleteDraft(_ id: String) async throws {
+        _ = try await client.request("DELETE", "\(base)/drafts/\(id)")
+    }
 }
+
+private struct DraftBody: Encodable, Sendable { let id: String?; let message: SendBody }
+private struct DraftRef: Decodable, Sendable { let id: String }
 
 extension MailFolder {
     /// Stands in for "every account in the unified view".
