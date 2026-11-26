@@ -16,6 +16,8 @@ final class DayRhythm {
 
     private var warned: Set<String> = []   // "eventID|10" so each warning is sent once
     private var loop: Task<Void, Never>?
+    /// (5.5) Briefings being written ahead of their check-in, and when that started.
+    @ObservationIgnored private var preparing: [String: Date] = [:]
 
     private var d: UserDefaults { .standard }
     var morningOn: Bool { d.object(forKey: "morningCheckIn") as? Bool ?? true }
@@ -82,6 +84,7 @@ final class DayRhythm {
     // MARK: The every-20-seconds check
 
     private func check() {
+        prepareAhead()
         checkIns()
         if warningsOn { transitionWarnings() }
         RoutineStore.shared.tick(model: AppModel.shared)
@@ -126,6 +129,7 @@ final class DayRhythm {
         }
 
         if eveningDue, let e = evening, !morningDue || e < morning! {
+            guard briefReady(.evening, day: e) else { return }   // (5.5) opens once its briefing is written
             // The evening one is the older of the two (yesterday's), or the only one: show it first.
             d.set(Self.dayKey(e), forKey: "eveningShown")
             if let m = morning, m < e { d.set(Self.dayKey(m), forKey: "morningShown") }   // today's morning has passed too
@@ -137,9 +141,40 @@ final class DayRhythm {
                 return   // shown above first; the morning one follows once that's closed
             }
             if let e = evening, e > m { d.set(Self.dayKey(m), forKey: "morningShown"); return }
+            guard briefReady(.morning, day: m) else { return }   // (5.5) opens once its briefing is written
             d.set(Self.dayKey(m), forKey: "morningShown")
             show(.morning)
             Notifier.now(title: "Good morning", body: "Two minutes to plan your day: pick up to three things.")
+        }
+    }
+
+    // MARK: Briefings written ahead (5.5)
+
+    /// True when the check-in's briefing is written (or after a minute of trying, so a slow Mac never
+    /// holds the check-in back). Starts writing it if it isn't yet; the check-in opens as soon as it's done.
+    private func briefReady(_ kind: BriefKind, day: Date) -> Bool {
+        if DayBriefCache.saved(kind, day: day) != nil { return true }
+        let key = DayBriefCache.key(kind, day)
+        if let started = preparing[key] { return Date().timeIntervalSince(started) > 60 }
+        preparing[key] = Date()
+        Task { [weak self] in
+            _ = await DayBriefCache.make(kind, day: day, model: AppModel.shared)
+            self?.preparing[key] = nil
+            self?.checkIns()          // open it now, not at the next 20-second check
+        }
+        return false
+    }
+
+    /// Up to 10 minutes before a check-in, its briefing gets written.
+    private func prepareAhead() {
+        let cal = Calendar.current
+        let now = Date()
+        let weekday = cal.component(.weekday, from: now)
+        if weekdaysOnly && (weekday == 1 || weekday == 7) { return }
+        for (kind, on, minutes) in [(BriefKind.morning, morningOn, morningMinutes), (BriefKind.evening, eveningOn, eveningMinutes)] where on {
+            guard let at = cal.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: now) else { continue }
+            let lead = at.timeIntervalSince(now)
+            if lead > 0 && lead <= 10 * 60 { _ = briefReady(kind, day: now) }
         }
     }
 

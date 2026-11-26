@@ -241,13 +241,19 @@ struct ComposeSettings: View {
     @Bindable var outgoing = Outgoing.shared
     @State private var selected: String?
     @AppStorage(DraftStore.gmailKey) private var draftsToGmail = true
+    @AppStorage("composePlain") private var composePlain = false
 
     var body: some View {
         Form {
+            Section("Format") {
+                Toggle("Write new emails in plain text", isOn: $composePlain)
+                Text("Each message can still switch with the Rich Text / Plain Text buttons above where you type. Rich text keeps bold, italics, lists and links. Email has no RTF format of its own, so every mail app (Apple Mail and Gmail included) sends it as HTML, with a plain-text copy for apps that can't show it. Plain text sends just the words.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Drafts") {
-                Toggle("Also keep drafts in Gmail", isOn: $draftsToGmail)
+                Toggle("Keep drafts in Gmail and iCloud too", isOn: $draftsToGmail)
                     .onChange(of: draftsToGmail) { DraftStore.shared.gmailSettingChanged() }
-                Text("Drafts are always saved on this Mac. With this on, a copy also goes to the Drafts folder of the Gmail account you're writing from, a few seconds after you stop typing, so you can see or finish it on the web or your phone. Sending or discarding it here removes the copy. iCloud drafts stay on this Mac, and drafts you start elsewhere don't appear in Pilot Mail.")
+                Text("Drafts are always saved on this Mac. With this on, they also go to the Drafts folder of the account you're writing from (Gmail or iCloud), a few seconds after you stop typing, so you can finish them on the web, your phone or in Apple Mail. It works the other way too: drafts you start or change there show up here, and ones you send or delete there go from here. Your changes here always win while a draft is open or not yet copied. Sending or discarding here removes the copy. Turning this off pauses it; nothing is deleted.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Signatures") {

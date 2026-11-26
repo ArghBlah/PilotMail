@@ -1,24 +1,113 @@
 import SwiftUI
 
-/// Settings window (⌘,): accounts, tags, projects, calendars, privacy.
+// MARK: - Settings window (⌘,)
+//
+// (7.4) A sidebar of sections, like System Settings, instead of 16 tabs across the top (which no longer fit,
+// and macOS greys out the ones that spill into the » menu). Sections with more than one page have switches at
+// the top, named after the old tabs, so "Settings → Capture" in Pilot Mail's help still finds the right page.
+
+struct SettingsPage: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let icon: String
+    let parts: [String]
+}
+
+enum SettingsPages {
+    static let all: [(group: String, pages: [SettingsPage])] = [
+        ("Mail", [
+            SettingsPage(id: "accounts", title: "Accounts", icon: "person.crop.circle", parts: ["Accounts"]),
+            SettingsPage(id: "inbox", title: "Inbox", icon: "tray", parts: ["Calm Mail", "Swipes"]),
+            SettingsPage(id: "writing", title: "Writing", icon: "square.and.pencil", parts: ["Compose"]),
+            SettingsPage(id: "safety", title: "Safety & Privacy", icon: "hand.raised", parts: ["Privacy", "Blocked & Allowed"])
+        ]),
+        ("Your time", [
+            SettingsPage(id: "day", title: "Your Day", icon: "sun.horizon", parts: ["Day", "Focus", "Quiet Times"]),
+            SettingsPage(id: "calendar", title: "Calendar & Travel", icon: "calendar", parts: ["Calendars", "Travel"]),
+            SettingsPage(id: "todos", title: "To-dos & Capture", icon: "checklist", parts: ["Capture", "Tags", "Projects"])
+        ]),
+        ("Pilot Mail", [
+            SettingsPage(id: "appearance", title: "Appearance", icon: "paintpalette", parts: ["Appearance"]),
+            SettingsPage(id: "insights", title: "Insights", icon: "chart.bar.xaxis", parts: ["Insights"]),
+            SettingsPage(id: "sync", title: "Sync", icon: "arrow.triangle.2.circlepath", parts: ["Sync"])     // (7.6)
+        ])
+    ]
+
+    static func page(_ id: String) -> SettingsPage {
+        all.flatMap(\.pages).first { $0.id == id } ?? all[0].pages[0]
+    }
+
+    /// Opens Settings on a particular page (and part), e.g. from the "Automatic reply is on" reminder.
+    static func show(_ id: String, part: String? = nil) {
+        UserDefaults.standard.set(id, forKey: "settingsPage")
+        if let part { UserDefaults.standard.set(part, forKey: "settingsPart.\(id)") }
+    }
+}
+
 struct SettingsView: View {
+    @AppStorage("settingsPage") private var pageID = "accounts"
+
     var body: some View {
-        TabView {
-            InsightsView().tabItem { Label("Insights", systemImage: "chart.bar.xaxis") }
-            AccountsSettings().tabItem { Label("Accounts", systemImage: "person.crop.circle") }
-            ComposeSettings().tabItem { Label("Compose", systemImage: "square.and.pencil") }
-            CalmMailSettings().tabItem { Label("Calm Mail", systemImage: "leaf") }
-            SwipeSettingsView().tabItem { Label("Swipes", systemImage: "hand.draw") }
-            FocusSettings().tabItem { Label("Focus", systemImage: "scope") }
-            DaySettings().tabItem { Label("Day", systemImage: "sun.horizon") }
-            AppearanceSettings().tabItem { Label("Appearance", systemImage: "paintpalette") }
-            CaptureSettings().tabItem { Label("Capture", systemImage: "square.and.arrow.down.on.square") }
-            TagsSettings().tabItem { Label("Tags", systemImage: "tag") }
-            ProjectsSettings().tabItem { Label("Projects", systemImage: "folder") }
-            ScrollView { CalendarToggles().padding() }.tabItem { Label("Calendars", systemImage: "calendar") }
-            PrivacySettings().tabItem { Label("Privacy", systemImage: "hand.raised") }
+        NavigationSplitView {
+            List(selection: Binding(get: { Optional(pageID) }, set: { if let v = $0 { pageID = v } })) {
+                ForEach(SettingsPages.all, id: \.group) { g in
+                    Section(g.group) {
+                        ForEach(g.pages) { p in Label(p.title, systemImage: p.icon).tag(p.id) }
+                    }
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 190, ideal: 200, max: 240)
+        } detail: {
+            SettingsDetail(page: SettingsPages.page(pageID)).id(pageID)
         }
-        .frame(width: 960, height: 660)
+        .frame(width: 980, height: 680)
+    }
+}
+
+/// One section: its switches (if it has more than one page), then the page.
+private struct SettingsDetail: View {
+    let page: SettingsPage
+    @AppStorage private var part: String
+
+    init(page: SettingsPage) {
+        self.page = page
+        _part = AppStorage(wrappedValue: page.parts[0], "settingsPart.\(page.id)")
+    }
+
+    var body: some View {
+        let current = page.parts.contains(part) ? part : page.parts[0]
+        VStack(spacing: 0) {
+            if page.parts.count > 1 {
+                PilotSegments(selection: Binding(get: { current }, set: { part = $0 }),
+                              options: page.parts.map { ($0, $0) })
+                    .padding(.top, 14).padding(.bottom, 4)
+            }
+            content(current)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .navigationTitle(page.title)
+    }
+
+    @ViewBuilder private func content(_ part: String) -> some View {
+        switch part {
+        case "Accounts": AccountsSettings()
+        case "Calm Mail": CalmMailSettings()
+        case "Swipes": SwipeSettingsView()
+        case "Compose": ComposeSettings()
+        case "Privacy": PrivacySettings()
+        case "Blocked & Allowed": SenderRulesSettings()
+        case "Day": DaySettings()
+        case "Focus": FocusSettings()
+        case "Quiet Times": QuietTimesSettings()                 // (7.3)
+        case "Calendars": ScrollView { CalendarToggles().padding().frame(maxWidth: .infinity, alignment: .leading) }
+        case "Travel": TravelSettings()                          // (6.2)
+        case "Capture": CaptureSettings()
+        case "Tags": TagsSettings()
+        case "Projects": ProjectsSettings()
+        case "Appearance": AppearanceSettings()
+        case "Sync": SyncSettings()                              // (7.6)
+        default: InsightsView()
+        }
     }
 }
 
@@ -155,10 +244,9 @@ struct PrivacySettings: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Clear saved emails") { MessageCache.clearAll(); cacheSize = MessageCache.sizeDescription() }
             }
-            Section("Email display") {
-                Toggle("Always load remote images in emails", isOn: $alwaysLoadRemote)
-                Text("Off is safer: many marketing emails use invisible images to track when and where you open them. When it's off, each email shows a “Load images” button.")
-                    .font(.caption).foregroundStyle(.secondary)
+            // (5.4) Pictures: who you trust, and the copies saved on this Mac. Plain text reading.
+            RemoteContentSettings()
+            Section("Safety") {
                 Text("Emails are shown with their own scripts switched off and links open in your browser. Saved copies stay in Pilot Mail's private folder on this Mac. To-do suggestions are written on your Mac by Apple Intelligence and never sent anywhere.")
                     .font(.caption).foregroundStyle(.secondary)
             }

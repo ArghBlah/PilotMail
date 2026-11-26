@@ -19,26 +19,57 @@ final class EmailNotes {
         defer { working.remove(t.id) }
 
         guard let m = await message(for: t, model: model) else { return }
-        let text = MIME.plainText(m.html).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-
-        var block = "\(Self.marker)\n\(m.fromName) · \(m.date.formatted(date: .abbreviated, time: .shortened))\n"
-        if let summary = await TaskWriter.summarize(text: Self.withoutQuotedReplies(text), subject: m.subject,
-                                                    sender: m.fromName, task: t.title) {
-            block += summary + "\n"
-        } else {
-            // No Apple Intelligence: keep the opening of the email instead.
-            block += "“" + Self.opening(of: Self.withoutQuotedReplies(text)) + "”\n"
-        }
-        let details = Self.keyDetails(in: Self.withoutQuotedReplies(text))
-        if !details.isEmpty {
-            block += "Copied from the email:\n" + details.map { "- \($0)" }.joined(separator: "\n")
-        }
+        guard let block = await Self.block(for: m, task: t.title) else { return }
 
         guard !hasEmailNotes(t) else { return }   // in case it was added meanwhile
         let mine = t.notes.trimmingCharacters(in: .whitespacesAndNewlines)
         t.notes = mine.isEmpty ? block : mine + "\n\n" + block
         model.save()
+    }
+
+    /// (5.3) The notes for a to-do made from this email: who and when, what it's about and what they need
+    /// from you (Apple Intelligence), the questions and requests in their own words, and the details worth
+    /// keeping (dates, links, phone numbers, amounts). nil if the email has no text.
+    static func block(for m: MailMessage, task: String) async -> String? {
+        let text = MIME.plainText(m.html).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        let fresh = withoutQuotedReplies(text)
+
+        var block = "\(marker)\n\(m.fromName) <\(MIME.address(m.from))> · \(m.date.formatted(date: .abbreviated, time: .shortened))\n"
+        block += "Subject: \(m.subject)\n"
+        if let summary = await TaskWriter.summarize(text: fresh, subject: m.subject, sender: m.fromName, task: task) {
+            block += summary + "\n"
+        } else {
+            // No Apple Intelligence: keep the opening of the email instead.
+            block += "“" + opening(of: fresh) + "”\n"
+        }
+        let asks = asks(in: fresh)
+        if !asks.isEmpty {
+            block += "What they asked:\n" + asks.map { "- “\($0)”" }.joined(separator: "\n") + "\n"
+        }
+        let details = keyDetails(in: fresh)
+        if !details.isEmpty {
+            block += "Copied from the email:\n" + details.map { "- \($0)" }.joined(separator: "\n")
+        }
+        return block.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Questions and requests, word for word (at most 4): sentences ending in "?" or starting like a request.
+    static func asks(in text: String) -> [String] {
+        let starts = ["please", "could you", "can you", "would you", "will you", "let me know", "i need", "we need",
+                      "i'd like you", "kindly", "make sure", "don't forget", "remember to", "send me", "send us"]
+        var out: [String] = []
+        text.enumerateSubstrings(in: text.startIndex..., options: [.bySentences, .localized]) { s, _, _, stop in
+            guard let s else { return }
+            let t = s.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+            guard t.count >= 12, t.count <= 240 else { return }
+            let low = t.lowercased()
+            if t.hasSuffix("?") || starts.contains(where: { low.hasPrefix($0) }) || low.contains(" please ") {
+                if !out.contains(t) { out.append(t) }
+                if out.count >= 4 { stop = true }
+            }
+        }
+        return out
     }
 
     /// The message the to-do was made from (or the newest one in its conversation), loading it if needed.

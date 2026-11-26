@@ -10,12 +10,8 @@ struct FocusView: View {
         @Bindable var focus = focus
         VStack(spacing: 0) {
             HStack {
-                Picker("", selection: $focus.mode) {
-                    ForEach(PilotFocus.FocusMode.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 300)
+                PilotSegments(selection: $focus.mode, options: PilotFocus.FocusMode.allCases.map { ($0, $0.rawValue) })
+                .fixedSize()
                 Spacer()
                 TimeContext()
                 Spacer()

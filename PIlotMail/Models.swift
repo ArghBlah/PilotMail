@@ -67,6 +67,8 @@ final class TodoItem {
     var blockEnd: Date?
     var energyRaw: Int = 0          // how much energy it takes: 0 not set, 1 low, 2 medium, 3 high (see EnergyContext.swift)
     var placeRaw: String = ""       // where it can be done: computer, phone, errand, home ("" = anywhere)
+    var locationText: String = ""   // (6.2) an address or place to go to, for "when to leave" (see Travel.swift)
+    var travelRaw: String = ""      // (6.2) how you'll get there: drive, transit, walk, none ("" = your usual)
 
     init(title: String) {
         self.id = UUID().uuidString

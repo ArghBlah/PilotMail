@@ -58,6 +58,9 @@ struct MailMessage: Identifiable, Hashable, Sendable, Codable {
     /// Inline images referenced as cid:... in the HTML, keyed by Content-ID.
     let inline: [String: AttachmentInfo]
     var inlineData: [String: Data] = [:]   // filled in after download
+    /// (7.1) A calendar invitation inside the email: its text, or where to download it.
+    var calendarText: String? = nil
+    var calendarPart: AttachmentInfo? = nil
 }
 
 enum MIME {
@@ -67,6 +70,8 @@ enum MIME {
         var text: String?
         var attachments: [AttachmentInfo] = []
         var inline: [String: AttachmentInfo] = [:]
+        var calendarText: String?
+        var calendarPart: AttachmentInfo?
 
         func walk(_ part: GPart) {
             let type = (part.mimeType ?? "").lowercased()
@@ -82,18 +87,20 @@ enum MIME {
                                           mimeType: type, size: part.body?.size ?? 0)
                 if let cid, type.hasPrefix("image/") { inline[cid] = info }
                 if !name.isEmpty { attachments.append(info) }
+                if type == "text/calendar", calendarPart == nil { calendarPart = info }      // (7.1)
                 return
             }
             guard let data = part.body?.data.flatMap(base64url) else { return }
             let str = string(from: data, contentType: part.header("Content-Type"))
             if type == "text/html", html == nil { html = str }
             else if type == "text/plain", text == nil { text = str }
+            else if type == "text/calendar", calendarText == nil { calendarText = str }   // (7.1) an invitation
         }
         if let p { walk(p) }
 
         func h(_ n: String) -> String { p?.header(n) ?? "" }
         let from = h("From")
-        return MailMessage(
+        var out = MailMessage(
             id: m.id, threadID: m.threadId, account: account,
             from: from, fromName: displayName(from), to: h("To"), cc: h("Cc"),
             subject: h("Subject").isEmpty ? "(no subject)" : h("Subject"),
@@ -104,6 +111,20 @@ enum MIME {
             references: h("References"), replyTo: h("Reply-To"),
             html: html ?? textToHTML(text ?? m.snippet ?? ""),
             attachments: attachments, inline: inline)
+        out.calendarText = calendarText
+        out.calendarPart = calendarPart
+        return out
+    }
+
+    /// (6.0) The plain-text version of a message, if it has one (for bringing in drafts written elsewhere).
+    static func plainPart(_ m: GFullMessage) -> String? {
+        func walk(_ part: GPart) -> String? {
+            if let kids = part.parts, !kids.isEmpty { return kids.lazy.compactMap(walk).first }
+            guard (part.mimeType ?? "").lowercased() == "text/plain", (part.filename ?? "").isEmpty,
+                  let data = part.body?.data.flatMap(base64url) else { return nil }
+            return string(from: data, contentType: part.header("Content-Type"))
+        }
+        return m.payload.flatMap(walk)
     }
 
     // MARK: Building outgoing mail

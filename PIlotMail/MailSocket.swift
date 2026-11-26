@@ -23,7 +23,10 @@ final class MailSocket {
     private let input: InputStream
     private let output: OutputStream
     private var buffer: [UInt8] = []
+    private var head = 0                 // where unread bytes start in `buffer`
     var timeout: TimeInterval = 45
+    /// (6.0) How long to rest between looks for new bytes. Short while downloading; longer while waiting for news (IDLE).
+    var pollMicroseconds: UInt32 = 3_000
 
     /// - Parameter tls: true = encrypted from the start (IMAP 993, SMTP 465). false = plain until `startTLS()` (SMTP 587).
     init(host: String, port: Int, tls: Bool) throws {
@@ -45,7 +48,7 @@ final class MailSocket {
 
     /// Switches an open connection to TLS (after the server agrees to STARTTLS).
     func startTLS() throws {
-        buffer.removeAll()
+        buffer.removeAll(); head = 0
         applyTLS()
     }
 
@@ -105,29 +108,42 @@ final class MailSocket {
                 return
             }
             if Date() > deadline { throw MailError.timeout(host) }
-            usleep(3_000)
+            usleep(pollMicroseconds)
         }
+    }
+
+    // (4.8.4) Bytes before `head` have been read already. They are dropped now and then, not after every line:
+    // shifting everything left after each line made big downloads crawl.
+
+    /// Drops what has been read, once it adds up (or the buffer is empty).
+    private func compact() {
+        if head == buffer.count { buffer.removeAll(keepingCapacity: true); head = 0 }
+        else if head > 262_144 { buffer.removeSubrange(0..<head); head = 0 }
     }
 
     /// One line, without the CRLF (bytes as Latin-1 characters).
     func readLine() throws -> String {
+        var from = head
         while true {
-            if let nl = buffer.firstIndex(of: 10) {
+            if let nl = buffer[from...].firstIndex(of: 10) {
                 var end = nl
-                if end > 0 && buffer[end - 1] == 13 { end -= 1 }
-                let line = latin1(buffer[0..<end])
-                buffer.removeSubrange(0...nl)
+                if end > head && buffer[end - 1] == 13 { end -= 1 }
+                let line = latin1(buffer[head..<end])
+                head = nl + 1
+                compact()
                 return line
             }
+            from = buffer.count            // already looked through these
             try fill()
         }
     }
 
     /// Exactly `count` bytes (an IMAP literal).
     func read(count: Int) throws -> Data {
-        while buffer.count < count { try fill() }
-        let out = Data(buffer[0..<count])
-        buffer.removeSubrange(0..<count)
+        while buffer.count - head < count { try fill() }
+        let out = Data(buffer[head..<head + count])
+        head += count
+        compact()
         return out
     }
 }

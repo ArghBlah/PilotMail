@@ -24,12 +24,17 @@ enum PilotStore {
 
 @main
 struct PilotMailApp: App {
+    // (7.6) Settings that arrived from your other Macs go in first, before anything reads them.
+    private let syncSettingsApplied = SyncEngine.applyWaitingSettings()
     @State private var model = AppModel.shared
     @AppStorage("showMenuBar") private var showMenuBar = true
+    @NSApplicationDelegateAdaptor(PilotAppDelegate.self) private var appDelegate
+    @State private var background = BackgroundMode.shared
 
     init() {
         // Turn on the system-wide quick-capture shortcut as soon as the app starts.
         QuickCapture.shared.install(model: AppModel.shared)
+        SyncEngine.shared.start()          // (7.6) does nothing until you turn sync on
     }
 
     var body: some Scene {
@@ -65,7 +70,8 @@ struct PilotMailApp: App {
         .defaultSize(width: 680, height: 640)
 
         // The menu bar companion: timer, next event, your one thing, today's picks, quick add.
-        MenuBarExtra(isInserted: $showMenuBar) {
+        // (5.5) Always there while Pilot Mail is tucked away in the menu bar, so you can get back to it.
+        MenuBarExtra(isInserted: Binding(get: { showMenuBar || background.enabled }, set: { showMenuBar = $0 })) {
             CompanionView()
                 .environment(model)
                 .modelContainer(PilotStore.container)

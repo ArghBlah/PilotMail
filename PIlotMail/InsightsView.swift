@@ -122,8 +122,7 @@ struct InsightsView: View {
                 HStack {
                     Text("Insights").font(.title.bold())
                     Spacer()
-                    Picker("", selection: $period) { ForEach(Period.allCases) { Text($0.label).tag($0) } }
-                        .pickerStyle(.segmented).labelsHidden().frame(width: 320)
+                    PilotSegments(selection: $period, options: Period.allCases.map { ($0, $0.label) }).fixedSize()
                 }
                 if tiles { tileLayout } else { listLayout }
             }

@@ -7,7 +7,8 @@ import AuthenticationServices
 enum AppMode: Hashable { case mail, todos, calendar, routines }
 enum MailFilter: String, CaseIterable, Identifiable {
     case inbox = "Inbox", today = "Today", setAside = "Set Aside", upcoming = "Upcoming",
-         waiting = "Waiting On", newsletters = "Newsletters"
+         waiting = "Waiting On", newsletters = "Newsletters", receipts = "Receipts",    // (7.2) receipts
+         screener = "Screener"                                                           // (7.5) only shown while it's on
     var id: String { rawValue }
 }
 enum MailSort: String, CaseIterable, Identifiable {
@@ -16,10 +17,11 @@ enum MailSort: String, CaseIterable, Identifiable {
 }
 
 struct ConversationSection: Identifiable {
-    var id: String { newsletterSender ?? title }
+    var id: String { newsletterSender ?? screenerSender.map { "screener|" + $0 } ?? title }
     let title: String
     let items: [Conversation]
     var newsletterSender: String? = nil   // set on the Newsletters tab: whose mail this section holds
+    var screenerSender: String? = nil     // (7.5) set on the Screener tab: the new sender waiting for a yes or no
 }
 
 @MainActor
@@ -128,6 +130,7 @@ final class AppModel {
     var systemLabels: [String: [String: String]] = [:]   // account -> label name -> ID
     var context: ModelContext?
     private var timer: Timer?
+    @ObservationIgnored private var fastTimer: Timer?
     private var tick = 0
     @ObservationIgnored private var foldersLoadedAt: Date?
     @ObservationIgnored var wakingReminders = false       // so two checks never bring the same reminder back twice
@@ -170,7 +173,7 @@ final class AppModel {
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(5))     // give Wi-Fi a moment to reconnect
-                await AppModel.shared.refresh()
+                await AppModel.shared.refresh(quiet: true)
             }
         }
         // Save what's on screen when you quit, so the next launch opens on it.
@@ -185,10 +188,17 @@ final class AppModel {
                 self.tick += 1
                 let woke = await self.wakeReminders()
                 CalmMail.shared.tick(self)      // batched delivery happens here when a delivery time passes
-                if woke || self.tick % 10 == 0 { await self.refresh() }
-                else if self.tick % 2 == 0 { await self.checkMail() }
+                Task { await TravelPlanner.shared.update(self) }   // (6.2) when to leave
+                if woke || self.tick % 10 == 0 { await self.refresh(quiet: true) }
+                else if self.tick % 2 == 0 { await self.checkMail(quiet: true) }
+                else { await self.quickGmailCheck() }              // (6.1) the odd minutes
             }
         }
+        // (6.1) And at the half-minutes: Gmail every 30 seconds in all.
+        fastTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in await self?.quickGmailCheck() }
+        }
+        fastTimer?.fireDate = Date().addingTimeInterval(30)
     }
 
     private func saveAccounts() {
@@ -242,6 +252,8 @@ final class AppModel {
         Keychain.delete(IMAPSettings.keychainKey(email))
         clients[email] = nil
         imapServices[email] = nil
+        IMAPWatcher.stop(email)                                                          // (6.0)
+        try? FileManager.default.removeItem(at: IMAPService.previewsURL(for: email))      // (6.0) its preview lines
         folders[email] = nil
         labels[email] = nil
         systemLabels[email] = nil
@@ -260,8 +272,33 @@ final class AppModel {
 
     /// Sets up the connection for an account (Google sign-in, or IMAP server + Keychain password).
     private func connect(_ a: Account) {
-        if let s = a.imap { imapServices[a.email] = IMAPService(email: a.email, settings: s) }
+        if let s = a.imap {
+            imapServices[a.email] = IMAPService(email: a.email, settings: s)
+            // (6.0) Instant new mail: the server says when something lands in the inbox.
+            IMAPWatcher.start(email: a.email, settings: s) { [weak self] in
+                Task { @MainActor [weak self] in self?.inboxChangedOnServer() }
+            }
+        }
         else { clients[a.email] = GoogleClient(email: a.email) }
+    }
+
+    @ObservationIgnored private var serverCheck: Task<Void, Never>?
+
+    /// (6.0) An iCloud inbox changed (new mail, or mail moved away on another device): check now instead of at the
+    /// next regular check. A burst of changes counts once, and a check already under way finishes first.
+    func inboxChangedOnServer() {
+        guard serverCheck == nil else { return }
+        serverCheck = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self else { return }
+            var waited = 0
+            while (self.isCheckingMail || self.isLoading) && waited < 60 {
+                try? await Task.sleep(for: .seconds(1))
+                waited += 1
+            }
+            self.serverCheck = nil
+            await self.checkMail(quiet: true)
+        }
     }
 
     /// Mail for an account, whichever kind it is.
@@ -303,10 +340,13 @@ final class AppModel {
     /// 2. The Reminder and Set Aside lists (Upcoming, Set Aside and Today).
     /// 3. A little later, in the background: folders, Sent, routine spotting, then downloading the newest emails.
     /// An account that can't be reached keeps showing what it had, instead of going blank.
-    func refresh() async {
+    /// `quiet`: an automatic refresh (the mail-check panel only shows if something goes wrong).
+    func refresh(quiet: Bool = false) async {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
+        // (4.8.4) A mail check already under way finishes first, so the inboxes aren't fetched twice at once.
+        while isCheckingMail { try? await Task.sleep(for: .milliseconds(200)) }
         let span = PilotPerf.begin("Refresh everything"); defer { PilotPerf.end(span) }
         let first = lastChecked == nil          // the first load since launch
         await wakeReminders()
@@ -314,9 +354,14 @@ final class AppModel {
         let range = eventRange
         async let calendarProblems = loadCalendars(from: range.from, to: range.to)
         let before = Set(inboxThreads.map { "\($0.id)#\($0.messageCount)" })
-        var problems = await loadInboxes()
+        var problems = await loadInboxes(quiet: quiet)
+        await SenderRules.shared.rescueAllowed(self)          // (5.0) always-allowed senders back out of Spam
+        Task { await SpamFilter.shared.keepLearning(self) }          // (5.1) learns from your Spam folders
+        Task { await SenderRules.shared.syncFilters(self) }
         // (At launch, mail that came in while the app was closed doesn't set off VIP alerts all at once.)
         CalmMail.shared.mailArrived(self, before: first ? [] : before)
+        if !first { BackgroundMode.shared.newMail(self, before: before) }   // (5.5) while tucked in the menu bar
+        if !first { await SignInCodes.shared.scan(self, before: before) }    // (6.1)
         problems += await loadSavedLists()
         problems += await calendarProblems
 
@@ -325,28 +370,53 @@ final class AppModel {
         if !searchText.isEmpty { await runSearch() }
         if let f = currentFolder { await openFolder(f) }
         saveLaunchSnapshot()
+        DraftStore.shared.model = self                            // (6.0) drafts can sync from launch, not the first check
+        Task { await DraftStore.shared.pullFromServers() }
         Task { await backgroundRefresh(first: first) }
     }
 
     /// Quick check for new mail: just the inboxes (and the open folder). Used by the Check Mail button.
-    func checkMail() async {
+    func checkMail(quiet: Bool = false) async {
         guard !isCheckingMail && !isLoading else { return }
         isCheckingMail = true
         defer { isCheckingMail = false }
         let span = PilotPerf.begin("Check mail"); defer { PilotPerf.end(span) }
         await wakeReminders()
         let before = Set(inboxThreads.map { "\($0.id)#\($0.messageCount)" })
-        let problems = await loadInboxes()
+        let problems = await loadInboxes(quiet: quiet)
+        await SenderRules.shared.rescueAllowed(self)          // at most every 10 minutes
+        Task { await SpamFilter.shared.keepLearning(self) }          // at most every half hour
         CalmMail.shared.mailArrived(self, before: before)
+        BackgroundMode.shared.newMail(self, before: before)
+        await SignInCodes.shared.scan(self, before: before)      // (6.1) a sign-in code goes on the clipboard
         lastChecked = Date()
         DraftStore.shared.model = self
         await DraftStore.shared.retryOrphans()
+        Task { await DraftStore.shared.pullFromServers() }       // (6.0) drafts from elsewhere, at most once a minute
         if !problems.isEmpty { errorMessage = problems.joined(separator: "\n") }
         if Set(inboxThreads.map { "\($0.id)#\($0.messageCount)" }) != before {
             saveLaunchSnapshot()
             Task { await prefetchMessages() }
         }
         if let f = currentFolder { await openFolder(f) }
+    }
+
+    /// (6.1) Between the regular checks, every 30 seconds: just the Gmail inboxes (iCloud already says the moment
+    /// mail arrives), so sign-in codes and new mail turn up quickly. Settings → Capture → Keep it ready.
+    func quickGmailCheck() async {
+        guard SignInCodes.fastGmail, !isCheckingMail && !isLoading else { return }
+        let gmail = accounts.filter { $0.imap == nil }
+        guard !gmail.isEmpty else { return }
+        isCheckingMail = true
+        defer { isCheckingMail = false }
+        let before = Set(inboxThreads.map { "\($0.id)#\($0.messageCount)" })
+        _ = await loadInboxes(quiet: true, only: gmail)
+        guard Set(inboxThreads.map { "\($0.id)#\($0.messageCount)" }) != before else { return }
+        CalmMail.shared.mailArrived(self, before: before)
+        BackgroundMode.shared.newMail(self, before: before)
+        await SignInCodes.shared.scan(self, before: before)
+        saveLaunchSnapshot()
+        Task { await prefetchMessages() }
     }
 
     /// From the start of last month (so the month view can show recent weeks) to a few months ahead.
@@ -359,32 +429,45 @@ final class AppModel {
         return (from, to)
     }
 
-    /// Every account's inbox at once. Returns any problems.
-    private func loadInboxes() async -> [String] {
-        let emails = accounts.map(\.email)
-        return await withTaskGroup(of: String?.self) { group in
+    /// Every account's inbox at once. Returns any problems. (5.5) Reports each account to the mail-check panel.
+    /// `only`: (6.1) just these accounts (the 30-second Gmail checks).
+    private func loadInboxes(quiet: Bool = false, only: [Account]? = nil) async -> [String] {
+        let list = only ?? accounts
+        let emails = list.map(\.email)
+        MailCheckProgress.shared.begin(list, quiet: quiet)
+        let problems = await withTaskGroup(of: String?.self) { group in
             for e in emails { group.addTask { await self.loadInbox(e) } }
             var problems: [String] = []
             for await p in group { if let p { problems.append(p) } }
             return problems
         }
+        MailCheckProgress.shared.finishAccounts()
+        return problems
     }
 
     /// One account's inbox, shown as soon as it arrives (the other accounts don't hold it up).
     private func loadInbox(_ email: String) async -> String? {
-        guard let svc = mail(email) else { return nil }
+        guard let svc = mail(email) else { MailCheckProgress.shared.skip(email); return nil }
+        MailCheckProgress.shared.checking(email)
         do {
-            let fresh = try await svc.threads(labelID: "INBOX", query: nil, max: inboxLimit)
-            guard account(email) != nil else { return nil }       // removed while loading
-            if fresh.count >= inboxLimit { inboxFull.insert(email) } else { inboxFull.remove(email) }
+            let loaded = try await svc.threads(labelID: "INBOX", query: nil, max: inboxLimit)
+            guard account(email) != nil else { MailCheckProgress.shared.skip(email); return nil }       // removed while loading
+            if loaded.count >= inboxLimit { inboxFull.insert(email) } else { inboxFull.remove(email) }
+            // (5.0) Blocked senders' mail goes to Spam instead of showing up.
+            let fresh = Screener.shared.screen(            // (7.5) kept-out first-time senders to the archive
+                MuteStore.shared.screen(SenderRules.shared.screen(loaded, model: self), model: self), model: self)   // (5.3) and muted ones to Deleted Items
+            SpamFilter.shared.review(fresh)                      // (5.1) "Probably spam" badges
             // A conversation with new messages: its saved copy in memory is out of date.
             let old = Dictionary(inboxThreads.filter { $0.account == email }.map { ($0.id, $0.messageCount) },
                                  uniquingKeysWith: { a, _ in a })
             for t in fresh where old[t.id].map({ $0 != t.messageCount }) ?? false { messageCache[t.id] = nil }
+            let changed = fresh.filter { old[$0.id] != $0.messageCount }.count
             inboxThreads = inboxThreads.filter { $0.account != email } + fresh
             CalmMail.shared.updateDelivery(self, notify: false)    // so held-back mail never flashes up
+            MailCheckProgress.shared.done(email, new: changed, total: fresh.count)
             return nil
         } catch {
+            MailCheckProgress.shared.failed(email, error)
             return "\(email) mail: \(error.localizedDescription)"
         }
     }
@@ -776,12 +859,17 @@ final class AppModel {
         }
         let included = Set(includedAccounts.map(\.email))
         let calm = CalmMail.shared
+        let screener = Screener.shared
         // The Inbox leaves out: conversations waiting for the next delivery, and (if you like) newsletters,
         // unless they have open to-dos or a project. Only worked out for the tabs that use it.
         func inbox() -> [Conversation] {
             conversations(from: inboxThreads.filter { t in
                 guard included.contains(t.account), !calm.held.contains(t.id) else { return false }
-                guard calm.newslettersOutOfInbox, calm.isNewsletter(t, self) else { return true }
+                // (7.2) Receipts go to their own tab (they often have unsubscribe links too, so they come first).
+                let receipt = Receipts.shared.outOfInbox && Receipts.shared.isReceipt(t)
+                // (7.5) New senders wait on the Screener tab; kept-out ones are on their way to the archive.
+                let screened = screener.isOn && (screener.isWaiting(t, self) || screener.isKeptOut(t.fromAddress))
+                guard screened || receipt || (calm.newslettersOutOfInbox && calm.isNewsletter(t, self)) else { return true }
                 let key = ix.groupOf[t.id] ?? t.id
                 return !ix.openTodos(key).isEmpty || metas[key]?.projectID != nil
             }, ix)
@@ -795,6 +883,18 @@ final class AppModel {
 
         case .waiting:
             return waitingSections(included).map { ConversationSection(title: $0.title, items: applyFilters($0.items, ix, keepOrder: true)) }
+
+        case .screener:                                   // (7.5)
+            return screenerSections(included).compactMap { s in
+                let items = applyFilters(s.items, ix, keepOrder: true)
+                return items.isEmpty ? nil : ConversationSection(title: s.title, items: items, screenerSender: s.screenerSender)
+            }
+
+        case .receipts:                                   // (7.2)
+            return receiptSections(included).compactMap { s in
+                let items = applyFilters(s.items, ix, keepOrder: true)
+                return items.isEmpty ? nil : ConversationSection(title: s.title, items: items)
+            }
 
         case .newsletters:
             return newsletterSections(included).compactMap { s in
@@ -968,13 +1068,22 @@ final class AppModel {
         isPrefetching = true
         defer { isPrefetching = false }
         let newest = inboxThreads.sorted { $0.date > $1.date }.prefix(30)
+        // First work out which ones need downloading, so the mail-check panel can count them (5.5).
+        var need: [String] = []
         for t in newest {
             if messageCache[t.id]?.count == t.messageCount { continue }
             let key = t.id
             // Checking the saved copy happens off the main thread, so scrolling stays smooth.
             let saved = await Task.detached(priority: .utility) { MessageCache.load(key)?.count }.value
             if saved == t.messageCount { continue }
-            await downloadMessages(t.id, keepInMemory: false)
+            need.append(t.id)
+        }
+        guard !need.isEmpty else { return }
+        let progress = MailCheckProgress.shared
+        progress.downloading(done: 0, of: need.count)
+        for (i, id) in need.enumerated() {
+            await downloadMessages(id, keepInMemory: false)
+            progress.downloading(done: i + 1, of: need.count)
             try? await Task.sleep(for: .milliseconds(150))   // gentle on Gmail's rate limits
         }
     }
@@ -993,14 +1102,21 @@ final class AppModel {
     /// Downloads inline images so they can be shown inside the email (once; reopening uses the copy in memory).
     func loadInlineImages(_ message: MailMessage) async -> [String: Data] {
         if let hit = inlineImages[message.id] { return hit }
-        guard let svc = mail(message.account) else { return [:] }
+        let key = "\(message.account)|\(message.id)"
         var out: [String: Data] = [:]
-        for (cid, info) in message.inline {
-            if let d = try? await svc.attachment(messageID: info.messageID, attachmentID: info.attachmentID) {
-                out[cid] = d
+        // (6.0) Saved on this Mac from an earlier time?
+        if let saved = await InlineImageStore.shared.load(key), Set(saved.keys) == Set(message.inline.keys) {
+            out = saved
+        } else {
+            guard let svc = mail(message.account) else { return [:] }
+            for (cid, info) in message.inline {
+                if let d = try? await svc.attachment(messageID: info.messageID, attachmentID: info.attachmentID) {
+                    out[cid] = d
+                }
             }
+            guard out.count == message.inline.count else { return out }    // something failed: try again next time
+            InlineImageStore.shared.save(out, for: key)
         }
-        guard out.count == message.inline.count else { return out }    // something failed: try again next time
         inlineImages[message.id] = out
         inlineOrder.append(message.id)
         // About 40 MB at most.
@@ -1017,5 +1133,14 @@ final class AppModel {
         guard let svc = mail(account) else { return nil }
         do { return try await svc.attachment(messageID: a.messageID, attachmentID: a.attachmentID) }
         catch { errorMessage = error.localizedDescription; return nil }
+    }
+
+    /// (7.0) An email's attachments, ready to go out again (for Forward). Any that fail are left out (and said so).
+    func outgoingAttachments(of m: MailMessage) async -> [MIME.OutgoingAttachment] {
+        var out: [MIME.OutgoingAttachment] = []
+        for a in m.attachments {
+            if let data = await downloadAttachment(a, account: m.account) { out.append(.init(filename: a.filename, data: data)) }
+        }
+        return out
     }
 }

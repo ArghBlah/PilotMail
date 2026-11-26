@@ -222,27 +222,58 @@ struct GmailAPI {
         _ = try await client.send("POST", "\(base)/messages/send", body: SendBody(raw: raw, threadId: threadID), returning: Sent.self)
     }
 
-    // MARK: Drafts (4.8): a copy of each Pilot Mail draft in Gmail's Drafts folder.
+    // MARK: Drafts (4.8): a copy of each Pilot Mail draft in Gmail's Drafts folder. (6.0) Both ways.
 
-    /// Creates a Gmail draft; returns its ID.
-    func createDraft(raw: String, threadID: String?) async throws -> String {
+    /// Creates a Gmail draft; returns its ID and version.
+    func createDraft(raw: String, threadID: String?) async throws -> RemoteDraft {
         try await client.send("POST", "\(base)/drafts", body: DraftBody(id: nil, message: SendBody(raw: raw, threadId: threadID)),
-                              returning: DraftRef.self).id
+                              returning: DraftRef.self).remote
     }
 
     /// Replaces a Gmail draft's contents. Returns the ID it has afterwards.
-    func updateDraft(_ id: String, raw: String, threadID: String?) async throws -> String {
+    func updateDraft(_ id: String, raw: String, threadID: String?) async throws -> RemoteDraft {
         try await client.send("PUT", "\(base)/drafts/\(id)", body: DraftBody(id: id, message: SendBody(raw: raw, threadId: threadID)),
-                              returning: DraftRef.self).id
+                              returning: DraftRef.self).remote
     }
 
     func deleteDraft(_ id: String) async throws {
         _ = try await client.request("DELETE", "\(base)/drafts/\(id)")
     }
+
+    /// Every draft in the account (up to 500). A draft keeps its ID when edited; its message ID changes,
+    /// which is how an edit on the web or your phone is spotted.
+    func listDrafts() async throws -> (drafts: [RemoteDraft], complete: Bool) {
+        var out: [RemoteDraft] = []
+        var token: String?
+        for _ in 0..<5 {
+            var q: [(String, String)] = [("maxResults", "100")]
+            if let token { q.append(("pageToken", token)) }
+            let page = try await client.get(DraftList.self, "\(base)/drafts", query: q)
+            out += (page.drafts ?? []).map(\.remote)
+            token = page.nextPageToken
+            if token == nil { return (out, true) }
+        }
+        return (out, false)
+    }
+
+    func fetchDraft(_ id: String) async throws -> RemoteDraftContent {
+        let d = try await client.get(DraftFull.self, "\(base)/drafts/\(id)", query: [("format", "full")])
+        let m = MIME.decode(d.message, account: client.email)
+        // Only a reply belongs in a conversation (a new draft gets a "conversation" of its own in Gmail).
+        return RemoteDraftContent(message: m, text: MIME.plainPart(d.message), bcc: d.message.payload?.header("Bcc") ?? "",
+                                  replyThreadID: m.references.isEmpty ? nil : m.threadID)
+    }
 }
 
 private struct DraftBody: Encodable, Sendable { let id: String?; let message: SendBody }
-private struct DraftRef: Decodable, Sendable { let id: String }
+private struct DraftRef: Decodable, Sendable {
+    struct Msg: Decodable, Sendable { let id: String }
+    let id: String
+    let message: Msg?
+    var remote: RemoteDraft { RemoteDraft(id: id, version: message?.id ?? "") }
+}
+private struct DraftList: Decodable, Sendable { let drafts: [DraftRef]?; let nextPageToken: String? }
+private struct DraftFull: Decodable, Sendable { let id: String; let message: GFullMessage }
 
 extension MailFolder {
     /// Stands in for "every account in the unified view".

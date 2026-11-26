@@ -6,6 +6,7 @@ struct EventEditor: View {
     @Environment(\.dismiss) private var dismiss
     let event: CalEvent?
     var startAt: Date? = nil          // new events: a day picked in the month view
+    var prefill: EventPrefill? = nil  // (7.1) new events made from an email
 
     @State private var title = ""
     @State private var start = Date()
@@ -20,6 +21,8 @@ struct EventEditor: View {
     @State private var loadingRule = false
     @State private var askScope = false
     @State private var askDelete = false
+    @State private var travel: TravelMode = .usual       // (6.2) how you'll get there
+    @State private var inviteGuests = false              // (7.1) send the people on the email an invitation
 
     private var isSeries: Bool { event?.seriesID != nil }
 
@@ -37,11 +40,35 @@ struct EventEditor: View {
             DatePicker("Starts", selection: $start, displayedComponents: allDay ? [.date] : [.date, .hourAndMinute])
             DatePicker("Ends", selection: $end, in: start..., displayedComponents: allDay ? [.date] : [.date, .hourAndMinute])
             RepeatRow(rule: $rule, start: start, loading: loadingRule)
+            // (7.1) Made from an email: invite the people on it (Google calendars send the invitations).
+            if let p = prefill, !p.guests.isEmpty {
+                if calendarKey.hasPrefix(AppleCalendar.accountKey + "|") {
+                    Text("To invite \(p.guestNames.joined(separator: ", ")), choose a Google calendar. Apple Calendar can't send invitations from here.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Toggle(isOn: $inviteGuests) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Invite the people on the email")
+                            Text(p.guestNames.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                }
+            }
             if isSeries {
                 Text("This is a repeating event. When you save, you can change just this one or all of them.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             TextField("Location", text: $location)
+            // (6.2) When to leave: only for events somewhere you go to.
+            if !location.trimmingCharacters(in: .whitespaces).isEmpty && !TripMaths.isVirtual(location) && !allDay {
+                LabeledContent("Getting there") { TravelChoice(mode: $travel) }
+                if let ev = event, let p = TravelPlanner.shared.plan(for: ev) {
+                    LeaveLabel(plan: p).font(.caption)
+                    if let tip = p.weatherTip { Label(tip, systemImage: "cloud.sun").font(.caption).foregroundStyle(.secondary) }
+                } else if let ev = event, let why = TravelPlanner.shared.problem(for: ev) {
+                    Text(why).font(.caption).foregroundStyle(.secondary)
+                }
+            }
             TextField("Notes", text: $notes, axis: .vertical).lineLimit(3...8)
             if let ev = event, ev.seriesKey != nil {
                 Toggle(isOn: Binding(
@@ -114,6 +141,7 @@ struct EventEditor: View {
             // Google stores all-day end dates as the next day; show the real last day.
             end = e.allDay ? Calendar.current.date(byAdding: .day, value: -1, to: e.end) ?? e.end : e.end
             location = e.location; notes = e.notes
+            travel = TravelPlanner.shared.mode(for: e)
             calendarKey = "\(e.account)|\(e.calendarID)"
         } else {
             let cal = Calendar.current
@@ -123,6 +151,10 @@ struct EventEditor: View {
                 start = cal.nextDate(after: Date(), matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? Date()
             }
             end = start.addingTimeInterval(3600)
+            if let p = prefill {                 // (7.1) from an email
+                title = p.title; start = p.start; end = p.end; allDay = p.allDay
+                location = p.location; notes = p.notes
+            }
             if let first = model.editableCalendars.first(where: { $0.cal.id == $0.account }) ?? model.editableCalendars.first {
                 calendarKey = "\(first.account)|\(first.cal.id)"
             }
@@ -133,9 +165,16 @@ struct EventEditor: View {
         saving = true
         let parts = calendarKey.split(separator: "|", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return }
-        await model.saveEvent(account: parts[0], calendarID: parts[1], event: event,
-                              title: title, start: start, end: end, allDay: allDay,
-                              location: location, notes: notes, rule: rule, scope: scope)
+        TravelPlanner.shared.setMode(travel, event: event, title: title, start: start)     // (6.2)
+        if event == nil, inviteGuests, let p = prefill, !p.guests.isEmpty, parts[0] != AppleCalendar.accountKey {
+            await model.createEventWithGuests(account: parts[0], calendarID: parts[1], title: title, start: start, end: end,
+                                              allDay: allDay, location: location, notes: notes, guests: p.guests, rule: rule)
+        } else {
+            await model.saveEvent(account: parts[0], calendarID: parts[1], event: event,
+                                  title: title, start: start, end: end, allDay: allDay,
+                                  location: location, notes: notes, rule: rule, scope: scope)
+        }
+        Task { await TravelPlanner.shared.update(model) }
         dismiss()
     }
 }

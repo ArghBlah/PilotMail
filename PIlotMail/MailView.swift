@@ -165,6 +165,15 @@ struct MailList: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 Spacer()
+                // (7.2) Select all, mark all as read.
+                Menu {
+                    Button("Select All") { selection = Set(sections.flatMap(\.items).map(\.id)) }
+                    Button(selection.count > 1 ? "Mark \(selection.count) as Read" : "Mark All as Read") { markAllRead() }
+                        .disabled(!sections.flatMap(\.items).contains(where: \.unread))
+                    if !selection.isEmpty { Button("Deselect All") { selection = [] } }
+                } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("Select all, or mark everything here as read")
                 if model.isSearching || model.isLoadingFolder || model.isCheckingMail { ProgressView().controlSize(.small) }
                 if let d = model.lastChecked {
                     Text("Checked \(d.formatted(date: .omitted, time: .shortened))")
@@ -194,6 +203,7 @@ struct MailList: View {
             Divider()
             if model.mailFilter == .inbox && model.currentFolder == nil && model.searchResults == nil {
                 DeliveryBanner()
+                ScreenerBanner()                      // (7.5) new senders waiting
             }
 
             if sections.allSatisfy({ $0.items.isEmpty }) {
@@ -217,7 +227,9 @@ struct MailList: View {
                                     .contextMenu { RowMenu(conversation: c, selection: $selection, sheet: $sheet, all: sections.flatMap(\.items)) }
                             }
                         } header: {
-                            if s.newsletterSender != nil { NewsletterHeader(section: s) } else { Text(s.title) }
+                            if s.newsletterSender != nil { NewsletterHeader(section: s) }
+                            else if s.screenerSender != nil { ScreenerHeader(section: s) }      // (7.5)
+                            else { Text(s.title) }
                         }
                     }
                     if model.canLoadMore { LoadMoreRow() }
@@ -228,6 +240,23 @@ struct MailList: View {
                 .pilotAnimation(sections.flatMap { $0.items.map(\.id) })
                 .onKeyPress(phases: .down) { press in handleKey(press) }
             }
+        }
+    }
+
+    /// (7.2) The selected conversations, or (with nothing selected) everything in this tab. Asks first when it's a lot.
+    private func markAllRead() {
+        let all = sections.flatMap(\.items)
+        let targets = selection.count > 1 ? all.filter { selection.contains($0.id) } : all
+        let count = targets.filter(\.unread).count
+        guard count > 0 else { return }
+        guard count > 20 else { Task { await model.markAllRead(targets) }; return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            let alert = NSAlert()
+            alert.messageText = "Mark \(count) conversations as read?"
+            alert.informativeText = "They stay where they are, just no longer unread. This changes them on the server too."
+            alert.addButton(withTitle: "Mark as Read")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertFirstButtonReturn { Task { await model.markAllRead(targets) } }
         }
     }
 
@@ -263,6 +292,13 @@ struct MailList: View {
             case .waiting:
                 PilotEmpty(title: "Not waiting on anyone", symbol: "hourglass", message: "When you send a reply, tick “Track reply”, or right-click a conversation → Waiting for a Reply. Pilot Mail nudges you if it goes quiet.",
                            tint: .teal, accent: "person.2")
+            case .receipts:
+                PilotEmpty(title: "No receipts", symbol: "bag", message: "Order confirmations, receipts, deliveries and bookings collect here, out of your Inbox.",
+                           tint: .green)
+            case .screener:                           // (7.5)
+                PilotEmpty(title: Screener.shared.isOn ? "No new senders waiting" : "The Screener is off", symbol: MailFilter.screener.icon,
+                           message: Screener.shared.isOn ? "When someone writes to you for the first time, they wait here until you let them in or keep them out." : "Turn it on in Settings → Inbox → Calm Mail → First-time senders.",
+                           tint: .orange)
             case .newsletters:
                 PilotEmpty(title: "No newsletters in your inbox", symbol: "newspaper", message: "Newsletters are gathered here by sender, so you can read or unsubscribe in one place.",
                            tint: .brown)
@@ -321,6 +357,7 @@ struct MailList: View {
 struct ConversationRow: View {
     @Environment(AppModel.self) private var model
     let conversation: Conversation
+    @AppStorage(SenderPictures.showKey) private var showPictures = true
 
     var body: some View {
         let c = conversation
@@ -333,6 +370,10 @@ struct ConversationRow: View {
                     .fill(model.accountColor(c.latest.account))
                     .frame(width: 4, height: 34)
                 Circle().fill(c.unread ? Color.accentColor : .clear).frame(width: 7, height: 7)
+            }
+            if showPictures {                    // (7.2) their photo or initials
+                SenderAvatar(name: c.latest.lastFromMe ? (c.participants.first ?? c.from) : c.from,
+                             address: c.latest.fromAddress).padding(.top, 2)
             }
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
@@ -353,6 +394,7 @@ struct ConversationRow: View {
                 Text(c.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 FlowChips(meta: meta, todoCount: todos.count, overdue: todos.contains(where: \.isOverdue))
                 CalmChips(conversation: c)
+                SpamChip(conversation: c)
             }
         }
         .padding(.vertical, 3)
@@ -458,6 +500,10 @@ struct RowMenu: View {
         Button("Move to folder…") { selection = Set(targets.map(\.id)); sheet = .folder }
         Divider()
         CalmRowMenu(conversation: conversation)
+        ReceiptMenuItems(conversation: conversation)          // (7.2)
+        ScreenerMenuItems(conversation: conversation)         // (7.5)
+        SpamMenuItems(conversation: conversation)
+        MuteMenuItem(conversation: conversation)
         Divider()
         if targets.count > 1 {
             Button("Merge \(targets.count) conversations") { model.merge(targets); selection = [] }
@@ -499,6 +545,8 @@ struct MultiSelection: View {
             HStack {
                 Button("Complete all") { Task { for c in conversations { await model.complete(c) } }; done() }
                 Button("Set aside all") { Task { for c in conversations { await model.setAside(c) } }; done() }
+                Button("Mark all read") { Task { await model.markAllRead(conversations) } }
+                Button("Archive all") { Task { for c in conversations { await model.archive(c) } }; done() }
             }
         }
         .padding(40)

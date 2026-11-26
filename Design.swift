@@ -415,3 +415,32 @@ struct PilotSegments<Value: Hashable>: View {
         .accessibilityElement(children: .contain)
     }
 }
+
+// MARK: - Tooltips that always show (5.3)
+
+extension View {
+    /// A tooltip that shows reliably. SwiftUI's own `.help` sometimes doesn't appear for glass buttons inside a
+    /// scrolling email, so the words are also set the AppKit way. VoiceOver reads them too.
+    func pilotTip(_ text: String) -> some View {
+        self.help(text)
+            .overlay(TooltipArea(text: text))
+            .accessibilityHint(text)
+    }
+}
+
+private struct TooltipArea: NSViewRepresentable {
+    let text: String
+    func makeNSView(context: Context) -> TipView {
+        let v = TipView()
+        v.toolTip = text
+        return v
+    }
+    func updateNSView(_ v: TipView, context: Context) {
+        if v.toolTip != text { v.toolTip = text }
+    }
+}
+
+/// Shows the tooltip, but lets every click go through to the button underneath.
+final class TipView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}

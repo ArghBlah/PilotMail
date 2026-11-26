@@ -61,6 +61,43 @@ final class IMAPSession {
 
     var canMove: Bool { capabilities.contains("MOVE") }
     var hasUIDPlus: Bool { capabilities.contains("UIDPLUS") }
+    var canIdle: Bool { capabilities.contains("IDLE") }
+
+    /// (6.0) Waits for the server to say something changed in the selected folder (IMAP IDLE).
+    /// Returns true when new mail arrived or messages left the folder, false when time ran out
+    /// or `stop` said to finish. `stop` is asked every few seconds.
+    func idle(for seconds: TimeInterval, stop: () -> Bool) throws -> Bool {
+        tagCounter += 1
+        let tag = "P\(tagCounter)"
+        try socket.write("\(tag) IDLE\r\n")
+        while true {
+            let line = try socket.readLine()
+            if line.hasPrefix("+") { break }
+            if line.hasPrefix(tag) { throw MailError.server(line) }
+        }
+        // Quiet waiting: look for news five times a second, give up a read every 5 seconds to check `stop`.
+        let oldTimeout = socket.timeout, oldPoll = socket.pollMicroseconds
+        socket.timeout = 5
+        socket.pollMicroseconds = 200_000
+        let end = Date().addingTimeInterval(seconds)
+        var changed = false
+        do {
+            while !changed && Date() < end && !stop() {
+                do {
+                    let u = try socket.readLine().uppercased()
+                    if u.hasSuffix(" EXISTS") || u.hasSuffix(" EXPUNGE") { changed = true }
+                } catch MailError.timeout { continue }
+            }
+        } catch {
+            socket.timeout = oldTimeout; socket.pollMicroseconds = oldPoll
+            throw error
+        }
+        socket.timeout = oldTimeout
+        socket.pollMicroseconds = oldPoll
+        try socket.write("DONE\r\n")
+        _ = try collect(tag)
+        return changed
+    }
 
     /// Sends a command and collects the untagged lines until the server says OK. Throws on NO / BAD.
     @discardableResult
@@ -170,6 +207,9 @@ struct IMAPHeader {
     let root: String           // the conversation it belongs to
     var listUnsubscribe = ""
     var oneClick = false
+    /// (6.0) Every message this one says it follows (References + In-Reply-To), for grouping conversations.
+    var refs: [String] = []
+    var hasRefs: Bool { !refs.isEmpty }
 
     static let headerFields = "BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)]"
 
@@ -190,7 +230,8 @@ struct IMAPHeader {
             root: mid.isEmpty ? cleanMID : RawMIME.threadRoot(messageID: mid, references: part.header("References") ?? "",
                                                               inReplyTo: part.header("In-Reply-To") ?? ""),
             listUnsubscribe: part.header("List-Unsubscribe") ?? "",
-            oneClick: (part.header("List-Unsubscribe-Post") ?? "").lowercased().contains("one-click"))
+            oneClick: (part.header("List-Unsubscribe-Post") ?? "").lowercased().contains("one-click"),
+            refs: RawMIME.ids(in: part.header("References") ?? "") + RawMIME.ids(in: part.header("In-Reply-To") ?? ""))
     }
 
     static func number(after key: String, in text: String) -> Int? {

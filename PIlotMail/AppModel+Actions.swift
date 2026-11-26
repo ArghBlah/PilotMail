@@ -20,7 +20,7 @@ extension AppModel {
     }
 
     /// Applies a Gmail label change to every thread in the conversation.
-    private func relabel(_ conversation: Conversation, add: [String] = [], remove: [String] = []) async {
+    func relabel(_ conversation: Conversation, add: [String] = [], remove: [String] = []) async {
         for key in memberKeys(conversation.id) {
             guard let svc = mail(forKey: key) else { continue }
             let threadID = String(key.split(separator: "|").last ?? "")
@@ -70,6 +70,7 @@ extension AppModel {
 
     /// Report spam: moves it to Gmail's Spam folder, which also trains Gmail's filter. (!)
     func spam(_ c: Conversation) async {
+        SpamFilter.shared.learn(c.threads, spam: true)        // (5.1) Pilot Mail's own filter learns too
         Notifier.cancel(id: "conv|\(c.id)")
         removeLocally(c, leavesFolder: true)
         await relabel(c, add: ["SPAM"], remove: ["INBOX", Config.reminderLabelName, Config.setAsideLabelName])
@@ -88,6 +89,7 @@ extension AppModel {
         let m = meta(c)
         m.completed = true; m.completedAt = Date(); m.setAside = false; m.remindAt = nil
         save()
+        SpamFilter.shared.learnHandled(c.threads)            // (5.1) you dealt with it: real mail
         Notifier.cancel(id: "conv|\(c.id)")
         removeLocally(c)
         await relabel(c, remove: ["INBOX", Config.reminderLabelName, Config.setAsideLabelName])
@@ -98,6 +100,7 @@ extension AppModel {
         let m = meta(c)
         m.setAside = true; m.remindAt = nil; m.completed = false
         save()
+        SpamFilter.shared.learnHandled(c.threads)
         Notifier.cancel(id: "conv|\(c.id)")
         removeLocally(c)
         setAsideThreads += c.threads
@@ -110,6 +113,7 @@ extension AppModel {
         m.remindAt = date; m.setAside = false; m.completed = false
         m.cachedTitle = c.title; m.cachedFrom = c.from
         save()
+        SpamFilter.shared.learnHandled(c.threads)
         Notifier.schedule(id: "conv|\(c.id)", title: "Reminder: \(c.from)", body: c.title, at: date)
         removeLocally(c)
         reminderThreads += c.threads
@@ -120,9 +124,12 @@ extension AppModel {
     func moveToInbox(_ c: Conversation) async {
         let m = meta(c)
         m.remindAt = nil; m.setAside = false; m.completed = false
+        MuteStore.shared.unmute(c)                            // (5.3) back in the inbox: no longer muted
         save()
         Notifier.cancel(id: "conv|\(c.id)")
         let wasInSpamOrTrash = ["SPAM", "TRASH"].contains(currentFolder?.labelID ?? "")
+        // (5.1) Rescued from Spam, or a "Probably spam" you moved back: real mail.
+        if currentFolder?.labelID == "SPAM" || SpamFilter.shared.isSuspect(c) { SpamFilter.shared.notSpam(c) }
         removeLocally(c, leavesFolder: wasInSpamOrTrash)
         inboxThreads += c.threads
         await relabel(c, add: ["INBOX"], remove: [Config.reminderLabelName, Config.setAsideLabelName, "SPAM", "TRASH"])

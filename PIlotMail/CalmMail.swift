@@ -261,7 +261,9 @@ final class CalmMail {
                 nw.repliedAt = latest.date
                 nw.repliedBy = latest.from
                 changed[key] = nw
-                Notifier.now(title: "\(latest.from) replied", body: w.title)
+                if QuietTimes.shared.allowsAlert(account: latest.account, important: true) {     // (7.3)
+                    Notifier.now(title: "\(latest.from) replied", body: w.title)
+                }
             }
         }
         if changed != waiting { waiting = changed }
@@ -272,7 +274,8 @@ final class CalmMail {
     /// Called whenever the inbox reloads. `before` is the inbox as it was ("key#messageCount"), to spot new mail.
     func mailArrived(_ m: AppModel, before: Set<String>) {
         if vipNotify && !before.isEmpty {
-            for t in m.inboxThreads where t.unread && !t.lastFromMe && !before.contains("\(t.id)#\(t.messageCount)") && isVIP(t, m) {
+            for t in m.inboxThreads where t.unread && !t.lastFromMe && !before.contains("\(t.id)#\(t.messageCount)") && isVIP(t, m)
+                && QuietTimes.shared.allowsAlert(account: t.account, important: true) {     // (7.3) work hours, Focus
                 Notifier.now(title: "VIP · \(t.from)", body: t.subject)
             }
         }
@@ -352,7 +355,7 @@ extension AppModel {
     /// Newsletter conversations, grouped by sender (newest sender first).
     func newsletterSections(_ included: Set<String>) -> [ConversationSection] {
         let calm = CalmMail.shared
-        let threads = inboxThreads.filter { included.contains($0.account) && calm.isNewsletter($0, self) }
+        let threads = inboxThreads.filter { included.contains($0.account) && calm.isNewsletter($0, self) && !Receipts.shared.isReceipt($0) }   // (7.2)
         var bySender: [String: [MailThread]] = [:]
         for t in threads { bySender[t.fromAddress.isEmpty ? t.from : t.fromAddress, default: []].append(t) }
         return bySender.map { sender, ts in

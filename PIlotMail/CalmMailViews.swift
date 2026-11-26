@@ -153,6 +153,8 @@ struct CalmRowMenu: View {
             } else {
                 Button("Move Sender to Newsletters") { calm.markNewsletter(sender) }
             }
+            Divider()
+            SenderRuleItems(sender: sender)
         }
     }
 }
@@ -366,6 +368,8 @@ struct CalmMailSettings: View {
                     }
                 }
             }
+            TidyInboxSettings()                 // (7.2) Receipts, and pictures beside senders
+            ScreenerSettings()                  // (7.5) First-time senders (off unless you turn it on)
             Section("Newsletters") {
                 Toggle("Keep newsletters out of the Inbox", isOn: $calm.newslettersOutOfInbox)
                 Text("Mail with an unsubscribe link (and Gmail's Promotions) goes to the Newsletters tab, grouped by sender, with Unsubscribe and Archive all. Ones with open to-dos or a project stay in the Inbox.")
@@ -551,6 +555,8 @@ extension MailFilter {
         case .upcoming: return "calendar.badge.clock"
         case .waiting: return "hourglass"
         case .newsletters: return "newspaper"
+        case .receipts: return "bag"
+        case .screener: return "person.crop.circle.badge.questionmark"
         }
     }
     var helpText: String {
@@ -561,6 +567,8 @@ extension MailFilter {
         case .upcoming: return "Upcoming: reminders still to come"
         case .waiting: return "Waiting On: replies you're expecting"
         case .newsletters: return "Newsletters: mail with an unsubscribe link, grouped by sender"
+        case .receipts: return "Receipts: orders, receipts, invoices, deliveries and bookings, by month"
+        case .screener: return "Screener: people writing to you for the first time. Let them in or keep them out"
         }
     }
 }
@@ -585,11 +593,11 @@ struct MailTabBar: View {
     }
 
     var body: some View {
-        let counts = Dictionary(uniqueKeysWithValues: MailFilter.allCases.map { ($0, $0 == .inbox ? 0 : model.count($0)) })
+        let counts = Dictionary(uniqueKeysWithValues: MailFilter.visible.map { ($0, $0 == .inbox ? 0 : model.count($0)) })
         Group {
             if style == .menu {
                 Menu {
-                    ForEach(MailFilter.allCases) { f in
+                    ForEach(MailFilter.visible) { f in
                         Button { model.mailFilter = f } label: {
                             Label(counts[f, default: 0] > 0 ? "\(f.rawValue) (\(counts[f, default: 0]))" : f.rawValue, systemImage: f.icon)
                         }
@@ -616,7 +624,7 @@ struct MailTabBar: View {
 
     private func tabs(_ style: Style, _ counts: [MailFilter: Int], measuring: Bool = false) -> some View {
         HStack(spacing: 2) {
-            ForEach(MailFilter.allCases) { f in
+            ForEach(MailFilter.visible) { f in
                 tab(f, style: style, count: counts[f, default: 0], measuring: measuring)
             }
         }

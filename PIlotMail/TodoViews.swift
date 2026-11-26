@@ -14,6 +14,9 @@ struct TodoDraft: Identifiable {
     var message: MailMessage?
     var existing: TodoItem?
     var writing = false
+    /// (5.3) Notes written from the email while the editor is open.
+    var writingNotes = false
+    var emailNotes = ""
 
     init(title: String, conversation: Conversation? = nil, message: MailMessage? = nil) {
         self.title = title
@@ -74,10 +77,10 @@ struct TodoEditor: View {
                 }
             }
             Section {
-                Picker("Priority", selection: $priority) {
-                    ForEach(Priority.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
+                // (4.8.4) Not a system segmented control: inside this form those froze the app, like Block time did.
+                LabeledContent("Priority") {
+                    PilotSegments(selection: $priority, options: Priority.allCases.map { ($0, $0.label) }).fixedSize()
                 }
-                .pickerStyle(.segmented)
                 OptionalDateRow(label: "Due", icon: "flag", value: $due)
                 OptionalDateRow(label: "Remind me", icon: "bell", value: $remind)
                 Picker("Project", selection: $projectID) {
@@ -125,8 +128,17 @@ struct TodoEditor: View {
                         }
                 }
             }
-            Section("Notes") {
-                TextEditor(text: $notes).frame(minHeight: 70)
+            Section {
+                TextEditor(text: $notes).frame(minHeight: draft.conversation != nil ? 150 : 70)
+            } header: {
+                HStack {
+                    Text("Notes")
+                    Spacer()
+                    if draft.writingNotes {
+                        ProgressView().controlSize(.small)
+                        Text("Writing notes from the email…").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
         .formStyle(.grouped)
@@ -149,6 +161,12 @@ struct TodoEditor: View {
             if draft.existing == nil { DispatchQueue.main.async { titleFocused = true } }
         }
         .onChange(of: draft.writing) { if !draft.writing { title = draft.title; if notes.isEmpty { notes = draft.notes } } }
+        // (5.3) The email notes go below anything you've typed meanwhile.
+        .onChange(of: draft.writingNotes) {
+            guard !draft.writingNotes, !draft.emailNotes.isEmpty, !notes.contains(EmailNotes.marker) else { return }
+            let mine = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+            notes = mine.isEmpty ? draft.emailNotes : mine + "\n\n" + draft.emailNotes
+        }
     }
 
     // MARK: Steps before the to-do exists
@@ -531,6 +549,7 @@ struct TodoInlineEditor: View {
     /// Any of the folded fields already filled in?
     private var hasExtras: Bool {
         !todo.repeatJSON.isEmpty || todo.estimateMinutes != nil || todo.energy != nil || todo.place != nil
+            || !todo.locationText.isEmpty
             || todo.blockStart != nil || todo.projectID != nil || !todo.tagIDs.isEmpty
     }
 
@@ -539,6 +558,7 @@ struct TodoInlineEditor: View {
         EstimateRow(todo: todo)
         EnergyRow(todo: todo)
         BlockRow(todo: todo)
+        TodoTravelRow(todo: todo)        // (6.2) where it is, and how you'll get there
         TodoFieldRow {
             Text("Project").font(.caption).foregroundStyle(.secondary)
         } controls: {
@@ -761,14 +781,12 @@ struct TodoDashboard: View {
                     if page == .open { stats }
                 }
                 // To-dos / Completed / Recently Deleted live together here.
-                Picker("", selection: $page) {
-                    Text("To-dos").tag(TodoPage.open)
-                    Text("Completed (\(completedCount))").tag(TodoPage.completed)
-                    Text("Recently Deleted (\(deletedCount))").tag(TodoPage.deleted)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 460)
+                PilotSegments(selection: $page, options: [
+                    (TodoPage.open, "To-dos"),
+                    (TodoPage.completed, "Completed (\(completedCount))"),
+                    (TodoPage.deleted, "Recently Deleted (\(deletedCount))")
+                ])
+                .fixedSize()
 
                 if page == .open { openControls }
             }

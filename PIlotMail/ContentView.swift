@@ -79,13 +79,17 @@ struct ContentView: View {
                 .help("Switch between Mail (⌘1), To-dos (⌘2), Calendar (⌘3) and Routines (⌘4)")
             }
             .customizationBehavior(.disabled)
-            if current == .mail {
-                ToolbarItem(id: "mailTabs", placement: .principal) {
+            // (4.8.4) Every item stays in the toolbar all the time: items that came and went upset macOS's
+            // saved toolbar layout ("autosavesConfiguration … after initial items were loaded").
+            ToolbarItem(id: "mailTabs", placement: .principal) {
+                if current == .mail {
                     MailTabBar(available: tabRoom)
                         .disabled(model.searchResults != nil)
+                } else {
+                    Color.clear.frame(width: 1, height: 1)
                 }
-                .customizationBehavior(.disabled)
             }
+            .customizationBehavior(.disabled)
             // Only shows while something's happening, so it can't be removed by accident.
             ToolbarItem(id: "timer") { TimerPill() }
                 .customizationBehavior(.disabled)
@@ -120,12 +124,11 @@ struct ContentView: View {
                 Button { newMessage() } label: { Label("New Message", systemImage: "square.and.pencil") }
                     .help("New message (⌘N)")
             }
-            if current.area == .mail {
-                ToolbarItem(id: "searchHelp") {
-                    Button { showSearchHelp.toggle() } label: { Label("Search help", systemImage: "questionmark.circle") }
-                        .popover(isPresented: $showSearchHelp) { SearchHelp() }
-                        .help("What search understands")
-                }
+            // The search box is always there, so its help is too.
+            ToolbarItem(id: "searchHelp") {
+                Button { showSearchHelp.toggle() } label: { Label("Search help", systemImage: "questionmark.circle") }
+                    .popover(isPresented: $showSearchHelp) { SearchHelp() }
+                    .help("What search understands")
             }
         }
         .searchable(text: $model.searchText, isPresented: $searchOpen, placement: .toolbar, prompt: "Search mail")   // (AND, OR, NOT and the rest are on the tips card)
@@ -525,6 +528,11 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
+        // (5.5) Checking mail: each account, what its server said, then the downloads. Goes away when all is well.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) { AwayReminder(); MailCheckPanel() }        // (7.3) automatic reply reminder
+        }
+        .onAppear { BackgroundMode.shared.cameBack() }
         .sheet(isPresented: $showAddIMAP) { AddIMAPAccountSheet() }
     }
 

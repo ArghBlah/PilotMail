@@ -237,8 +237,17 @@ final class IMAPService: MailService, @unchecked Sendable {
             guard exists > 0 else { return [] }
             let first = Swift.max(1, exists - max * 3 + 1)
             let lines = try s.command("FETCH \(first):\(exists) (UID FLAGS INTERNALDATE \(IMAPHeader.headerFields))")
-            let headers = lines.compactMap { IMAPHeader.parse($0, mailbox: box) }
-            return Array(self.group(headers).prefix(max))
+            var headers = lines.compactMap { IMAPHeader.parse($0, mailbox: box) }
+            // (6.0) Your replies (in Sent) join the conversations they answer, as in Gmail and Mail.
+            let withSent = ![self.mailbox(for: "SENT"), self.mailbox(for: "DRAFT"), self.mailbox(for: "SPAM"),
+                             self.mailbox(for: "TRASH")].contains(box)
+            if withSent { headers += try self.recentSent(s) }
+            var groups = self.clusters(headers)
+            if withSent { groups = groups.filter { $0.items.contains { $0.mailbox == box } } }
+            groups.sort { $0.items.last!.date > $1.items.last!.date }
+            groups = Array(groups.prefix(max))
+            try self.fillPreviews(groups.map { $0.items.last! })
+            return self.build(groups)
         }
     }
 
@@ -253,7 +262,11 @@ final class IMAPService: MailService, @unchecked Sendable {
                 let uids = try s.uidSearch(charset + criteria).suffix(150)
                 all += try self.fetchHeaders(Array(uids), box: box)
             }
-            return Array(self.group(all).prefix(max))
+            var groups = self.clusters(all)
+            groups.sort { $0.items.last!.date > $1.items.last!.date }
+            groups = Array(groups.prefix(max))
+            try self.fillPreviews(groups.map { $0.items.last! })
+            return self.build(groups)
         }
     }
 
@@ -290,11 +303,94 @@ final class IMAPService: MailService, @unchecked Sendable {
 
     /// Groups emails into conversations and remembers where each one lives.
     private func group(_ headers: [IMAPHeader]) -> [MailThread] {
-        var byRoot: [String: [IMAPHeader]] = [:]
-        for h in headers { byRoot[h.root, default: []].append(h) }
-        var out: [MailThread] = []
-        for (root, hs) in byRoot {
+        build(clusters(headers)).sorted { $0.date > $1.date }
+    }
+
+    // MARK: Conversations (6.0)
+    //
+    // Two emails are in the same conversation when one names the other in its References or In-Reply-To header,
+    // directly or through others in between (so a reply to a reply still finds the first email, even if a
+    // program dropped part of the chain). Replies with neither header (a few old programs) join by subject:
+    // "Re: Lunch" goes with "Lunch" when it's from someone already in that conversation, or you started it.
+    // A conversation keeps the ID it had before 6.0: its oldest email's first reference, or its own ID.
+
+    private func clusters(_ headers: [IMAPHeader]) -> [(id: String, items: [IMAPHeader])] {
+        // The same email in two folders (e.g. one you sent yourself) counts once; the first one listed wins.
+        var seen = Set<String>()
+        let unique = headers.filter { seen.insert($0.messageID).inserted }
+
+        var parent: [String: String] = [:]
+        func find(_ x: String) -> String {
+            var r = x
+            while let p = parent[r], p != r { r = p }
+            var y = x
+            while let p = parent[y], p != r { parent[y] = r; y = p }
+            return r
+        }
+        func join(_ a: String, _ b: String) {
+            if parent[a] == nil { parent[a] = a }
+            if parent[b] == nil { parent[b] = b }
+            let ra = find(a), rb = find(b)
+            if ra != rb { parent[rb] = ra }
+        }
+        for h in unique {
+            join(h.messageID, h.messageID)
+            for r in h.refs.prefix(60) { join(h.messageID, r) }
+        }
+
+        // Replies without the headers: by subject.
+        let me = email.lowercased()
+        let address = { (h: IMAPHeader) in MIME.address(h.from).lowercased() }
+        var bySubject: [String: [IMAPHeader]] = [:]
+        for h in unique {
+            let k = Self.baseSubject(h.subject)
+            if !k.isEmpty { bySubject[k, default: []].append(h) }
+        }
+        for h in unique where !h.hasRefs && Self.isReply(h.subject) {
+            guard let same = bySubject[Self.baseSubject(h.subject)] else { continue }
+            let mine = find(h.messageID)
+            let others = Dictionary(grouping: same.filter { find($0.messageID) != mine }, by: { find($0.messageID) })
+            for members in others.values {
+                guard members.contains(where: { abs($0.date.timeIntervalSince(h.date)) < 60 * 86400 }) else { continue }
+                let startedByMe = members.min { $0.date < $1.date }.map(address) == me
+                if startedByMe || members.contains(where: { address($0) == address(h) }) {
+                    join(members[0].messageID, h.messageID)
+                    break
+                }
+            }
+        }
+
+        var groups: [String: [IMAPHeader]] = [:]
+        for h in unique { groups[find(h.messageID), default: []].append(h) }
+        return groups.values.map { hs in
             let sorted = hs.sorted { $0.date < $1.date }
+            return (id: sorted[0].root, items: sorted)
+        }
+    }
+
+    /// "Re: Fwd: Lunch" → "lunch".
+    private static func baseSubject(_ s: String) -> String {
+        var t = s.trimmingCharacters(in: .whitespaces).lowercased()
+        var changed = true
+        while changed {
+            changed = false
+            for p in ["re:", "fwd:", "fw:", "aw:", "sv:", "wg:"] where t.hasPrefix(p) {
+                t = String(t.dropFirst(p.count)).trimmingCharacters(in: .whitespaces)
+                changed = true
+            }
+        }
+        return t
+    }
+
+    private static func isReply(_ s: String) -> Bool {
+        let t = s.trimmingCharacters(in: .whitespaces).lowercased()
+        return t.hasPrefix("re:") || t.hasPrefix("aw:") || t.hasPrefix("sv:")
+    }
+
+    /// Turns grouped emails into conversations and remembers where each email lives.
+    private func build(_ groups: [(id: String, items: [IMAPHeader])]) -> [MailThread] {
+        var out: [MailThread] = []
+        for (root, sorted) in groups {
             threadIndex[root] = sorted.map { Loc(box: $0.mailbox, uid: $0.uid) }
             for h in sorted { messageIndex[h.messageID] = Loc(box: h.mailbox, uid: h.uid) }
             var people: [String] = []
@@ -312,14 +408,113 @@ final class IMAPService: MailService, @unchecked Sendable {
             let latestIn = sorted.last { !isMe($0) }
             out.append(MailThread(account: email, threadID: root,
                                   subject: subject.isEmpty ? "(no subject)" : subject,
-                                  from: MIME.displayName(last.from), participants: people, snippet: "",
+                                  from: MIME.displayName(last.from), participants: people,
+                                  snippet: previews[last.messageID] ?? "",
                                   date: last.date, unread: unread, messageCount: sorted.count, labelIDs: labels,
                                   fromAddress: MIME.address(latestIn?.from ?? "").lowercased(),
                                   unsubscribe: latestIn?.listUnsubscribe ?? "",
                                   oneClickUnsubscribe: latestIn?.oneClick ?? false,
                                   lastFromMe: isMe(last)))
         }
-        return out.sorted { $0.date > $1.date }
+        return out
+    }
+
+    /// The newest ~200 emails in Sent. Only fetched again when Sent has changed.
+    private var sentCache: (key: String, headers: [IMAPHeader])?
+
+    private func recentSent(_ s: IMAPSession) throws -> [IMAPHeader] {
+        let sent = mailbox(for: "SENT")
+        guard let st = try? s.command("STATUS \(IMAPSession.mailboxArg(sent)) (MESSAGES UIDNEXT)"),
+              let l = st.first(where: { $0.text.uppercased().hasPrefix("* STATUS") }) else { return [] }
+        let count = IMAPHeader.number(after: "MESSAGES ", in: l.text) ?? 0
+        let key = "\(count)|\(IMAPHeader.number(after: "UIDNEXT ", in: l.text) ?? 0)"
+        if let c = sentCache, c.key == key { return c.headers }
+        var hs: [IMAPHeader] = []
+        if count > 0 {
+            try s.select(sent)
+            let lines = try s.command("FETCH \(Swift.max(1, count - 199)):\(count) (UID FLAGS INTERNALDATE \(IMAPHeader.headerFields))")
+            hs = lines.compactMap { IMAPHeader.parse($0, mailbox: sent) }
+        }
+        sentCache = (key, hs)
+        return hs
+    }
+
+    // MARK: Preview lines (6.0)
+    //
+    // The line under each conversation in the list. IMAP doesn't have one ready (Gmail does), so the start of
+    // each conversation's newest email is fetched once (8 KB at most) and kept on this Mac, in
+    // Application Support/PilotMail/Previews, for the 4,000 most recent emails.
+
+    private var previews: [String: String] = [:]         // message ID -> preview line
+    private var previewOrder: [String] = []
+    private var previewsLoaded = false
+
+    private struct PreviewFile: Codable { var ids: [String]; var texts: [String] }
+
+    static func previewsURL(for email: String) -> URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PilotMail/Previews", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safe = String(email.lowercased().map { $0.isLetter || $0.isNumber || $0 == "." || $0 == "@" ? $0 : "_" })
+        return dir.appendingPathComponent(safe + ".json")
+    }
+
+    private func loadPreviews() {
+        guard !previewsLoaded else { return }
+        previewsLoaded = true
+        guard let data = try? Data(contentsOf: Self.previewsURL(for: email)),
+              let f = try? JSONDecoder().decode(PreviewFile.self, from: data), f.ids.count == f.texts.count else { return }
+        previewOrder = f.ids
+        for (i, id) in f.ids.enumerated() { previews[id] = f.texts[i] }
+    }
+
+    private func fillPreviews(_ newest: [IMAPHeader]) throws {
+        loadPreviews()
+        let missing = newest.filter { previews[$0.messageID] == nil }
+        guard !missing.isEmpty else { return }
+        let s = try sess()
+        for (box, hs) in Dictionary(grouping: missing, by: \.mailbox) {
+            guard (try? s.select(box)) != nil else { continue }
+            for start in stride(from: 0, to: hs.count, by: 50) {
+                let chunk = hs[start..<Swift.min(start + 50, hs.count)]
+                let byUID = Dictionary(chunk.map { ($0.uid, $0.messageID) }, uniquingKeysWith: { a, _ in a })
+                let set = chunk.map { String($0.uid) }.joined(separator: ",")
+                let lines: [IMAPLine]
+                do {
+                    lines = try s.command("UID FETCH \(set) (UID BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]<0.8192>)")
+                } catch MailError.server { break }            // the server didn't like it: no previews this time
+                for line in lines {
+                    guard line.text.contains(" FETCH ("), let uid = IMAPHeader.number(after: "UID ", in: line.text),
+                          let id = byUID[uid] else { continue }
+                    let (head, body) = Self.previewLiterals(line)
+                    previews[id] = RawMIME.previewText(headers: head, body: body)
+                    previewOrder.append(id)
+                }
+            }
+        }
+        // Keep the newest 4,000.
+        if previewOrder.count > 4000 {
+            for id in previewOrder.prefix(previewOrder.count - 4000) { previews[id] = nil }
+            previewOrder.removeFirst(previewOrder.count - 4000)
+        }
+        let file = PreviewFile(ids: previewOrder, texts: previewOrder.map { previews[$0] ?? "" })
+        if let data = try? JSONEncoder().encode(file) { try? data.write(to: Self.previewsURL(for: email), options: .atomic) }
+    }
+
+    /// The header and text literals from a preview FETCH, whichever order the server sent them in.
+    private static func previewLiterals(_ line: IMAPLine) -> (Data, Data) {
+        let t = line.text
+        func literal(after label: String) -> Data {
+            guard let r = t.range(of: label, options: .caseInsensitive),
+                  let close = t[r.upperBound...].firstIndex(of: "]") else { return Data() }
+            let rest = t[close...]
+            // `]<0> {4096}` then the marker for the literal. A quoted "" (empty) or NIL has no literal.
+            guard let brace = rest.firstIndex(of: "{"), let mark = rest.firstIndex(of: "\u{1}"), brace < mark,
+                  !rest[..<brace].contains("\""), !rest[..<brace].uppercased().contains("BODY") else { return Data() }
+            let index = t[..<mark].filter { $0 == "\u{1}" }.count
+            return index < line.literals.count ? line.literals[index] : Data()
+        }
+        return (literal(after: "BODY[HEADER.FIELDS"), literal(after: "BODY[TEXT]"))
     }
 
     // MARK: Finding messages again
@@ -450,7 +645,9 @@ final class IMAPService: MailService, @unchecked Sendable {
             }
             guard let target else { return }
             var moved = false
-            for (box, items) in byBox where box != target && (fromBoxes?.contains(box) ?? true) {
+            // (6.0) Your replies stay in Sent (they're part of the conversation now), unless it goes to the Trash.
+            let sent = self.mailbox(for: "SENT"), keepInSent = target != self.mailbox(for: "TRASH")
+            for (box, items) in byBox where box != target && (fromBoxes?.contains(box) ?? true) && !(keepInSent && box == sent) {
                 try s.select(box)
                 try s.move(uids: items.map(\.uid), to: target)
                 for l in items { self.messageIndex = self.messageIndex.filter { $0.value != l } }
@@ -506,6 +703,84 @@ final class IMAPService: MailService, @unchecked Sendable {
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "EEE, d MMM yyyy HH:mm:ss Z"
         return f.string(from: Date())
+    }
+
+    // MARK: Drafts (6.0): kept in iCloud's Drafts folder, like Gmail's
+    //
+    // A draft is one email in the Drafts folder, found by its Message-ID. IMAP can't change an email, so an
+    // update adds the new version first and then removes the old one (never zero copies, even if it fails half-way).
+
+    private func newMessageID() -> String {
+        "\(UUID().uuidString)@\(email.split(separator: "@").last.map(String.init) ?? "pilotmail.local")"
+    }
+
+    func createDraft(raw: String, threadID: String?) async throws -> RemoteDraft {
+        guard var data = MIME.base64url(raw) else { throw MailError.server("Couldn't prepare the draft") }
+        let mid = newMessageID()
+        data = Data("Message-ID: <\(mid)>\r\nDate: \(IMAPService.rfcNow())\r\n".utf8) + data
+        let payload = data
+        try await run {
+            let s = try self.sess()
+            let box = self.mailbox(for: "DRAFT")
+            do { try s.append(mailbox: box, flags: "\\Draft \\Seen", message: payload) }
+            catch MailError.server(let m) where m.uppercased().contains("TRYCREATE") {
+                try s.command("CREATE \(IMAPSession.mailboxArg(box))")       // no Drafts folder yet
+                try s.append(mailbox: box, flags: "\\Draft \\Seen", message: payload)
+            }
+        }
+        return RemoteDraft(id: mid, version: mid)
+    }
+
+    func updateDraft(_ id: String, raw: String, threadID: String?) async throws -> RemoteDraft {
+        let new = try await createDraft(raw: raw, threadID: threadID)
+        try? await deleteDraft(id)
+        return new
+    }
+
+    func deleteDraft(_ id: String) async throws {
+        try await run {
+            let s = try self.sess()
+            try s.select(self.mailbox(for: "DRAFT"))
+            let uids = try s.uidSearch("HEADER Message-ID \(IMAPSession.quote(id))")
+            guard !uids.isEmpty else { return }
+            let set = uids.map(String.init).joined(separator: ",")
+            try s.command("UID STORE \(set) +FLAGS.SILENT (\\Deleted)")
+            try s.command(s.hasUIDPlus ? "UID EXPUNGE \(set)" : "EXPUNGE")
+        }
+    }
+
+    /// Every draft in the folder (the newest 300). `complete` is false when there were more.
+    func listDrafts() async throws -> (drafts: [RemoteDraft], complete: Bool) {
+        try await run { () -> (drafts: [RemoteDraft], complete: Bool) in
+            let s = try self.sess()
+            let box = self.mailbox(for: "DRAFT")
+            try s.select(box)       // (no Drafts folder: an error, so nothing here is mistaken for "deleted elsewhere")
+            let uids = try s.uidSearch("NOT DELETED")
+            let headers = try self.fetchHeaders(Array(uids.suffix(300)), box: box)
+            let drafts = headers.filter { !$0.messageID.hasPrefix("uid-") }
+                .sorted { $0.date > $1.date }
+                .map { RemoteDraft(id: $0.messageID, version: $0.messageID) }
+            return (drafts, uids.count <= 300)
+        }
+    }
+
+    func fetchDraft(_ id: String) async throws -> RemoteDraftContent {
+        try await run { () -> RemoteDraftContent in
+            let s = try self.sess()
+            let box = self.mailbox(for: "DRAFT")
+            try s.select(box)
+            guard let uid = try s.uidSearch("HEADER Message-ID \(IMAPSession.quote(id))").first,
+                  let line = try s.command("UID FETCH \(uid) (UID FLAGS INTERNALDATE BODY.PEEK[])").first(where: { !$0.literals.isEmpty }),
+                  let raw = line.literals.first else { throw MailError.notFound }
+            let date = IMAPHeader.internalDate(line.text) ?? Date()
+            let shaped = RawMIME.gmailShape(raw, id: id, threadID: id, unread: false, date: date)
+            self.messageIndex[id] = Loc(box: box, uid: uid)
+            self.remember(raw, for: id)                 // so its attachments can be read
+            let m = MIME.decode(shaped, account: self.email)
+            let thread = RawMIME.ids(in: m.references).first
+            return RemoteDraftContent(message: m, text: MIME.plainPart(shaped), bcc: shaped.payload?.header("Bcc") ?? "",
+                                      replyThreadID: thread)
+        }
     }
 
     // MARK: Counts for Insights

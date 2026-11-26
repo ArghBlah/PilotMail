@@ -156,6 +156,15 @@ final class RichTextController {
         tv.didChangeText()
     }
 
+    /// (5.4) Every bit of formatting gone, for a plain-text email.
+    func clearAllFormatting() {
+        guard let tv = textView, let storage = tv.textStorage, storage.length > 0 else { return }
+        let all = NSRange(location: 0, length: storage.length)
+        storage.setAttributes(Self.baseAttributes, range: all)
+        tv.typingAttributes = Self.baseAttributes
+        tv.didChangeText()
+    }
+
     /// Back to plain text for the selection (or everything, if nothing is selected).
     func clearFormatting() {
         guard let tv = textView, let storage = tv.textStorage else { return }
@@ -172,10 +181,53 @@ final class RichTextController {
 /// The text view itself: ⌘B, ⌘I and ⌘U work while you're typing in it.
 final class PilotTextView: NSTextView {
     weak var controller: RichTextController?
+    /// (7.0) Files and pictures dropped or pasted here become attachments instead of going into the text.
+    var onFiles: (([URL]) -> Void)?
+    var onPicture: ((Data) -> Void)?
+
+    private func fileURLs(_ pb: NSPasteboard) -> [URL] {
+        (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    }
+    private func picture(_ pb: NSPasteboard) -> Data? {
+        pb.data(forType: .png) ?? pb.data(forType: .tiff)
+    }
+    /// Something to attach: files, or a picture without text (copying text from a web page can carry a picture too).
+    private func attachable(_ pb: NSPasteboard) -> Bool {
+        (!fileURLs(pb).isEmpty && onFiles != nil) || (pb.string(forType: .string) == nil && picture(pb) != nil && onPicture != nil)
+    }
+    private func attach(_ pb: NSPasteboard) -> Bool {
+        let files = fileURLs(pb)
+        if !files.isEmpty, let onFiles { onFiles(files); return true }
+        if pb.string(forType: .string) == nil, let p = picture(pb), let onPicture { onPicture(p); return true }
+        return false
+    }
+
+    /// (7.0) The text view takes files and pictures too (the text kinds it takes already stay).
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        super.acceptableDragTypes + [.fileURL, .png, .tiff]
+    }
+
+    override func paste(_ sender: Any?) {
+        if attach(NSPasteboard.general) { return }
+        super.paste(sender)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        attachable(sender.draggingPasteboard) ? .copy : super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        attachable(sender.draggingPasteboard) ? .copy : super.draggingUpdated(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        attach(sender.draggingPasteboard) || super.performDragOperation(sender)
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard window?.firstResponder === self,
               event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+              isRichText,                                  // (5.4) plain-text emails have no formatting
               let key = event.charactersIgnoringModifiers?.lowercased(), let c = controller else {
             return super.performKeyEquivalent(with: event)
         }
@@ -221,6 +273,9 @@ struct RichTextEditor: NSViewRepresentable {
     @Binding var text: String          // plain text (drafts, "anything typed?", the plain-text part)
     @Binding var rich: Data?           // RTF, or nil when there's no formatting
     let controller: RichTextController
+    var plain = false                  // (5.4) a plain-text email: no formatting at all
+    var onFiles: (([URL]) -> Void)? = nil       // (7.0) files dropped or pasted in
+    var onPicture: ((Data) -> Void)? = nil      // (7.0) a picture pasted or dropped in
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -243,8 +298,10 @@ struct RichTextEditor: NSViewRepresentable {
 
         tv.controller = controller
         controller.textView = tv
+        tv.onFiles = onFiles
+        tv.onPicture = onPicture
         tv.delegate = context.coordinator
-        tv.isRichText = true
+        tv.isRichText = !plain
         tv.importsGraphics = false
         tv.allowsUndo = true
         tv.drawsBackground = false
@@ -263,8 +320,11 @@ struct RichTextEditor: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let tv = scroll.documentView as? NSTextView else { return }
+        if let p = tv as? PilotTextView { p.onFiles = onFiles; p.onPicture = onPicture }
         // Only when the text was replaced from outside (a saved draft taking over, a template…).
         if tv.string != text { context.coordinator.load(into: tv, text: text, rich: rich) }
+        // (Plain: the compose window strips the formatting first, when you switch; this keeps pasting plain too.)
+        if tv.isRichText == plain { tv.isRichText = !plain }
     }
 
     @MainActor

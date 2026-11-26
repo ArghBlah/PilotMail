@@ -151,6 +151,55 @@ enum RawMIME {
         return p.decoded
     }
 
+    // MARK: Preview lines (6.0)
+
+    /// The preview line shown under a conversation, from an email's Content-Type headers plus the first few KB
+    /// of its body. The body is usually cut off part-way, so this forgives unfinished parts, tags and base64.
+    static func previewText(headers: Data, body: Data) -> String {
+        var h = [UInt8](headers)
+        while let last = h.last, last == 13 || last == 10 { h.removeLast() }
+        let raw = h + [13, 10, 13, 10] + [UInt8](body)
+        let root = parsePart(h.isEmpty ? [13, 10] + [UInt8](body) : raw)
+
+        // The first plain-text part, or failing that the first HTML part.
+        func find(_ p: Part, _ type: String) -> Part? {
+            if !p.children.isEmpty { return p.children.lazy.compactMap { find($0, type) }.first }
+            return p.type == type && !p.isAttachment ? p : nil
+        }
+        guard let part = find(root, "text/plain") ?? find(root, "text/html") else { return "" }
+
+        var data: Data
+        if (part.header("Content-Transfer-Encoding") ?? "").trimmingCharacters(in: .whitespaces).lowercased() == "base64" {
+            var chars = part.body.filter { ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122) || ($0 >= 48 && $0 <= 57) || $0 == 43 || $0 == 47 }
+            chars.removeLast(chars.count % 4)               // cut off mid-way: drop the unfinished group
+            data = Data(base64Encoded: Data(chars)) ?? Data()
+        } else {
+            data = part.decoded
+        }
+        var text = MIME.string(from: data, contentType: part.header("Content-Type"))
+        if part.type == "text/html" {
+            // An unfinished <style> or <head> block would otherwise show up as code.
+            for tag in ["<style", "<head", "<script"] {
+                if let r = text.range(of: tag, options: .caseInsensitive),
+                   text.range(of: "</" + String(tag.dropFirst()), options: .caseInsensitive, range: r.upperBound..<text.endIndex) == nil {
+                    text = String(text[..<r.lowerBound])
+                }
+            }
+            if let lt = text.lastIndex(of: "<"), !text[lt...].contains(">") { text = String(text[..<lt]) }
+            text = MIME.plainText(text)
+        }
+        // Your words, not the quoted message underneath.
+        var kept: [String] = []
+        for line in text.components(separatedBy: .newlines) {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix(">") { continue }
+            if t.hasSuffix("wrote:") || t.hasPrefix("-----Original Message") || t.hasPrefix("---------- Forwarded") { break }
+            kept.append(t)
+        }
+        return kept.joined(separator: " ").components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+            .joined(separator: " ").prefix(200).description
+    }
+
     // MARK: Threading
 
     /// A clean message ID: no angle brackets, no "|" (the app uses "|" to separate account and thread).

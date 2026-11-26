@@ -25,6 +25,7 @@ struct ThreadView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     header
+                    SpamBanner(conversation: conversation)
                     CalmThreadBanner(conversation: conversation, messages: messages)
                     if loading { ProgressView().frame(maxWidth: .infinity).padding() }
                     if gated && !loading {
@@ -47,7 +48,7 @@ struct ThreadView: View {
                                     registry: registry,
                                     toggle: { if expanded.contains(m.id) { expanded.remove(m.id) } else { expanded.insert(m.id) } },
                                     reply: { all in openWindow(value: ComposeDraft.reply(to: m, all: all, me: m.account)) },
-                                    forward: { openWindow(value: ComposeDraft.forward(m, me: m.account)) },
+                                    forward: { forward(m) },
                                     addTodo: { Task { await makeTodo(from: m) } },
                                     toggleUnread: { Task { await toggleUnread(m) } })
                         }
@@ -101,6 +102,9 @@ struct ThreadView: View {
         }
     }
 
+    /// The newest sender who isn't you (for Block / Always allow).
+    private var sender: String { conversation.threads.map(\.fromAddress).first { !$0.isEmpty } ?? "" }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
@@ -120,24 +124,43 @@ struct ThreadView: View {
                 HStack(spacing: 4) {
                     Group {
                         Button { calmOpen = true } label: { Image(systemName: "leaf") }
-                            .help("Calm view: the gist in plain words, what they're asking, and one tiny first step")
+                            .pilotTip("Calm view: the gist in plain words, what they're asking, and one tiny first step")
                             .disabled(messages.isEmpty)
                         Button { Task { await model.archive(conversation) } } label: { Image(systemName: "archivebox") }
-                            .help("Archive (E)")
+                            .pilotTip("Archive: out of your inbox, still searchable (E)")
                         Button { Task { await model.spam(conversation) } } label: { Image(systemName: "xmark.octagon") }
-                            .help("Report spam (!)")
+                            .pilotTip("Report spam: moves it to Spam and teaches the filters (!)")
+                        Menu { SenderRuleItems(sender: sender) } label: { Image(systemName: "hand.raised") }
+                            .menuStyle(.button)
+                            .menuIndicator(.hidden)
+                            .pilotTip("Block or always allow this sender")
+                            .disabled(sender.isEmpty)
+                        Button { MuteStore.shared.confirmMute(conversation, model: model) } label: { Image(systemName: "bell.slash") }
+                            .pilotTip("Mute: moves this conversation, and any replies to it, to Deleted Items")
                         Button { Task { await model.delete(conversation) } } label: { Image(systemName: "trash") }
-                            .help("Delete (⌫)")
+                            .pilotTip("Delete: moves it to Deleted Items (⌫)")
                         Button { Task { await model.setUnread(conversation, true) } } label: { Image(systemName: "envelope.badge") }
-                            .help("Mark as unread (U)")
+                            .pilotTip("Mark as unread (U)")
                         Button { Task { await model.moveToInbox(conversation) } } label: { Image(systemName: "tray") }
-                            .help("Move to Inbox (I)")
+                            .pilotTip("Move back to the Inbox (I)")
+                        Menu {
+                            Button("Print…") { printAll() }
+                            Button("Save as PDF…") { printAll(toPDF: true) }
+                        } label: { Image(systemName: "printer") } primaryAction: { printAll() }
+                            .menuStyle(.button)
+                            .menuIndicator(.hidden)
+                            .pilotTip("Print the conversation (⌘P). Hold the mouse down for Save as PDF")
+                            .disabled(messages.isEmpty)
                     }
                     .font(.system(size: 15, weight: .medium))
                     .imageScale(.large)
                 }
                 .pilotGlassButtons(classic: .bordered)   // Modern: Liquid Glass buttons
                 .controlSize(.large)
+                .background {
+                    // ⌘P prints the conversation.
+                    Button("") { printAll() }.keyboardShortcut("p", modifiers: .command).hidden().disabled(messages.isEmpty)
+                }
             }
             Text("\(conversation.messageCount) message\(conversation.messageCount == 1 ? "" : "s") · \(conversation.participants.joined(separator: ", "))")
                 .font(.callout).foregroundStyle(.secondary)
@@ -173,18 +196,50 @@ struct ThreadView: View {
     }
 
     /// Writes a suggested to-do from the message (or from what you highlighted in it), then lets you edit it.
+    /// (5.3) The notes are written too, while the window is open: what it's about, what they need from you,
+    /// by when, and the details worth keeping, so the to-do still makes sense weeks later.
+    /// (7.0) Forward with the attachments: they're downloaded first, then the new email opens with them.
+    private func forward(_ m: MailMessage) {
+        let d = ComposeDraft.forward(m, me: m.account)
+        guard !m.attachments.isEmpty else { openWindow(value: d); return }
+        Task {
+            let files = await model.outgoingAttachments(of: m)
+            if !files.isEmpty { Outgoing.shared.returnedAttachments[d.id] = files }
+            openWindow(value: d)
+        }
+    }
+
     private func makeTodo(from m: MailMessage) async {
         let highlighted = await registry.selectedText(in: m.id).trimmingCharacters(in: .whitespacesAndNewlines)
         var draft = TodoDraft(title: "Writing a suggestion…", conversation: conversation, message: m)
         draft.writing = true
+        let autoNotes = UserDefaults.standard.object(forKey: "autoEmailNotes") as? Bool ?? true
+        draft.writingNotes = autoNotes
+        if !highlighted.isEmpty { draft.notes = "From the email: “\(highlighted.prefix(500))”" }
         todoDraft = draft
         let text = highlighted.isEmpty ? MIME.plainText(m.html) : highlighted
+        async let notes = Self.emailNotes(for: m, on: autoNotes)
         let suggestion = await TaskWriter.suggest(text: text, subject: m.subject, sender: m.fromName, highlighted: !highlighted.isEmpty)
         if todoDraft?.id == draft.id {
             todoDraft?.title = suggestion
             todoDraft?.writing = false
-            if !highlighted.isEmpty { todoDraft?.notes = "From the email: “\(highlighted.prefix(500))”" }
         }
+        let block = await notes
+        if todoDraft?.id == draft.id {
+            todoDraft?.emailNotes = block ?? ""
+            todoDraft?.writingNotes = false
+        }
+    }
+
+    /// Prints every message in the conversation, or saves them as a PDF.
+    private func printAll(toPDF: Bool = false) {
+        let list = messages
+        Task { await MailPrinter.print(list, title: conversation.title, model: model, toPDF: toPDF) }
+    }
+
+    private static func emailNotes(for m: MailMessage, on: Bool) async -> String? {
+        guard on else { return nil }
+        return await EmailNotes.block(for: m, task: "")
     }
 }
 
@@ -202,8 +257,13 @@ struct MessageCard: View {
     let toggleUnread: () -> Void
 
     @State private var height: CGFloat = 80
-    @State private var allowRemote = UserDefaults.standard.bool(forKey: "alwaysLoadRemote")
+    @State private var loadedOnce = false
+    /// (5.4) Just the words, or the email as it was designed (Settings → Privacy sets which one you start with).
+    @State private var plain = UserDefaults.standard.bool(forKey: "plainTextView")
+    @State private var pictures = RemoteContent.shared
+    private var allowRemote: Bool { !plain && (loadedOnce || pictures.reason(for: message) != nil) }
     @State private var inlineData: [String: Data] = [:]
+    @State private var newEvent: EventPrefill?           // (7.1) Make Event
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -213,58 +273,58 @@ struct MessageCard: View {
                 actionBar
                 Divider()
             }
-            Button(action: toggle) {
-                HStack(alignment: .top) {
-                    Circle().fill(model.accountColor(message.account)).frame(width: 28, height: 28)
-                        .overlay(Text(String(message.fromName.prefix(1)).uppercased()).font(.caption.bold()).foregroundStyle(.white))
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            if message.unread {
-                                Circle().fill(Color.accentColor).frame(width: 7, height: 7).help("Unread")
-                            }
-                            Text(message.fromName).fontWeight(message.unread ? .bold : .semibold)
-                            Spacer()
-                            Text(message.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+            // (5.3) Not one big button any more, so the sender's address inside can have buttons of its own.
+            HStack(alignment: .top) {
+                Circle().fill(model.accountColor(message.account)).frame(width: 28, height: 28)
+                    .overlay(Text(String(message.fromName.prefix(1)).uppercased()).font(.caption.bold()).foregroundStyle(.white))
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        if message.unread {
+                            Circle().fill(Color.accentColor).frame(width: 7, height: 7).pilotTip("Unread")
                         }
-                        if expanded {
-                            Text("To: \(message.to)\(message.cc.isEmpty ? "" : "  Cc: \(message.cc)")")
-                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                        } else {
-                            Text(message.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
+                        Text(message.fromName).fontWeight(message.unread ? .bold : .semibold)
+                        if expanded { SenderAddress(message: message) }
+                        Spacer()
+                        Text(message.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if expanded {
+                        Text("To: \(message.to)\(message.cc.isEmpty ? "" : "  Cc: \(message.cc)")")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    } else {
+                        Text(message.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: toggle)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(named: expanded ? "Collapse" : "Expand", toggle)
             .contextMenu {
                 Button(message.unread ? "Mark This Message as Read" : "Mark This Message as Unread", action: toggleUnread)
+                Button("Copy Sender's Address") { SenderAddress.copy(MIME.address(message.from)) }
+                Button("Print This Message…") { printThis() }
+                Button("Make Event from This Email…") { newEvent = EventPrefill.from(message) }
             }
 
             if expanded {
-                if !allowRemote && message.html.range(of: "src=[\"']?https?:", options: .regularExpression) != nil {
-                    HStack {
-                        Image(systemName: "photo.badge.exclamationmark").foregroundStyle(.secondary)
-                        Text("Remote images are blocked to protect your privacy.").font(.caption).foregroundStyle(.secondary)
-                        Button("Load images") { allowRemote = true }.controlSize(.small)
-                    }
-                }
+                // (5.4) Pictures: load for this email, always from this sender or website, or not at all.
+                if !plain { RemoteImageBar(message: message, loadedOnce: $loadedOnce) }
+                LinkWarningBanner(message: message)
+                if message.mayBeInvitation { InvitationCard(message: message) }      // (7.1) Yes / Maybe / No
                 MessageWebView(messageID: message.id, html: message.html, allowRemote: allowRemote,
                                inline: inlineData,
                                highlight: model.searchResults == nil ? [] : model.highlightTerms,
+                               sender: message.from,
+                               plain: plain,
                                height: $height, registry: registry)
                     .frame(height: height)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .task(id: message.id) { await LinkGuard.shared.scan(message) }   // (5.2) scam-link check
 
                 if !message.attachments.isEmpty {
-                    HStack {
-                        ForEach(message.attachments) { a in
-                            Button { Task { await save(a) } } label: {
-                                Label("\(a.filename) (\(ByteCountFormatter.string(fromByteCount: Int64(a.size), countStyle: .file)))",
-                                      systemImage: "paperclip")
-                            }
-                            .controlSize(.small)
-                        }
+                    // (7.0) Click to preview, drag out to save, right-click for more.
+                    WrapLayout(spacing: 6) {
+                        ForEach(message.attachments) { a in AttachmentChip(attachment: a, account: message.account) }
                     }
                 }
             }
@@ -272,6 +332,7 @@ struct MessageCard: View {
         .padding(12)
         .background(.background, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(.quaternary))
+        .sheet(item: $newEvent) { EventEditor(event: nil, prefill: $0) }      // (7.1)
         .task(id: expanded) {
             if expanded && !message.inline.isEmpty && inlineData.isEmpty {
                 inlineData = await model.loadInlineImages(message)
@@ -293,30 +354,36 @@ struct MessageCard: View {
     private func actionButtons(titled: Bool) -> some View {
         HStack {
             Button { reply(false) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
-                .help("Reply")
+                .pilotTip("Reply to \(message.fromName)")
             Button { reply(true) } label: { Label("Reply All", systemImage: "arrowshape.turn.up.left.2") }
-                .help("Reply All")
+                .pilotTip("Reply to everyone on this email")
             Button(action: forward) { Label("Forward", systemImage: "arrowshape.turn.up.right") }
-                .help("Forward")
+                .pilotTip("Forward this email to someone else")
             Button(action: toggleUnread) {
                 Label(message.unread ? "Mark Read" : "Mark Unread", systemImage: message.unread ? "envelope.open" : "envelope.badge")
             }
-            .help("\(message.unread ? "Mark Read" : "Mark Unread"): changes just this message, not the whole conversation")
+            .pilotTip("\(message.unread ? "Mark Read" : "Mark Unread"): changes just this message, not the whole conversation")
+            Button { newEvent = EventPrefill.from(message) } label: { Label("Make Event", systemImage: "calendar.badge.plus") }
+                .pilotTip("Make a calendar event from this email: the date, place and people are filled in for you")
+            Button(action: printThis) { Label("Print", systemImage: "printer") }
+                .pilotTip("Print this message, or save it as a PDF from the print window")
+            Button { plain.toggle() } label: {
+                Label(plain ? "Original" : "Plain Text", systemImage: plain ? "doc.richtext" : "doc.plaintext")
+            }
+            .pilotTip(plain ? "Show this email as it was designed, with its layout and pictures"
+                            : "Show just the words of this email: no pictures, colours or layout")
             Spacer(minLength: 8)
             Button(action: addTodo) { Label("Add to-do from this email", systemImage: "checklist.checked") }
-                .help("Add to-do from this email. Tip: highlight a sentence first to turn just that request into a to-do")
+                .pilotTip("Add to-do from this email. Tip: highlight a sentence first to turn just that request into a to-do")
         }
         .labelStyle(SwitchableLabelStyle(titled: titled))
     }
 
-    private func save(_ a: AttachmentInfo) async {
-        guard let data = await model.downloadAttachment(a, account: message.account) else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = a.filename
-        if panel.runModal() == .OK, let url = panel.url {
-            do { try data.write(to: url) } catch { model.errorMessage = "Couldn't save: \(error.localizedDescription)" }
-        }
+    private func printThis() {
+        let m = message
+        Task { await MailPrinter.print([m], title: m.subject, model: model, toPDF: false) }
     }
+
 }
 
 // MARK: - The Mail Pilot action bar
@@ -341,6 +408,7 @@ struct ActionBar: View {
             Spacer()
             Button(action: addTodo) { Label("New to-do", systemImage: "plus.circle.fill") }
                 .pilotGlassButtons(prominent: true, classic: .borderedProminent)
+                .pilotTip("Make a to-do from the newest email in this conversation")
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(.bar)
@@ -356,7 +424,21 @@ struct ActionBar: View {
             .frame(minWidth: 54)
         }
         .buttonStyle(.borderless)
+        .pilotTip(Self.tips[title].map { "\($0) (\(key))" } ?? title)
     }
+
+    /// (5.3) What each button does, in a few words.
+    private static let tips: [String: String] = [
+        "Complete": "Done with this email: it leaves your inbox",
+        "Archive": "Out of your inbox, still searchable",
+        "Set Aside": "Park it in Set Aside to deal with later",
+        "Remind": "It leaves your inbox and comes back, unread, when you choose",
+        "List": "Add it to a project list",
+        "Tags": "Tag it so you can find it by topic",
+        "Folder": "File it in a folder or label",
+        "Spam": "Moves it to Spam and teaches the filters",
+        "Delete": "Moves it to Deleted Items"
+    ]
 }
 
 // MARK: - Pickers opened from the action bar / keyboard

@@ -31,6 +31,13 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
         MainActor.assumeIsolated { NSApp.keyWindow ?? NSApp.windows.first ?? NSWindow() }
     }
 
+    /// Config's permissions, plus (5.0) managing Gmail filters, for blocked and always-allowed senders.
+    /// Added here rather than in Config.swift, so your Config.swift stays as it is.
+    static let scopes: [String] = {
+        let filters = "https://www.googleapis.com/auth/gmail.settings.basic"
+        return Config.scopes.contains(filters) ? Config.scopes : Config.scopes + [filters]
+    }()
+
     /// Opens Google's sign-in page and returns tokens for whichever account the user picks.
     func signIn() async throws -> TokenResponse {
         let verifier = Self.randomString()
@@ -41,7 +48,7 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
             .init(name: "client_id", value: Config.googleClientID),
             .init(name: "redirect_uri", value: Config.redirectURI),
             .init(name: "response_type", value: "code"),
-            .init(name: "scope", value: Config.scopes.joined(separator: " ")),
+            .init(name: "scope", value: Self.scopes.joined(separator: " ")),
             .init(name: "code_challenge", value: challenge),
             .init(name: "code_challenge_method", value: "S256"),
             .init(name: "access_type", value: "offline"),

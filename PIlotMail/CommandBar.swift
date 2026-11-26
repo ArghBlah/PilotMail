@@ -307,7 +307,7 @@ struct CommandBar: View {
                 PilotFocus.shared.startBreak(long: false)
             },
         ]
-        for f in MailFilter.allCases {
+        for f in MailFilter.visible {                    // (7.5) the Screener only while it's on
             list.append(CommandItem(id: "tab|" + f.rawValue, kind: .action, title: "Show \(f.rawValue)", subtitle: "Mail",
                                     keywords: f.helpText, icon: f.icon, tint: .blue) {
                 sidebar = .mail

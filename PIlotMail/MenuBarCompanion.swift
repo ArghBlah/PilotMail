@@ -32,11 +32,27 @@ struct MenuBarLabel: View {
         if focus.isActive {
             let icon = Image(systemName: focus.phase.isBreak ? "cup.and.saucer.fill" : (focus.isRunning ? "timer" : "pause.circle"))
             Text("\(icon) \(clock(focus.remaining(at: now)))").monospacedDigit()
+        } else if let trip = TravelPlanner.shared.nextLeave(within: 30) {
+            // (6.2) Time to leave soon (or now) for something with a place.
+            let mins = Int(trip.leaveAt.timeIntervalSince(now) / 60)
+            Text("\(Image(systemName: trip.mode.icon)) \(mins <= 0 ? "Leave now" : "Leave in \(mins) min")").monospacedDigit()
         } else if let next = model.nextEvent, next.start.timeIntervalSince(now) <= 15 * 60 {
             Text("\(Image(systemName: "calendar.badge.clock")) \(short(next.title)) \(max(1, Int(next.start.timeIntervalSince(now) / 60))) min")
+        } else if showUnread, unread > 0 {
+            // (5.5) New mail, even while Pilot Mail is tucked away in the menu bar.
+            Text("\(Image(systemName: "envelope.badge")) \(unread)").monospacedDigit()
         } else {
             Image(systemName: "scope")
         }
+    }
+
+    @AppStorage("menuBarUnread") private var showUnread = true
+
+    /// Unread conversations in the unified inbox (what the Inbox badge shows).
+    private var unread: Int {
+        let included = Set(model.includedAccounts.map(\.email))
+        let held = CalmMail.shared.held          // waiting for your next mail delivery: not counted yet
+        return model.inboxThreads.filter { $0.unread && included.contains($0.account) && !held.contains($0.id) }.count
     }
 
     private func short(_ s: String) -> String { s.count > 18 ? String(s.prefix(17)) + "…" : s }
@@ -62,6 +78,14 @@ struct CompanionView: View {
             }
 
             EnergyBar(compact: true)
+
+            // (6.2) When to leave, for the next trip in the coming two hours.
+            if let trip = TravelPlanner.shared.nextLeave(within: 120) {
+                row(trip.mode.icon, .orange, "Leave at \(trip.leaveText) for \(trip.title)", "\(trip.minutes) min")
+                if let tip = trip.weatherTip {
+                    Label(tip, systemImage: "cloud.sun").font(.caption).foregroundStyle(.secondary)
+                }
+            }
 
             // Now / next
             TimelineView(.periodic(from: .now, by: 30)) { ctx in
@@ -178,6 +202,10 @@ struct CompanionView: View {
                 Spacer()
                 Button { bringUpMain() } label: { Image(systemName: "macwindow") }.help("Open Pilot Mail")
                 Button { NSApp.activate(ignoringOtherApps: true); openSettings() } label: { Image(systemName: "gearshape") }.help("Settings")
+                if BackgroundMode.shared.enabled {
+                    Button { BackgroundMode.shared.quitCompletely() } label: { Image(systemName: "power") }
+                        .help("Quit Pilot Mail Completely (it stops checking mail)")
+                }
             }
             .controlSize(.small)
         }
@@ -197,6 +225,7 @@ struct CompanionView: View {
 
     /// Brings the main window to the front, opening it if you closed it.
     private func bringUpMain() {
+        BackgroundMode.shared.cameBack()          // (5.5) back in the Dock if it was tucked away
         NSApp.activate(ignoringOtherApps: true)
         if let w = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true && $0.canBecomeMain }) {
             w.makeKeyAndOrderFront(nil)

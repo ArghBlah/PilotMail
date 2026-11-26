@@ -56,9 +56,11 @@ enum TaskWriter {
                 let session = LanguageModelSession(instructions: """
                     You write notes for a to-do that came from an email, so the person never has to reread the email.
                     Reply in exactly this format, plain text, no markdown, no bold:
-                    Summary: one or two sentences saying what the email is about and what is being asked.
+                    Summary: one or two sentences saying what the email is about and why it matters.
+                    What they need from you: one sentence naming the action and who is asking.
+                    By when: the deadline exactly as written in the email. Leave this line out if there is none.
                     Key points:
-                    - one short line per important fact: requests, deadlines, decisions, names, amounts, places
+                    - one short line per important fact: requests, decisions, names, amounts, places, things to bring or attach
                     Use 2 to 6 key points. Copy exact dates, times, numbers and names from the email. Do not invent anything.
                     """)
                 let prompt = """

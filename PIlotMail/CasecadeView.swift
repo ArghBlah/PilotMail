@@ -190,12 +190,7 @@ struct CascadeView: View {
     private var controls: some View {
         @Bindable var model = model
         return HStack(spacing: 12) {
-            Picker("View", selection: $style) {
-                Label("List", systemImage: "list.bullet").tag(CalendarStyle.list)
-                Label("Month", systemImage: "calendar").tag(CalendarStyle.month)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            PilotSegments(selection: $style, options: [(CalendarStyle.list, "List"), (CalendarStyle.month, "Month")])
             .fixedSize()
             .help("List: everything coming up, in order. Month: a traditional calendar.")
             Text(style == .list ? "Cascade" : "Month").font(.title2.bold())
@@ -498,6 +493,7 @@ struct CascadeRow: View {
                                 Text("\(event.start.formatted(date: .omitted, time: .shortened)) – \(event.end.formatted(date: .omitted, time: .shortened))")
                             }
                             if !event.location.isEmpty { Label(event.location, systemImage: "mappin").lineLimit(1) }
+                            if let trip = TravelPlanner.shared.plan(for: event), !done { LeaveLabel(plan: trip).lineLimit(1) }   // (6.2)
                             Text(event.calendarName).foregroundStyle(color)
                         }
                         .font(.caption).foregroundStyle(.secondary)

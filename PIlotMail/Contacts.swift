@@ -68,6 +68,11 @@ final class ContactBook {
         if let d = try? JSONEncoder().encode(Array(keep)) { UserDefaults.standard.set(d, forKey: key) }
     }
 
+    /// (5.1) You have written to them at least once (the spam filter never suspects these).
+    func hasWritten(to address: String) -> Bool { (people[address.lowercased()]?.sent ?? 0) > 0 }
+    /// (5.3) What Pilot Mail knows about someone (nil if nothing).
+    func contact(_ address: String) -> Contact? { people[address.lowercased()] }
+
     private func bump(_ name: String, _ address: String, sent: Bool, at: Date) {
         let a = address.lowercased().trimmingCharacters(in: .whitespaces)
         guard a.contains("@"), !a.contains("noreply"), !a.contains("no-reply"), !a.hasPrefix("notifications@") else { return }

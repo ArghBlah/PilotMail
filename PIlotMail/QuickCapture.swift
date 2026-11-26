@@ -174,12 +174,7 @@ struct QuickCaptureView: View {
             // Two short rows, so nothing can push the box wider than it is.
             HStack(spacing: 10) {
                 Text("Priority").font(.callout).foregroundStyle(.secondary).frame(width: 56, alignment: .leading)
-                Picker("", selection: $priority) {
-                    ForEach(Priority.allCases) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 200)
+                PilotSegments(selection: $priority, options: Priority.allCases.map { ($0, $0.label) }).fixedSize()
                 Spacer(minLength: 0)
                 Picker("", selection: $projectID) {
                     Text("No project").tag(String?.none)
@@ -328,7 +323,9 @@ struct CaptureSettings: View {
                     }
                 if let loginError { Text(loginError).font(.caption).foregroundStyle(.red) }
                 Text("The shortcut only works while Pilot Mail is running.").font(.caption).foregroundStyle(.secondary)
+                BackgroundSettings()
             }
+            Section("Sign-in codes") { SignInCodeSettings() }       // (6.1)
             Section("Right-click → Add to Pilot To-dos (one-time setup)") {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("1. Open the **Shortcuts** app and click **+** to make a new shortcut.")

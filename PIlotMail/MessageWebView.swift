@@ -11,6 +11,8 @@ struct MessageWebView: NSViewRepresentable {
     let allowRemote: Bool
     let inline: [String: Data]
     var highlight: [String] = []      // search words to mark in yellow
+    var sender: String = ""           // who sent it (for scam-link warnings)
+    var plain = false                 // (5.4) show just the words
     @Binding var height: CGFloat
     let registry: WebViewRegistry
 
@@ -24,6 +26,8 @@ struct MessageWebView: NSViewRepresentable {
         let config = WKWebViewConfiguration()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         config.websiteDataStore = Self.sharedStore
+        // (5.4) Remote pictures come from the copy saved on this Mac.
+        config.setURLSchemeHandler(RemoteImageCache.shared, forURLScheme: RemoteImageCache.scheme)
         let wv = PassThroughWebView(frame: .zero, configuration: config)
         wv.navigationDelegate = context.coordinator
         wv.allowsBackForwardNavigationGestures = false
@@ -57,11 +61,13 @@ struct MessageWebView: NSViewRepresentable {
         coordinator.webView = nil
     }
 
-    private var signature: String { "\(messageID)|\(allowRemote)|\(inline.count)|\(highlight.joined(separator: "\u{1F}"))" }
+    private var signature: String { "\(messageID)|\(allowRemote)|\(plain)|\(inline.count)|\(highlight.joined(separator: "\u{1F}"))" }
 
     private func load(_ wv: WKWebView, _ c: Coordinator) {
         c.loadedSignature = signature
         c.highlight = highlight
+        c.linkSource = html
+        c.sender = sender
         c.finishShowing()
         c.showing = PilotPerf.begin("Show email")
         // Hand WebKit the exact bytes and say they're UTF-8, so nothing inside the email can change that.
@@ -70,7 +76,7 @@ struct MessageWebView: NSViewRepresentable {
     }
 
     private var document: String {
-        var body = html
+        var body = plain ? PlainView.html(html) : html
         // Belt and braces: strip scripts even though JavaScript is off.
         body = body.replacingOccurrences(of: "<script[\\s\\S]*?</script>", with: "", options: [.regularExpression, .caseInsensitive])
         // The email's own charset declaration no longer applies: we've already decoded it.
@@ -78,8 +84,10 @@ struct MessageWebView: NSViewRepresentable {
         for (cid, data) in inline {
             body = body.replacingOccurrences(of: "cid:\(cid)", with: "data:image/png;base64,\(data.base64EncodedString())")
         }
-        let remote = allowRemote ? " https: http:" : ""
-        let csp = "default-src 'none'; img-src data:\(remote); style-src 'unsafe-inline'\(remote); font-src data:\(remote); form-action 'none'; frame-src 'none'; media-src 'none'; object-src 'none'"
+        if allowRemote && !plain { body = RemoteImageCache.rewrite(body) }
+        let remote = allowRemote && !plain ? " https: http:" : ""
+        let pictures = allowRemote && !plain ? " \(RemoteImageCache.scheme):" : ""
+        let csp = "default-src 'none'; img-src data:\(pictures); style-src 'unsafe-inline'\(remote); font-src data:\(remote); form-action 'none'; frame-src 'none'; media-src 'none'; object-src 'none'"
         return """
         <!doctype html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="\(csp)">
@@ -89,6 +97,7 @@ struct MessageWebView: NSViewRepresentable {
         img{max-width:100%;height:auto;}
         blockquote{border-left:3px solid #d0d0d0;margin:6px 0 6px 4px;padding-left:10px;color:#555;}
         pre{white-space:pre-wrap;}
+        .pilot-plain{white-space:pre-wrap;font:14px/1.55 -apple-system,Helvetica,sans-serif;}
         mark.pilot-hit{background:#ffe066;color:inherit;border-radius:2px;padding:0 1px;box-shadow:0 0 0 1px #f5c400;}
         </style></head><body><div id="pilot-root">\(body)</div></body></html>
         """
@@ -99,6 +108,8 @@ struct MessageWebView: NSViewRepresentable {
         weak var webView: WKWebView?
         var loadedSignature = ""
         var highlight: [String] = []
+        var linkSource = ""            // (5.2) the email's HTML and sender, for checking clicked links
+        var sender = ""
         var alive = true
         private var pending = false
         /// The last few heights reported, to spot a bounce between two sizes.
@@ -211,7 +222,8 @@ struct MessageWebView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             if action.navigationType == .linkActivated, let url = action.request.url {
-                if ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(url) }
+                // (5.2) Checked for scams first; asks before opening a dangerous one.
+                LinkGuard.shared.open(url, html: linkSource, sender: sender)
                 return .cancel
             }
             // Only the initial load of the email itself is allowed.

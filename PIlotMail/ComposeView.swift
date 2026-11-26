@@ -20,6 +20,10 @@ struct ComposeDraft: Codable, Hashable {
     var threadID: String?
     var threadAccount: String?   // replies only stay threaded when sent from the same account
     var trackReply: Bool?        // "Track the reply": add to Waiting On once sent (optional so older saved drafts still open)
+    var plainText: Bool?         // (5.4) send as plain text only; nil = your setting (optional so older drafts still open)
+
+    /// Plain text, or formatted (sent as HTML)?
+    var isPlain: Bool { plainText ?? UserDefaults.standard.bool(forKey: "composePlain") }
 
     static func new(from: String) -> ComposeDraft { ComposeDraft(from: from) }
 
@@ -76,7 +80,7 @@ struct ComposeDraft: Codable, Hashable {
 
     /// The formatted (HTML) version, or nil when you didn't use any formatting (then it goes as plain text).
     @MainActor func finalHTML(signature: String?) -> String? {
-        guard let richBody, let a = NSAttributedString(rtf: richBody, documentAttributes: nil),
+        guard !isPlain, let richBody, let a = NSAttributedString(rtf: richBody, documentAttributes: nil),
               a.string == body, RichText.hasFormatting(a) else { return nil }
         // Leading and trailing blank lines, as in the plain version.
         let ns = a.string as NSString
@@ -107,6 +111,7 @@ struct ComposeView: View {
     @State private var confirmDiscard = false
     @State private var host = HostWindow()
     @State private var richText = RichTextController()
+    @State private var dropping = false                // (7.0) files being dragged over the window
     let outgoing = Outgoing.shared
     let drafts = DraftStore.shared
 
@@ -143,9 +148,26 @@ struct ComposeView: View {
                 Divider()
             }
 
-            FormattingBar(controller: richText)
+            // (5.4) Rich text (sent as HTML) or plain text, for this message.
+            HStack(spacing: 8) {
+                if draft.isPlain {
+                    Label("Plain text: just the words, reads the same everywhere", systemImage: "doc.plaintext")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                    Spacer()
+                } else {
+                    FormattingBar(controller: richText)
+                }
+                PilotSegments(selection: Binding(get: { draft.isPlain }, set: { setPlain($0) }),
+                              options: [(false, "Rich Text"), (true, "Plain Text")])
+                    .fixedSize()
+                    .controlSize(.small)
+                    .pilotTip("Rich text keeps bold, lists and links (sent as HTML, like every mail app). Plain text is just the words")
+                    .padding(.trailing, 8)
+            }
             Divider()
-            RichTextEditor(text: $draft.body, rich: $draft.richBody, controller: richText)
+            RichTextEditor(text: $draft.body, rich: $draft.richBody, controller: richText, plain: draft.isPlain,
+                           onFiles: { addFiles($0) }, onPicture: { addPicture($0) })
                 .frame(minHeight: 200)
 
             signatureArea
@@ -184,6 +206,12 @@ struct ComposeView: View {
             }
         }
         .frame(minWidth: 560, minHeight: 560)
+        // (7.0) Drop files anywhere on the window to attach them.
+        .dropDestination(for: URL.self) { urls, _ in
+            addFiles(urls)
+            return true
+        } isTargeted: { dropping = $0 }
+        .overlay { if dropping { DropToAttachOverlay() } }
         .background(HostWindowReader { host.window = $0 })
         .navigationTitle(draft.subject.isEmpty ? "New Message" : draft.subject)
         .toolbar {
@@ -269,6 +297,31 @@ struct ComposeView: View {
         let changed = draft.to != o.to || draft.cc != o.cc || draft.bcc != o.bcc
             || draft.subject != o.subject || draft.quote != o.quote
         return typed || changed || !attachments.isEmpty
+    }
+
+    /// (5.4) Switches between formatted and plain text. Going plain asks first if there's formatting to lose.
+    private func setPlain(_ on: Bool) {
+        guard on != draft.isPlain else { return }
+        guard on else { draft.plainText = false; return }
+        let formatted = draft.richBody.flatMap { NSAttributedString(rtf: $0, documentAttributes: nil) }
+            .map { RichText.hasFormatting($0) } ?? false
+        guard formatted else {
+            richText.clearAllFormatting()
+            draft.plainText = true
+            return
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            let alert = NSAlert()
+            alert.messageText = "Switch to plain text?"
+            alert.informativeText = "Bold, italics and underlining are removed, and links become plain words (a link's web address is only kept if it's written out in the text)."
+            alert.addButton(withTitle: "Switch to Plain Text")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertFirstButtonReturn {
+                richText.clearAllFormatting()
+                draft.plainText = true
+            }
+        }
     }
 
     private func saveDraft() {
@@ -370,12 +423,16 @@ struct ComposeView: View {
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK else { return }
-        for url in panel.urls {
-            if let data = try? Data(contentsOf: url) {
-                if data.count > 20_000_000 { model.errorMessage = "\(url.lastPathComponent) is too big to attach (limit about 20 MB)."; continue }
-                attachments.append(.init(filename: url.lastPathComponent, data: data))
-            }
-        }
+        addFiles(panel.urls)
+    }
+
+    /// (7.0) From the Attach button, a drop, or ⌘V.
+    private func addFiles(_ urls: [URL]) {
+        attachments += AttachmentFiles.outgoing(from: urls, model: model)
+    }
+
+    private func addPicture(_ data: Data) {
+        if let a = AttachmentFiles.picture(data) { attachments.append(a) }
     }
 
     /// - Parameter at: a chosen time (Send Later), or nil for Send (which uses the delay from Settings, if any).

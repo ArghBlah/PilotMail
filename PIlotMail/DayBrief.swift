@@ -141,7 +141,6 @@ struct DayBriefCard: View {
     @State private var byAI = false
     @State private var working = false
 
-    private var cacheKey: String { "brief|\(kind.rawValue)|\(DayRhythm.dayKey(day))" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -173,21 +172,41 @@ struct DayBriefCard: View {
     }
 
     private func make(fresh: Bool) async {
-        // Reuse today's briefing if it was written in the last hour, so reopening the check-in is instant.
-        if !fresh, let saved = UserDefaults.standard.dictionary(forKey: cacheKey),
-           let t = saved["text"] as? String, let at = saved["at"] as? Date, Date().timeIntervalSince(at) < 3600 {
-            text = t
-            byAI = saved["ai"] as? Bool ?? false
+        // Written before the check-in opened (5.5), or in the last hour: shown straight away.
+        if !fresh, let saved = DayBriefCache.saved(kind, day: day) {
+            text = saved.text
+            byAI = saved.ai
             return
         }
         working = true
         defer { working = false }
+        let made = await DayBriefCache.make(kind, day: day, model: model)
+        text = made.text
+        byAI = made.ai
+    }
+}
+
+// MARK: - Writing the briefing ahead of time (5.5)
+
+/// The briefing is written a few minutes before a check-in is due (and the check-in waits for it),
+/// so it's already there when the window opens instead of you waiting for it.
+enum DayBriefCache {
+    static func key(_ kind: BriefKind, _ day: Date) -> String { "brief|\(kind.rawValue)|\(DayRhythm.dayKey(day))" }
+
+    /// A briefing written in the last hour.
+    static func saved(_ kind: BriefKind, day: Date) -> (text: String, ai: Bool)? {
+        guard let saved = UserDefaults.standard.dictionary(forKey: key(kind, day)),
+              let t = saved["text"] as? String, !t.isEmpty,
+              let at = saved["at"] as? Date, Date().timeIntervalSince(at) < 3600 else { return nil }
+        return (t, saved["ai"] as? Bool ?? false)
+    }
+
+    /// Writes it (Apple Intelligence, or the plain version) and saves it.
+    @MainActor static func make(_ kind: BriefKind, day: Date, model: AppModel) async -> (text: String, ai: Bool) {
         let (facts, plain) = model.briefFacts(kind: kind, day: day)
-        if let ai = await TaskWriter.dayBrief(kind: kind, facts: facts) {
-            text = ai; byAI = true
-        } else {
-            text = plain; byAI = false
-        }
-        UserDefaults.standard.set(["text": text ?? "", "at": Date(), "ai": byAI], forKey: cacheKey)
+        let out: (text: String, ai: Bool)
+        if let ai = await TaskWriter.dayBrief(kind: kind, facts: facts) { out = (ai, true) } else { out = (plain, false) }
+        UserDefaults.standard.set(["text": out.text, "at": Date(), "ai": out.ai], forKey: key(kind, day))
+        return out
     }
 }
