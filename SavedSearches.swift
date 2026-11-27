@@ -183,3 +183,37 @@ struct SavedSearchRows: View {
         }
     }
 }
+
+// MARK: - Show All Emails from This Sender (7.7)
+
+extension AppModel {
+    /// Right-click a sender → Show All Emails from …: makes a saved search for them (in the sidebar, under
+    /// your saved searches) and opens it straight away. Right-click the saved search to rename or remove it.
+    func showAllFrom(address: String, name: String) {
+        let a = MIME.address(address).lowercased()
+        guard !a.isEmpty else { return }
+        let query = "from:\(a)"
+        let store = SavedSearches.shared
+        let clean = name.trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
+        store.add(name: "From \(clean.isEmpty || clean.contains("@") ? a : clean)", query: query)
+        guard let s = store.matching(query) else { return }
+        showMailRequest += 1
+        Task { await runSaved(s) }
+    }
+}
+
+/// "Show All Emails from Anna" for a right-click menu.
+struct ShowAllFromItem: View {
+    @Environment(AppModel.self) private var model
+    let address: String
+    let name: String
+
+    var body: some View {
+        if !address.isEmpty {
+            let clean = name.trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
+            Button("Show All Emails from \(clean.isEmpty ? address : clean)") {
+                model.showAllFrom(address: address, name: name)
+            }
+        }
+    }
+}

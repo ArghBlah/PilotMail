@@ -23,15 +23,16 @@ struct ThreadView: View {
         let gated = calm.isHard(conversation) && !revealed
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    header
-                    SpamBanner(conversation: conversation)
-                    CalmThreadBanner(conversation: conversation, messages: messages)
-                    if loading { ProgressView().frame(maxWidth: .infinity).padding() }
-                    if gated && !loading {
-                        CalmGate(openCalm: { calmOpen = true }, showOriginal: { revealed = true })
-                    } else {
-                        if heavy && !calm.isHard(conversation) {
+                // (7.7) The emails fill the whole column: no boxes, a thin line between them.
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        header
+                        SpamBanner(conversation: conversation)
+                        CalmThreadBanner(conversation: conversation, messages: messages)
+                        if loading { ProgressView().frame(maxWidth: .infinity).padding() }
+                        if gated && !loading {
+                            CalmGate(openCalm: { calmOpen = true }, showOriginal: { revealed = true })
+                        } else if heavy && !calm.isHard(conversation) {
                             HStack(spacing: 8) {
                                 Image(systemName: "leaf").foregroundStyle(.green)
                                 Text("This one might feel heavy. Calm view can read it for you first.")
@@ -42,21 +43,28 @@ struct ThreadView: View {
                             .padding(.horizontal, 10).padding(.vertical, 6)
                             .background(Color.green.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
                         }
+                    }
+                    .padding(.horizontal, MessageCard.inset)
+                    .padding(.top, 16)
+                    .padding(.bottom, 8)
+                    if !(gated && !loading) {
                         ForEach(messages) { m in
-                        MessageCard(message: m,
-                                    expanded: expanded.contains(m.id),
-                                    registry: registry,
-                                    toggle: { if expanded.contains(m.id) { expanded.remove(m.id) } else { expanded.insert(m.id) } },
-                                    reply: { all in openWindow(value: ComposeDraft.reply(to: m, all: all, me: m.account)) },
-                                    forward: { forward(m) },
-                                    addTodo: { Task { await makeTodo(from: m) } },
-                                    toggleUnread: { Task { await toggleUnread(m) } })
+                            Divider()
+                            MessageCard(message: m,
+                                        expanded: expanded.contains(m.id),
+                                        registry: registry,
+                                        toggle: { if expanded.contains(m.id) { expanded.remove(m.id) } else { expanded.insert(m.id) } },
+                                        reply: { all in openWindow(value: ComposeDraft.reply(to: m, all: all, me: m.account)) },
+                                        forward: { forward(m) },
+                                        addTodo: { Task { await makeTodo(from: m) } },
+                                        toggleUnread: { Task { await toggleUnread(m) } })
                         }
                     }
                 }
-                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .themedBackground()
+            // A plain page, the same white as the emails themselves in light mode, so nothing looks boxed in.
+            .background(Color(nsColor: .textBackgroundColor))
             Divider()
             ActionBar(conversation: conversation, sheet: $sheet,
                       addTodo: { if let last = messages.last { Task { await makeTodo(from: last) } } })
@@ -246,6 +254,9 @@ struct ThreadView: View {
 // MARK: - One message
 
 struct MessageCard: View {
+    /// (7.7) How far the words sit from the column's edges (the header, the sender and the email's text).
+    static let inset: CGFloat = 20
+
     @Environment(AppModel.self) private var model
     let message: MailMessage
     let expanded: Bool
@@ -270,8 +281,8 @@ struct MessageCard: View {
             // Reply, forward and the rest sit at the top of an open email (4.4.2), so you don't have to
             // scroll past a long message to answer it.
             if expanded {
-                actionBar
-                Divider()
+                actionBar.padding(.horizontal, Self.inset)
+                Divider().padding(.horizontal, Self.inset)
             }
             // (5.3) Not one big button any more, so the sender's address inside can have buttons of its own.
             HStack(alignment: .top) {
@@ -295,12 +306,15 @@ struct MessageCard: View {
                     }
                 }
             }
+            .padding(.horizontal, Self.inset)
             .contentShape(Rectangle())
             .onTapGesture(perform: toggle)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction(named: expanded ? "Collapse" : "Expand", toggle)
             .contextMenu {
                 Button(message.unread ? "Mark This Message as Read" : "Mark This Message as Unread", action: toggleUnread)
+                ShowAllFromItem(address: MIME.address(message.from), name: message.fromName)    // (7.7)
+                Divider()
                 Button("Copy Sender's Address") { SenderAddress.copy(MIME.address(message.from)) }
                 Button("Print This Message…") { printThis() }
                 Button("Make Event from This Email…") { newEvent = EventPrefill.from(message) }
@@ -308,9 +322,14 @@ struct MessageCard: View {
 
             if expanded {
                 // (5.4) Pictures: load for this email, always from this sender or website, or not at all.
-                if !plain { RemoteImageBar(message: message, loadedOnce: $loadedOnce) }
-                LinkWarningBanner(message: message)
-                if message.mayBeInvitation { InvitationCard(message: message) }      // (7.1) Yes / Maybe / No
+                Group {
+                    if !plain { RemoteImageBar(message: message, loadedOnce: $loadedOnce) }
+                    LinkWarningBanner(message: message)
+                    if message.mayBeInvitation { InvitationCard(message: message) }      // (7.1) Yes / Maybe / No
+                }
+                .padding(.horizontal, Self.inset)
+                // (7.7) The email itself runs edge to edge; its words line up with the sender above
+                // (the same inset is built into the page, in MessageWebView).
                 MessageWebView(messageID: message.id, html: message.html, allowRemote: allowRemote,
                                inline: inlineData,
                                highlight: model.searchResults == nil ? [] : model.highlightTerms,
@@ -318,7 +337,6 @@ struct MessageCard: View {
                                plain: plain,
                                height: $height, registry: registry)
                     .frame(height: height)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
                     .task(id: message.id) { await LinkGuard.shared.scan(message) }   // (5.2) scam-link check
 
                 if !message.attachments.isEmpty {
@@ -326,12 +344,12 @@ struct MessageCard: View {
                     WrapLayout(spacing: 6) {
                         ForEach(message.attachments) { a in AttachmentChip(attachment: a, account: message.account) }
                     }
+                    .padding(.horizontal, Self.inset)
                 }
             }
         }
-        .padding(12)
-        .background(.background, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.quaternary))
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .sheet(item: $newEvent) { EventEditor(event: nil, prefill: $0) }      // (7.1)
         .task(id: expanded) {
             if expanded && !message.inline.isEmpty && inlineData.isEmpty {

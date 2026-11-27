@@ -93,7 +93,7 @@ struct MessageWebView: NSViewRepresentable {
         <meta http-equiv="Content-Security-Policy" content="\(csp)">
         <style>
         html,body{margin:0;padding:0;background:#fff;color:#1b1b1b;font:14px/1.45 -apple-system,Helvetica,sans-serif;}
-        #pilot-root{padding:4px 2px 8px;overflow-wrap:anywhere;}
+        #pilot-root{padding:6px 20px 10px;overflow-wrap:anywhere;}   /* (7.7) 20: the same inset as the sender line above */
         img{max-width:100%;height:auto;}
         blockquote{border-left:3px solid #d0d0d0;margin:6px 0 6px 4px;padding-left:10px;color:#555;}
         pre{white-space:pre-wrap;}

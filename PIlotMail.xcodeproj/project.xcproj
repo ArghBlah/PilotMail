@@ -54,6 +54,7 @@
           "target": "PilotPhone",
           "inclusions": [
             "Account.swift",
+            "AppIcon.icon",
             "CalendarAPI.swift",
             "Config.swift",
             "GmailAPI.swift",

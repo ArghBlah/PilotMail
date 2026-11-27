@@ -100,6 +100,12 @@ struct CascadeView: View {
         }
         .sheet(item: $editing) { EventEditor(event: $0) }
         .sheet(isPresented: $creating) { EventEditor(event: nil) }
+        // (7.7) ⌘N on the Calendar page.
+        .onChange(of: model.newEventRequest, initial: true) {
+            guard model.newEventRequest else { return }
+            model.newEventRequest = false
+            creating = true
+        }
         .sheet(item: $todoDraft) { TodoEditor(draft: $0) }
         .sheet(item: $routineDraft) { RoutineEditor(routine: $0) }
         .sheet(item: $blockRequest) { BlockTimeSheet(todo: $0.todo, day: $0.day, model: model) }

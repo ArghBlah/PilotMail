@@ -119,6 +119,8 @@ final class AppModel {
     @ObservationIgnored var mailSelection: Set<String> = []   // conversations open in Mail (for the command bar)
     var commandBarOpen = false        // while it's open, single-letter mail shortcuts are off
     var newTodoRequest = false        // the command bar asked the To-dos page to open its New to-do window
+    var newEventRequest = false       // (7.7) ⌘N on the Calendar page: open a new event
+    var showMailRequest = 0           // (7.7) go to Mail (Show All Emails from This Sender)
     var pendingNewTodo: String?                         // a conversation swiped "To-do": its view opens the new to-do window
     /// Set right after adding an account, to ask how much mail to download.
     var askDownloadFor: String?

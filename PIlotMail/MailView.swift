@@ -499,6 +499,12 @@ struct RowMenu: View {
         Button("Tags…") { selection = Set(targets.map(\.id)); sheet = .tags }
         Button("Move to folder…") { selection = Set(targets.map(\.id)); sheet = .folder }
         Divider()
+        // (7.7) Every email from whoever wrote this (a saved search, opened straight away).
+        if !conversation.latest.fromAddress.isEmpty {
+            ShowAllFromItem(address: conversation.latest.fromAddress,
+                            name: conversation.latest.lastFromMe ? "" : conversation.latest.from)
+            Divider()
+        }
         CalmRowMenu(conversation: conversation)
         ReceiptMenuItems(conversation: conversation)          // (7.2)
         ScreenerMenuItems(conversation: conversation)         // (7.5)

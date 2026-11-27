@@ -169,6 +169,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: model.focusConversation) { if model.focusConversation != nil { sidebar = .mail } }
+        .onChange(of: model.showMailRequest) { sidebar = .mail }          // (7.7)
         .onChange(of: routines.showPage) { if routines.showPage { sidebar = .routines; routines.showPage = false } }
         .onChange(of: sidebar) {
             if case .folder = current {} else { model.closeFolder() }
@@ -189,7 +190,7 @@ struct ContentView: View {
                 Button("") { Task { await model.refresh() } }.keyboardShortcut("r", modifiers: [.command, .shift])
                 Button("") { model.clearCompleted() }.keyboardShortcut("k", modifiers: [.command, .option])
                     .disabled(model.completedToClear == 0)
-                Button("") { newMessage() }.keyboardShortcut("n", modifiers: .command)
+                Button("") { newItem() }.keyboardShortcut("n", modifiers: .command)     // (7.7) depends on the page
             }
             .opacity(0)
             .allowsHitTesting(false)
@@ -272,6 +273,15 @@ struct ContentView: View {
 
     private func toggleFocus() {
         PilotFocus.shared.isOpen ? PilotFocus.shared.close() : PilotFocus.shared.open(current == .mail ? .email : .todo)
+    }
+
+    /// (7.7) ⌘N: a new to-do on the To-dos pages, a new event on the Calendar, otherwise a new email.
+    private func newItem() {
+        switch current.area {
+        case .todos: model.newTodoRequest = true
+        case .calendar: model.newEventRequest = true
+        default: newMessage()
+        }
     }
 
     private func newMessage() {
