@@ -195,6 +195,16 @@ final class PhoneTodos {
         schedule(t)
     }
 
+    /// (4.3) A new tag, or the one you already have with that name. It syncs to your Mac like any change.
+    @discardableResult
+    func createTag(_ name: String) -> PilotTag {
+        if let existing = tags.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { return existing }
+        let t = PilotTag(name: name, colorHex: pilotPalette[(tags.count + 3) % pilotPalette.count])
+        context.insert(t)
+        save()
+        return t
+    }
+
     func toggleDone(_ t: TodoItem) {
         t.done.toggle()
         t.doneAt = t.done ? Date() : nil

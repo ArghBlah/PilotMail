@@ -214,8 +214,8 @@ struct ComposeView: View {
             return true
         } isTargeted: { dropping = $0 }
         .overlay { if dropping { DropToAttachOverlay() } }
-        .background(HostWindowReader { host.window = $0 })
-        .navigationTitle(draft.subject.isEmpty ? "New Message" : draft.subject)
+        .background(HostWindowReader { host.window = $0; Self.widen($0) })      // (7.9) room for every button
+        .navigationTitle(windowTitle)                 // (7.9) short, so it leaves the toolbar room
         .toolbar {
             ToolbarItem {
                 Button { confirmDiscard = true } label: { Label("Discard", systemImage: "trash") }
@@ -335,6 +335,30 @@ struct ComposeView: View {
             when = "Sends now"
         }
         return first + when + " (⌘Return)"
+    }
+
+    // MARK: Window size and title (7.9)
+
+    /// Wide enough that Send, Send & Archive and the rest all show, instead of folding into ».
+    static let comfortableWidth: CGFloat = 1000
+
+    /// A writing window that opens narrower than that (macOS remembers sizes) is widened once, as it opens.
+    /// You can still make it narrower yourself afterwards.
+    private static func widen(_ window: NSWindow?) {
+        guard let window, window.frame.width < comfortableWidth else { return }
+        let room = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? window.frame
+        var f = window.frame
+        f.size.width = min(comfortableWidth, room.width)
+        if f.maxX > room.maxX { f.origin.x = max(room.minX, room.maxX - f.width) }
+        window.setFrame(f, display: true)
+    }
+
+    /// "Reply to Anna", "Forward", "New Message": short, because a long subject in the title bar
+    /// pushed the buttons into the » menu. The subject is right there in the window anyway.
+    private var windowTitle: String {
+        let kind = draft.subject.lowercased().hasPrefix("fwd:") ? "Forward" : (isReply ? "Reply" : "New Message")
+        let first = Templates.firstName(Templates.recipientName(draft.to))
+        return first == "there" || kind == "Forward" ? kind : "\(kind) to \(first)"
     }
 
     /// An empty message gets the whole template (and its subject, if the subject is still empty).

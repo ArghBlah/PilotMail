@@ -19,7 +19,8 @@ enum SettingsPages {
             SettingsPage(id: "accounts", title: "Accounts", icon: "person.crop.circle", parts: ["Accounts"]),
             SettingsPage(id: "inbox", title: "Inbox", icon: "tray", parts: ["Calm Mail", "Swipes"]),
             SettingsPage(id: "writing", title: "Writing", icon: "square.and.pencil", parts: ["Compose", "Templates"]),     // (7.8)
-            SettingsPage(id: "safety", title: "Safety & Privacy", icon: "hand.raised", parts: ["Privacy", "Blocked & Allowed"])
+            SettingsPage(id: "safety", title: "Safety & Privacy", icon: "hand.raised", parts: ["Privacy", "Blocked & Allowed"]),
+            SettingsPage(id: "keyboard", title: "Keyboard", icon: "keyboard", parts: ["Keyboard"])          // (7.9)
         ]),
         ("Your time", [
             SettingsPage(id: "day", title: "Your Day", icon: "sun.horizon", parts: ["Day", "Focus", "Quiet Times"]),
@@ -95,6 +96,7 @@ private struct SettingsDetail: View {
         case "Swipes": SwipeSettingsView()
         case "Compose": ComposeSettings()
         case "Templates": TemplatesSettings()                    // (7.8)
+        case "Keyboard": KeyboardSettings()                      // (7.9)
         case "Privacy": PrivacySettings()
         case "Blocked & Allowed": SenderRulesSettings()
         case "Day": DaySettings()

@@ -170,6 +170,8 @@ struct ContentView: View {
         }
         .onChange(of: model.focusConversation) { if model.focusConversation != nil { sidebar = .mail } }
         .onChange(of: model.showMailRequest) { sidebar = .mail }          // (7.7)
+        .onChange(of: MailKeys.shared.searchRequest) { searchOpen = true }    // (7.9) the / key
+        .sheet(isPresented: Bindable(MailKeys.shared).showSheet) { MailKeysSheet() }   // (7.9) ? and ⌘/
         .onChange(of: routines.showPage) { if routines.showPage { sidebar = .routines; routines.showPage = false } }
         .onChange(of: sidebar) {
             if case .folder = current {} else { model.closeFolder() }
@@ -191,6 +193,7 @@ struct ContentView: View {
                 Button("") { model.clearCompleted() }.keyboardShortcut("k", modifiers: [.command, .option])
                     .disabled(model.completedToClear == 0)
                 Button("") { newItem() }.keyboardShortcut("n", modifiers: .command)     // (7.7) depends on the page
+                Button("") { MailKeys.shared.showSheet = true }.keyboardShortcut("/", modifiers: .command)   // (7.9) the shortcuts list
             }
             .opacity(0)
             .allowsHitTesting(false)
@@ -405,6 +408,7 @@ struct Sidebar: View {
     @Environment(AppModel.self) private var model
     @Binding var selection: SidebarItem?
     @State private var newProject = ""
+    @State private var newTag = ""                 // (7.9)
     @AppStorage("expandedFolderAccounts") private var expandedRaw = ""
     @State private var showAddIMAP = false
 
@@ -412,48 +416,7 @@ struct Sidebar: View {
     var body: some View {
         @Bindable var model = model
         List {
-            Section("Projects") {
-                ForEach(model.projects.filter { !$0.archived }) { p in
-                    row(.project(p.id)) {
-                        Label { Text(p.name) } icon: { Image(systemName: "folder.fill").foregroundStyle(Color(hex: p.colorHex)) }
-                            .badge(model.liveTodos.filter { !$0.done && $0.projectID == p.id }.count)
-                    }
-                    .contextMenu { Button("Delete project", role: .destructive) { model.deleteProject(p) } }
-                }
-                TextField("New project…", text: $newProject)
-                    .textFieldStyle(.plain)
-                    .onSubmit {
-                        let n = newProject.trimmingCharacters(in: .whitespaces)
-                        if !n.isEmpty { model.createProject(n, colorHex: pilotPalette[model.projects.count % pilotPalette.count]) }
-                        newProject = ""
-                    }
-            }
-
-            if !model.tags.isEmpty {
-                Section("Tags") {
-                    ForEach(model.tags) { t in
-                        row(.tag(t.id)) {
-                            Label { Text(t.name) } icon: { Image(systemName: "tag.fill").foregroundStyle(Color(hex: t.colorHex)) }
-                        }
-                    }
-                }
-            }
-
-            // Drafts (4.6): messages you started and haven't sent. Only shows when there are some.
-            if !DraftStore.shared.drafts.isEmpty {
-                Section("Drafts (\(DraftStore.shared.drafts.count))") {
-                    DraftRows()
-                }
-            }
-
-            // Saved searches (4.5): only once you've saved one.
-            if !SavedSearches.shared.all.isEmpty {
-                Section("Saved Searches") {
-                    SavedSearchRows(selection: $selection)
-                }
-            }
-
-            // Folders: Inbox / Sent / Deleted Items for every account at once, then one row per account.
+            // Folders (at the top since 7.8): Inbox / Sent / Deleted Items for every account at once, then one row per account.
             Section("Folders") {
                 let inboxOn = selection == .mail && model.mailFilter == .inbox && model.searchResults == nil
                 Button {
@@ -514,6 +477,53 @@ struct Sidebar: View {
                             .padding(.leading, 18)
                         }
                     }
+                }
+            }
+
+            Section("Projects") {
+                ForEach(model.projects.filter { !$0.archived }) { p in
+                    row(.project(p.id)) {
+                        Label { Text(p.name) } icon: { Image(systemName: "folder.fill").foregroundStyle(Color(hex: p.colorHex)) }
+                            .badge(model.liveTodos.filter { !$0.done && $0.projectID == p.id }.count)
+                    }
+                    .contextMenu { Button("Delete project", role: .destructive) { model.deleteProject(p) } }
+                }
+                TextField("New project…", text: $newProject)
+                    .textFieldStyle(.plain)
+                    .onSubmit {
+                        let n = newProject.trimmingCharacters(in: .whitespaces)
+                        if !n.isEmpty { model.createProject(n, colorHex: pilotPalette[model.projects.count % pilotPalette.count]) }
+                        newProject = ""
+                    }
+            }
+
+            // (7.9) Always here, with a box to make a new tag on the spot, like Projects.
+            Section("Tags") {
+                ForEach(model.tags) { t in
+                    row(.tag(t.id)) {
+                        Label { Text(t.name) } icon: { Image(systemName: "tag.fill").foregroundStyle(Color(hex: t.colorHex)) }
+                    }
+                }
+                TextField("New tag…", text: $newTag)
+                    .textFieldStyle(.plain)
+                    .onSubmit {
+                        let n = newTag.trimmingCharacters(in: .whitespaces)
+                        if !n.isEmpty { model.createTag(n, colorHex: pilotPalette[(model.tags.count + 3) % pilotPalette.count]) }
+                        newTag = ""
+                    }
+            }
+
+            // Drafts (4.6): messages you started and haven't sent. Only shows when there are some.
+            if !DraftStore.shared.drafts.isEmpty {
+                Section("Drafts (\(DraftStore.shared.drafts.count))") {
+                    DraftRows()
+                }
+            }
+
+            // Saved searches (4.5): only once you've saved one.
+            if !SavedSearches.shared.all.isEmpty {
+                Section("Saved Searches") {
+                    SavedSearchRows(selection: $selection)
                 }
             }
 

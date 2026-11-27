@@ -112,7 +112,7 @@ struct TodoEditor: View {
                 }
             }
             Section("Tags") {
-                TagToggles(selected: $tagIDs)
+                TagToggles(selected: $tagIDs, canCreate: false)      // the box below makes new ones
                 HStack {
                     Menu {
                         ForEach(pilotPalette, id: \.self) { hex in Button(colorName(hex)) { newTagColor = hex } }
@@ -354,9 +354,14 @@ struct OptionalDateRow: View {
 struct TagToggles: View {
     @Environment(AppModel.self) private var model
     @Binding var selected: [String]
+    /// (7.9) A "New tag" chip at the end makes one on the spot (and ticks it). Off where there's already a box for it.
+    var canCreate = true
+    @State private var adding = false
+    @State private var name = ""
+    @FocusState private var nameFocused: Bool
 
     var body: some View {
-        if model.tags.isEmpty {
+        if model.tags.isEmpty && !canCreate {
             Text("No tags yet. Type one below and press Return.").font(.caption).foregroundStyle(.secondary)
         } else {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), alignment: .leading)], alignment: .leading, spacing: 6) {
@@ -373,8 +378,45 @@ struct TagToggles: View {
                     }
                     .buttonStyle(.plain)
                 }
+                if canCreate { newTagChip }
             }
         }
+    }
+
+    @ViewBuilder private var newTagChip: some View {
+        if adding {
+            TextField("Tag name", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .font(.caption)
+                .frame(width: 110)
+                .focused($nameFocused)
+                .onSubmit(create)
+                .onExitCommand { adding = false; name = "" }      // Esc: never mind
+                .onChange(of: nameFocused) { _, now in if !now { create() } }
+        } else {
+            Button {
+                adding = true
+                DispatchQueue.main.async { nameFocused = true }
+            } label: {
+                Label("New tag", systemImage: "plus")
+                    .font(.caption)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(.quaternary, in: Capsule())
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Make a new tag and add it here")
+        }
+    }
+
+    /// Makes the tag (or finds one with that name already) and ticks it.
+    private func create() {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        name = ""
+        adding = false
+        guard !n.isEmpty else { return }
+        let t = model.createTag(n, colorHex: pilotPalette[(model.tags.count + 3) % pilotPalette.count])
+        if !selected.contains(t.id) { selected.append(t.id) }
     }
 }
 

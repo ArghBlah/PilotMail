@@ -431,12 +431,10 @@ struct PhoneTodoEditor: View {
                         Text("None").tag(String?.none)
                         ForEach(store.openProjects) { p in Text(p.name).tag(String?.some(p.id)) }
                     }
-                    if !store.tags.isEmpty {
-                        NavigationLink {
-                            PhoneTagPicker(selected: $form.tagIDs)
-                        } label: {
-                            LabeledContent("Tags", value: form.tagIDs.compactMap { store.tag($0)?.name }.joined(separator: ", ").ifEmpty("None"))
-                        }
+                    NavigationLink {
+                        PhoneTagPicker(selected: $form.tagIDs)
+                    } label: {
+                        LabeledContent("Tags", value: form.tagIDs.compactMap { store.tag($0)?.name }.joined(separator: ", ").ifEmpty("None"))
                     }
                 }
 
@@ -592,25 +590,56 @@ struct PhoneTodoEditor: View {
     }
 }
 
-/// Choosing tags for a to-do.
+/// Choosing tags for a to-do. (4.3) Or making a new one, which goes to your Mac with the next sync.
 struct PhoneTagPicker: View {
     @Binding var selected: [String]
     @State private var store = PhoneTodos.shared
+    @State private var newName = ""
+    @FocusState private var typing: Bool
 
     var body: some View {
-        List(store.tags) { tag in
-            Button {
-                if selected.contains(tag.id) { selected.removeAll { $0 == tag.id } } else { selected.append(tag.id) }
-            } label: {
+        List {
+            Section {
                 HStack {
-                    Circle().fill(Color(hex: tag.colorHex)).frame(width: 10, height: 10)
-                    Text(tag.name).foregroundStyle(Color.primary)
-                    Spacer()
-                    if selected.contains(tag.id) { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                    Image(systemName: "plus.circle.fill").foregroundStyle(Color.accentColor)
+                    TextField("New tag", text: $newName)
+                        .focused($typing)
+                        .submitLabel(.done)
+                        .onSubmit(create)
+                    if !newName.trimmingCharacters(in: .whitespaces).isEmpty {
+                        Button("Add", action: create)
+                    }
+                }
+            } footer: {
+                if store.tags.isEmpty { Text("No tags yet. Type a name and tap Add. It's ticked for this to-do, and your Mac gets it too.") }
+            }
+            if !store.tags.isEmpty {
+                Section {
+                    ForEach(store.tags) { tag in
+                        Button {
+                            if selected.contains(tag.id) { selected.removeAll { $0 == tag.id } } else { selected.append(tag.id) }
+                        } label: {
+                            HStack {
+                                Circle().fill(Color(hex: tag.colorHex)).frame(width: 10, height: 10)
+                                Text(tag.name).foregroundStyle(Color.primary)
+                                Spacer()
+                                if selected.contains(tag.id) { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                            }
+                        }
+                    }
                 }
             }
         }
         .navigationTitle("Tags")
+    }
+
+    private func create() {
+        let n = newName.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty else { return }
+        let t = store.createTag(n)
+        if !selected.contains(t.id) { selected.append(t.id) }
+        newName = ""
+        typing = false
     }
 }
 

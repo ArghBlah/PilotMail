@@ -8,6 +8,7 @@ enum ActionSheet: Identifiable {
 
 struct MailView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow       // (7.9) ⇧R, ⇧A, ⇧F and C
     @State private var selection: Set<String> = []
     @State private var sheet: ActionSheet?
     @State private var showTodosPopover = false
@@ -112,6 +113,15 @@ struct MailView: View {
         .onAppear(perform: takeFocus)
         .onChange(of: model.focusConversation) { takeFocus() }
         .onChange(of: selection, initial: true) { model.mailSelection = selection }
+        // (7.9) Keys pressed while you're reading an email: the email has the keyboard then, not the list.
+        .background(HostWindowReader { MailKeys.shared.mailWindow = $0 })
+        .onAppear { MailKeys.shared.mailOnScreen = true; MailKeys.shared.install() }
+        .onDisappear { MailKeys.shared.mailOnScreen = false }
+        .onChange(of: MailKeys.shared.pressed) { _, press in
+            guard let press else { return }
+            MailKeyActions(model: model, all: model.mailSections().flatMap(\.items), selection: $selection,
+                           sheet: $sheet, openWindow: openWindow).perform(press.key)
+        }
     }
 
     @ViewBuilder private func todoPanel(_ selected: [Conversation]) -> some View {
@@ -134,6 +144,7 @@ struct MailView: View {
 
 struct MailList: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow       // (7.9)
     @AppStorage(PilotLook.key) private var classic = false
     let sections: [ConversationSection]
     @Binding var selection: Set<String>
@@ -217,6 +228,7 @@ struct MailList: View {
                     emptyTab
                 }
             } else {
+                ScrollViewReader { proxy in
                 List(selection: $selection) {
                     ForEach(sections) { s in
                         Section {
@@ -239,6 +251,13 @@ struct MailList: View {
                 // Archived or completed rows slide away and the rest close the gap (Modern).
                 .pilotAnimation(sections.flatMap { $0.items.map(\.id) })
                 .onKeyPress(phases: .down) { press in handleKey(press) }
+                // (7.9) J and K keep the conversation they move to in view.
+                .onChange(of: MailKeys.shared.scrollTarget) { _, id in
+                    guard let id else { return }
+                    withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id) }
+                    MailKeys.shared.scrollTarget = nil
+                }
+                }
             }
         }
     }
@@ -307,50 +326,24 @@ struct MailList: View {
     }
 
     /// Mail Pilot keys: Space complete · E archive · S set aside · R remind · 1–9 remind in N days · L list · F folder · T tags
-    /// · U unread · ! spam · I inbox · Delete
+    /// · U unread · ! spam · I inbox · Delete. (7.9) Plus ⇧R reply · ⇧A reply all · ⇧F forward · J/K next/previous · / search
+    /// · C new email · N new to-do · M mute · Z undo · ? the list. The same keys work while you read (see Shortcuts.swift).
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
         // While the command bar is open, typing belongs to it: never let letters act on mail.
         guard !model.commandBarOpen else { return .ignored }
-        let all = sections.flatMap(\.items)
-        let chosen = all.filter { selection.contains($0.id) }
-        guard !chosen.isEmpty else { return .ignored }
-        let next = nextSelection(after: chosen, in: all)
-        func run(_ action: @escaping (Conversation) async -> Void) {
-            selection = next
-            Task { for c in chosen { await action(c) } }
-        }
+        guard press.modifiers.intersection([.command, .control, .option]).isEmpty else { return .ignored }
+        let key: MailKey?
         switch press.key {
-        case .space: run { await model.complete($0) }; return .handled
-        case .delete, .deleteForward: run { await model.delete($0) }; return .handled
-        default: break
+        case .space: key = .complete
+        case .delete, .deleteForward: key = .delete
+        default: key = MailKey.from(press.characters, shift: press.modifiers.contains(.shift))
         }
-        switch press.characters.lowercased() {
-        case "s": run { await model.setAside($0) }
-        case "e": run { await model.archive($0) }
-        case "!": run { await model.spam($0) }
-        case "u":
-            let makeUnread = !chosen.allSatisfy(\.unread)
-            Task { for c in chosen { await model.setUnread(c, makeUnread) } }
-        case "r": sheet = .remind
-        case "l": sheet = .project
-        case "f": sheet = .folder
-        case "t": sheet = .tags
-        case "i": run { await model.moveToInbox($0) }
-        case let d where d.count == 1 && ("1"..."9").contains(d):
-            let days = Int(d)!
-            let date = QuickTimes.morning(daysAhead: days)
-            run { await model.remind($0, at: date) }
-        default: return .ignored
-        }
-        return .handled
-    }
-
-    /// After acting on a conversation, select the next one so you can keep going.
-    private func nextSelection(after chosen: [Conversation], in all: [Conversation]) -> Set<String> {
-        guard let lastIndex = all.lastIndex(where: { c in chosen.contains { $0.id == c.id } }) else { return [] }
-        let remaining = all.suffix(from: lastIndex + 1).first { c in !chosen.contains { $0.id == c.id } }
-            ?? all.prefix(upTo: lastIndex).last { c in !chosen.contains { $0.id == c.id } }
-        return remaining.map { [$0.id] } ?? []
+        guard let key else { return .ignored }
+        // With single-key shortcuts off (Settings → Keyboard), only Space and Delete still work here.
+        if !MailKeys.shared.isOn && key != .complete && key != .delete { return .ignored }
+        let actions = MailKeyActions(model: model, all: sections.flatMap(\.items), selection: $selection,
+                                     sheet: $sheet, openWindow: openWindow)
+        return actions.perform(key) ? .handled : .ignored
     }
 }
 

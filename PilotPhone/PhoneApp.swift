@@ -55,6 +55,11 @@ struct PhoneRoot: View {
                     .tabItem { Label("To-dos", systemImage: "checklist") }
                     .tag("todos")
             }
+            // (4.3) A file shared to Pilot Mail: a new message with it attached, over the Inbox.
+            .onOpenURL { url in
+                tab = "inbox"
+                model.composeWithFile(url)
+            }
         }
     }
 }

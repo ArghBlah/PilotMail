@@ -67,7 +67,7 @@ struct PilotMailApp: App {
                 ComposeView(draft: d).environment(model).themedWindow()
             }
         }
-        .defaultSize(width: 680, height: 640)
+        .defaultSize(width: ComposeView.comfortableWidth, height: 660)      // (7.9) wide enough for every button
 
         // The menu bar companion: timer, next event, your one thing, today's picks, quick add.
         // (5.5) Always there while Pilot Mail is tucked away in the menu bar, so you can get back to it.

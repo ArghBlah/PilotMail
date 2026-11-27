@@ -70,9 +70,21 @@
           ],
         },
       ],
-    },
-    { "kind": "folder", "path": "PilotPhone", "target-membership": [ "PilotPhone" ] },
-    {
+    }, {
+      "kind": "folder",
+      "path": "PilotPhone",
+      "target-membership": [
+        "PilotPhone",
+      ],
+      "membership-exceptions": [
+        {
+          "target": "PilotPhone",
+          "exclusions": [
+            "Info.plist",
+          ],
+        },
+      ],
+    }, {
       "kind": "group",
       "name": "Products",
       "children": [
@@ -111,6 +123,7 @@
         "ENABLE_RESOURCE_ACCESS_USB": "NO",
         "ENABLE_USER_SELECTED_FILES": "readwrite",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_KEY_CFBundleDisplayName": "PilotMail",
         "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.productivity",
         "INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription": "PilotMail shows your Apple calendars in the Cascade",
         "INFOPLIST_KEY_NSContactsUsageDescription": "Pilot Mail shows your contacts' photos beside their emails.",
@@ -162,7 +175,9 @@
         "DEVELOPMENT_TEAM": "MQ44N8J7VB",
         "ENABLE_PREVIEWS": "YES",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "PilotPhone/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "PilotMail",
+        "INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace": "NO",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation": "YES",
         "INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents": "YES",
         "INFOPLIST_KEY_UILaunchScreen_Generation": "YES",

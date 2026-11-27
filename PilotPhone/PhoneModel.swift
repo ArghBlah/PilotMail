@@ -520,6 +520,35 @@ final class PhoneModel {
         composing = ComposeRequest(draft: draft, forwardFrom: forwarding)
     }
 
+    // MARK: Files shared to Pilot Mail (4.3)
+
+    /// A file sent here from the share sheet (Pilot Mail in the row of apps): a new message with it attached.
+    func composeWithFile(_ url: URL) {
+        guard url.isFileURL, let from = accounts.first?.email else { return }
+        let ok = url.startAccessingSecurityScopedResource()
+        defer {
+            if ok { url.stopAccessingSecurityScopedResource() }
+            // iOS gave us our own copy in the Inbox folder. Once it's read, the copy isn't needed.
+            if url.path.contains("/Inbox/") { try? FileManager.default.removeItem(at: url) }
+        }
+        if composing != nil {
+            problem = "Finish or cancel the message you're writing, then share \(url.lastPathComponent) again."
+            return
+        }
+        guard let data = try? Data(contentsOf: url) else {
+            problem = "Couldn't open \(url.lastPathComponent) to attach it."
+            return
+        }
+        guard data.count <= 18 * 1024 * 1024 else {
+            problem = "\(url.lastPathComponent) is too big to email. Gmail takes up to about 18 MB of attachments."
+            return
+        }
+        var d = PhoneDraft(from: from)
+        d.subject = url.deletingPathExtension().lastPathComponent
+        d.attachments = [MIME.OutgoingAttachment(filename: url.lastPathComponent, data: data)]
+        compose(d)
+    }
+
     /// A new message from the first account (or the one you pick in the sheet).
     func composeNew() {
         guard let from = accounts.first?.email else { return }

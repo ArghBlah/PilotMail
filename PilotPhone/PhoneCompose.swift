@@ -293,12 +293,24 @@ struct PhoneCompose: View {
         .padding(.horizontal).padding(.vertical, 10)
     }
 
+    /// (4.3) Where Return goes from a To, Cc or Bcc box.
+    private func nextField(after field: Field) -> Field {
+        switch field {
+        case .to: return showCcBcc ? .cc : .subject
+        case .cc: return .bcc
+        default: return .subject
+        }
+    }
+
     private func recipientRow(_ label: String, _ text: Binding<String>, _ field: Field) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 Text(label).foregroundStyle(.secondary)
-                TextField("", text: text, axis: .vertical)
-                    .lineLimit(1...4)
+                // (4.3) One line that scrolls sideways. The multi-line kind started with an empty second line,
+                // and Return added more. Return now moves on to the next box.
+                TextField("", text: text)
+                    .submitLabel(.next)
+                    .onSubmit { focus = nextField(after: field) }
                     .keyboardType(.emailAddress)
                     .textContentType(.emailAddress)
                     .textInputAutocapitalization(.never)
