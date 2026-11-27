@@ -1,7 +1,11 @@
 import Foundation
 import AuthenticationServices
 import CryptoKit
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 // MARK: - Where sync keeps its files (7.6)
 //
@@ -11,6 +15,7 @@ import AppKit
 //   your mail sign-ins changes. Needs the Google Drive API turned on in your Google Cloud project (free).
 // - Dropbox: an app folder, Dropbox/Apps/<your app's name>, using a free Dropbox app key you make once.
 //   The key is kept in Pilot Mail's settings, not in Config.swift.
+// (iPhone 3.0) Shared with the iPhone, which joins in as one more device with its own file.
 // Each Mac writes one file of its own ("mac-<id>.json") and reads everyone else's, so two Macs never write
 // over each other's file.
 
@@ -68,7 +73,15 @@ final class SyncAuth: NSObject, ASWebAuthenticationPresentationContextProviding 
     private var waitingVerifier: String?
 
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        MainActor.assumeIsolated { NSApp.keyWindow ?? NSApp.windows.first ?? NSWindow() }
+        MainActor.assumeIsolated {
+            #if os(macOS)
+            return NSApp.keyWindow ?? NSApp.windows.first ?? NSWindow()
+            #else
+            // (iPhone 3.0) The window Pilot Mail is showing in.
+            let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
+            return scene.keyWindow ?? scene.windows.first ?? UIWindow(windowScene: scene)
+            #endif
+        }
     }
 
     var dropboxAppKey: String {
@@ -143,7 +156,12 @@ final class SyncAuth: NSObject, ASWebAuthenticationPresentationContextProviding 
     func startDropboxCode() throws {
         let verifier = Self.randomString()
         waitingVerifier = verifier
-        NSWorkspace.shared.open(try dropboxAuthorizeURL(verifier: verifier, redirect: false))
+        let url = try dropboxAuthorizeURL(verifier: verifier, redirect: false)
+        #if os(macOS)
+        NSWorkspace.shared.open(url)
+        #else
+        UIApplication.shared.open(url)
+        #endif
     }
 
     func finishDropboxCode(_ pasted: String) async throws {

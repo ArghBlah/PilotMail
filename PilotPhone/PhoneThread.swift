@@ -9,6 +9,7 @@ import QuickLook
 // The same privacy as on the Mac: the email's own scripts never run, pictures from the internet stay blocked
 // until you tap Show Pictures (that stops tracking pixels), nothing is stored, and links open in Safari.
 // (2.0) Reply, Reply All and Forward: at the bottom (tap Reply, hold for the others), and under each open email.
+// (4.0) More (⋯) → Move to… files it in a folder; Move to Inbox brings it back.
 
 struct PhoneThreadView: View {
     @Environment(PhoneModel.self) private var model
@@ -18,6 +19,8 @@ struct PhoneThreadView: View {
     @State private var expanded: Set<String> = []
     @State private var loading = true
     @State private var failed: String?
+    @State private var makingTodo: TodoEdit?        // (3.0)
+    @State private var moving = false               // (4.0)
 
     var body: some View {
         ScrollView {
@@ -71,6 +74,13 @@ struct PhoneThreadView: View {
                 .disabled(replyTarget == nil)
                 Spacer()
                 Menu {
+                    // (4.0) File it, or bring it back.
+                    Button { moving = true } label: { Label("Move to…", systemImage: "folder") }
+                    if !thread.labelIDs.contains("INBOX") {
+                        Button { model.moveToInbox(thread); dismiss() } label: { Label("Move to Inbox", systemImage: "tray.and.arrow.down") }
+                    }
+                    // (3.0) A to-do for this email, which shows on your Mac too.
+                    Button { makingTodo = .new(.from(thread)) } label: { Label("Make a To-do", systemImage: "checklist") }
                     Button { model.setUnread(thread, true); dismiss() } label: { Label("Mark Unread", systemImage: "envelope.badge") }
                     Link(destination: webURL) { Label("Open on the Web", systemImage: "safari") }
                 } label: {
@@ -78,6 +88,9 @@ struct PhoneThreadView: View {
                 }
             }
         }
+        .toolbar(.hidden, for: .tabBar)               // (3.0) more room to read; the tabs come back on the way out
+        .sheet(item: $makingTodo) { PhoneTodoEditor(edit: $0) }
+        .sheet(isPresented: $moving) { PhoneMoveSheet(thread: thread) { dismiss() } }      // (4.0)
         .task { await load() }
         .onChange(of: model.sentCount) { _, _ in
             // Your reply has gone: show it in the conversation.

@@ -313,8 +313,9 @@ final class PhoneSync {
     /// Your Macs (and any other iPhone), from their files.
     private(set) var devices: [(name: String, written: Date)] = []
 
-    /// The iPhone carries to-dos, tags and projects. Settings stay each device's own.
-    private let kinds: [SyncKind] = [.todo, .tag, .project]
+    /// The iPhone carries to-dos, tags and projects, and (4.1) the settings: it keeps an exact copy of every
+    /// setting record and only changes the ones you change here (Calm Mail, the Screener, VIPs…).
+    private let kinds: [SyncKind] = [.todo, .tag, .project, .setting]
 
     @ObservationIgnored private var soon: Task<Void, Never>?
     @ObservationIgnored private var loop: Task<Void, Never>?
@@ -468,6 +469,13 @@ final class PhoneSync {
         var ledger = Self.loadLedger()
         let now = SyncTime.now
         var local = PhoneLocalState(context: context)
+        // (4.1) Safety: if the iPhone's copy of the settings couldn't be saved, leave settings alone this time.
+        // And if it's empty but sync remembers having them, bring them all back rather than "deleting" them.
+        let kinds = PhoneCalm.shared.unreadable ? self.kinds.filter { $0 != .setting } : self.kinds
+        if (local.records[.setting] ?? [:]).isEmpty,
+           (ledger.entries[SyncKind.setting.rawValue] ?? [:]).values.contains(where: { !$0.h.isEmpty }) {
+            ledger.entries[SyncKind.setting.rawValue] = [:]
+        }
         for kind in kinds {
             var entries = ledger.entries[kind.rawValue] ?? [:]
             let here = local.records[kind] ?? [:]
@@ -612,6 +620,7 @@ struct PhoneLocalState {
         for p in (try? context.fetch(FetchDescriptor<Project>())) ?? [] {
             projects[p.id] = p; recs[.project, default: [:]][p.id] = Self.record(ProjectDTO(p))
         }
+        recs[.setting] = PhoneCalm.shared.localRecords        // (4.1)
         records = recs
     }
 
@@ -650,6 +659,8 @@ struct PhoneLocalState {
             done.insert("todo|\(id)")
         }
         if !done.isEmpty { try? context.save() }
+        // (4.1) Settings from your Macs.
+        for id in PhoneCalm.shared.applyFromSync(changes[.setting] ?? [:]) { done.insert("setting|\(id)") }
         return done
     }
 }

@@ -11,9 +11,22 @@
     ],
   },
   "files": [
+    {
+      "path": "SyncFormat.swift",
+      "target-membership": [
+        "PIlotMail/compile-sources",
+        "PilotPhone/compile-sources",
+      ],
+    },
     { "path": "Sync.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "SyncEngine.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
-    { "path": "SyncCloud.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
+    {
+      "path": "SyncCloud.swift",
+      "target-membership": [
+        "PIlotMail/compile-sources",
+        "PilotPhone/compile-sources",
+      ],
+    },
     { "path": "SyncSettings.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "Screener.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "QuietTimes.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
@@ -41,6 +54,7 @@
           "target": "PilotPhone",
           "inclusions": [
             "Account.swift",
+            "CalendarAPI.swift",
             "Config.swift",
             "GmailAPI.swift",
             "IMAPService.swift",
@@ -49,7 +63,9 @@
             "MIME.swift",
             "MailService.swift",
             "MailSocket.swift",
+            "Models.swift",
             "RawMIME.swift",
+            "RepeatRule.swift",
             "SearchQuery.swift",
           ],
         },

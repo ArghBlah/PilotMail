@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - Settings (iPhone 1.0, 2.0)
+// MARK: - Settings (iPhone 1.0 – 4.1)
 
 struct PhoneSettings: View {
     @Environment(PhoneModel.self) private var model
@@ -54,6 +54,28 @@ struct PhoneSettings: View {
                     Text("Inbox")
                 } footer: {
                     Text("Pilot Mail checks for new mail when you open it, every 2 minutes while it's open, and when you pull down on the Inbox. iOS doesn't let it check in the background, so it can't alert you to new mail yet.")
+                }
+
+                // (4.1) The same calm Inbox as your Mac.
+                Section {
+                    NavigationLink {
+                        PhoneCalmSettings()
+                    } label: {
+                        Label("Calm Mail", systemImage: "leaf")
+                    }
+                } footer: {
+                    Text("Newsletters, receipts, the Screener for first-time senders, VIPs and delivery times. They follow your Mac when Sync To-dos is on.")
+                }
+
+                // (3.0) To-dos from your Mac, through Google Drive or Dropbox.
+                Section {
+                    NavigationLink {
+                        PhoneSyncSettings()
+                    } label: {
+                        LabeledContent("Sync To-dos", value: PhoneSync.shared.service == .off ? "Off" : PhoneSync.shared.service.title)
+                    }
+                } footer: {
+                    Text("Keeps your to-dos, tags, projects and Calm Mail choices the same as your Mac's, and turns to-do reminders on or off for this iPhone.")
                 }
 
                 Section {

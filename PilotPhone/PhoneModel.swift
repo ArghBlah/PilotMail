@@ -3,7 +3,7 @@ import UIKit
 import AuthenticationServices
 import UserNotifications
 
-// MARK: - The iPhone's mail model (iPhone 1.0, 2.0)
+// MARK: - The iPhone's mail model (iPhone 1.0 – 4.1)
 //
 // Phase 1 is reading and tidying: your Inboxes from every account in one list, open a conversation,
 // archive, delete, mark read or unread. Each move waits 5 seconds (with Undo) before it reaches the server.
@@ -13,6 +13,10 @@ import UserNotifications
 // Phase 2 (2.0) is writing: new messages, Reply, Reply All, Forward. A sent message waits a few seconds
 // (Settings → Undo Send) so you can take it back. Drafts are kept on the iPhone and copied to the account's
 // Drafts folder, so your Mac sees them too. A message that couldn't be sent waits in Drafts, never lost.
+//
+// Phase 3 (3.0) adds your calendar for the Today screen. To-dos live in PhoneTodos.swift.
+// Phase 4 (4.0) adds folders, Move to…, Move to Inbox and searching all mail.
+// 4.1 adds Calm Mail (PhoneCalm.swift): only the calm Inbox counts on the app icon.
 
 /// Opens the writing sheet.
 struct ComposeRequest: Identifiable {
@@ -45,13 +49,48 @@ final class PhoneModel {
     /// Goes up each time a message is sent, so an open conversation shows your reply.
     var sentCount = 0
 
+    // (3.0) Your day
+    /// Today's and tomorrow's events, from your Google calendars.
+    var events: [CalEvent] = []
+    var eventsLoaded: Date?
+    var calendarProblem: String?
+
     struct PendingMove: Identifiable {
-        enum Kind { case archive, trash }
+        enum Kind: Equatable {
+            case archive, trash, toInbox
+            case file(labelID: String, name: String)     // (4.0)
+
+            /// "Archived", "Moved to Receipts", for the Undo bar.
+            var done: String {
+                switch self {
+                case .archive: return "Archived"
+                case .trash: return "Deleted"
+                case .toInbox: return "Moved to Inbox"
+                case .file(_, let name): return "Moved to \(name)"
+                }
+            }
+            var verb: String {
+                switch self {
+                case .archive: return "archive"
+                case .trash: return "delete"
+                case .toInbox: return "move to the Inbox"
+                case .file(_, let name): return "move to \(name)"
+                }
+            }
+        }
         let id = UUID()
         let thread: MailThread
         let kind: Kind
         let index: Int
+        var wasInInbox = true
     }
+
+    // (4.0) Folders and search
+    /// Each account's folders, by account.
+    var folders: [String: [MailFolder]] = [:]
+    var folderProblems: [String: String] = [:]
+    /// Conversations moved out of where they were on this iPhone (folder and search lists leave them out).
+    private(set) var away: Set<String> = []
 
     static let badgeKey = "phoneBadge"
     static let signatureKey = "phoneSignature"
@@ -212,18 +251,34 @@ final class PhoneModel {
         updateBadge()
     }
 
-    // MARK: Archive, delete, read
+    // MARK: Archive, delete, move (4.0: from any folder or search too)
 
     func archive(_ t: MailThread) { move(t, .archive) }
     func trash(_ t: MailThread) { move(t, .trash) }
+    /// Files it in a folder (a label, on Gmail) and takes it out of the Inbox, like the Mac's Folder.
+    func file(_ t: MailThread, into f: MailFolder) {
+        guard let id = f.labelID else { archive(t); return }
+        move(t, .file(labelID: id, name: f.name))
+    }
+    /// Back to the Inbox (also rescues it from Spam or the Trash).
+    func moveToInbox(_ t: MailThread) { move(t, .toInbox) }
+
+    /// Whether it's been moved away on this iPhone (so folder and search lists leave it out).
+    func isAway(_ t: MailThread) -> Bool { away.contains(t.id) }
 
     private func move(_ t: MailThread, _ kind: PendingMove.Kind) {
         flushPending()                                  // the one before goes through now
         let index = inbox.firstIndex { $0.id == t.id }
-        hidden.insert(t.id)
         withAnimation {
-            if let index { inbox.remove(at: index) }
-            pending = PendingMove(thread: t, kind: kind, index: index ?? 0)
+            if kind == .toInbox {
+                hidden.remove(t.id)
+                away.remove(t.id)
+            } else {
+                hidden.insert(t.id)
+                away.insert(t.id)
+                if let index { inbox.remove(at: index) }
+            }
+            pending = PendingMove(thread: t, kind: kind, index: index ?? 0, wasInInbox: index != nil)
         }
         saveInbox()
         updateBadge()
@@ -234,23 +289,28 @@ final class PhoneModel {
         }
     }
 
-    /// Puts the last archived or deleted conversation back. Nothing reached the server yet.
+    /// Puts the last move back. Nothing reached the server yet.
     func undo() {
         commitTask?.cancel()
         commitTask = nil
         guard let p = pending else { return }
-        hidden.remove(p.thread.id)
         withAnimation {
             pending = nil
-            if !inbox.contains(where: { $0.id == p.thread.id }) {
-                inbox.insert(p.thread, at: min(p.index, inbox.count))
+            if p.kind == .toInbox {
+                away.insert(p.thread.id)
+            } else {
+                hidden.remove(p.thread.id)
+                away.remove(p.thread.id)
+                if p.wasInInbox && !inbox.contains(where: { $0.id == p.thread.id }) {
+                    inbox.insert(p.thread, at: min(p.index, inbox.count))
+                }
             }
         }
         saveInbox()
         updateBadge()
     }
 
-    /// Sends the waiting archive or delete to the server now (also when the app goes to the background).
+    /// Sends the waiting move to the server now (also when the app goes to the background).
     func flushPending() {
         commitTask?.cancel()
         commitTask = nil
@@ -263,21 +323,107 @@ final class PhoneModel {
                 switch p.kind {
                 case .archive: try await svc.modify(t.threadID, add: [], remove: ["INBOX"])
                 case .trash: try await svc.trash(t.threadID)
+                case .file(let id, _): try await svc.modify(t.threadID, add: [id], remove: ["INBOX"])
+                case .toInbox:
+                    // Gmail: drop Spam/Trash too. iCloud: adding INBOX moves it back to the Inbox folder.
+                    try await svc.modify(t.threadID, add: ["INBOX"], remove: svc.isGmail ? ["SPAM", "TRASH"] : [])
+                    await self?.refresh()
                 }
             } catch {
                 guard let self else { return }
-                self.hidden.remove(t.id)
                 withAnimation {
-                    if !self.inbox.contains(where: { $0.id == t.id }) {
-                        self.inbox.insert(t, at: min(p.index, self.inbox.count))
+                    if p.kind == .toInbox {
+                        self.away.insert(t.id)
+                    } else {
+                        self.hidden.remove(t.id)
+                        self.away.remove(t.id)
+                        if p.wasInInbox && !self.inbox.contains(where: { $0.id == t.id }) {
+                            self.inbox.insert(t, at: min(p.index, self.inbox.count))
+                        }
                     }
                 }
-                let verb = p.kind == .archive ? "archive" : "delete"
-                self.problem = "Couldn't \(verb) “\(t.subject)”. \(error.localizedDescription)"
+                self.problem = "Couldn't \(p.kind.verb) “\(t.subject)”. \(error.localizedDescription)"
                 self.saveInbox()
                 self.updateBadge()
             }
         }
+    }
+
+    // MARK: Calm Mail (4.1)
+
+    /// Archives straight away, without the Undo bar (the Screener's Keep Out, for everything from that sender).
+    func archiveQuietly(_ list: [MailThread]) {
+        guard !list.isEmpty else { return }
+        let ids = Set(list.map(\.id))
+        hidden.formUnion(ids)
+        away.formUnion(ids)
+        withAnimation { inbox.removeAll { ids.contains($0.id) } }
+        saveInbox()
+        updateBadge()
+        for t in list {
+            guard let svc = mail(t.account) else { continue }
+            withBackgroundTime("Archive") { try? await svc.modify(t.threadID, add: [], remove: ["INBOX"]) }
+        }
+    }
+
+    /// People you've written to from this iPhone (so the Screener lets their replies through).
+    var sentToAddresses: Set<String> {
+        Set(recentRecipients.map { MIME.address($0).lowercased() })
+    }
+
+    /// Your calm Inbox: what the Inbox tab shows.
+    var calmInbox: [MailThread] { PhoneCalm.shared.inbox(inbox, sentTo: sentToAddresses) }
+
+    // MARK: Folders and search (4.0)
+
+    /// Each account's folders (Gmail labels), loaded when you first open Mailboxes.
+    func loadFolders(force: Bool = false) async {
+        for a in accounts where force || folders[a.email] == nil {
+            guard let svc = mail(a.email) else { continue }
+            do {
+                let list = try await svc.folders()
+                // Inbox is already its own tab; Important is mostly noise.
+                folders[a.email] = list.filter { $0.labelID != "IMPORTANT" }
+                folderProblems[a.email] = nil
+            } catch {
+                folderProblems[a.email] = error.localizedDescription
+            }
+        }
+    }
+
+    /// The newest conversations in one folder.
+    func threads(in f: MailFolder, max: Int) async throws -> [MailThread] {
+        guard let svc = mail(f.account) else { throw APIError.notSignedIn(f.account) }
+        return try await svc.threads(labelID: f.labelID, query: nil, max: max)
+    }
+
+    /// Searches all your mail, in every account at once. The same words as on the Mac
+    /// (from:anna, has:attachment, before:2026/1/1, "exact words", OR, -leave out).
+    func searchAll(_ text: String) async -> (found: [MailThread], problems: [String]) {
+        let q = text.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return ([], []) }
+        let expr = SearchExpr.parse(q) ?? .word(q)
+        var jobs: [(String, MailService)] = []
+        for a in accounts { if let s = mail(a.email) { jobs.append((a.email, s)) } }
+        let results = await withTaskGroup(of: (String, Result<[MailThread], Error>).self) { group -> [(String, Result<[MailThread], Error>)] in
+            for (email, svc) in jobs {
+                group.addTask {
+                    do { return (email, .success(try await svc.search(expr, max: 40))) }
+                    catch { return (email, .failure(error)) }
+                }
+            }
+            var out: [(String, Result<[MailThread], Error>)] = []
+            for await r in group { out.append(r) }
+            return out
+        }
+        var found: [MailThread] = [], problems: [String] = []
+        for (email, r) in results {
+            switch r {
+            case .success(let list): found += list
+            case .failure(let e): problems.append("\(email): \(e.localizedDescription)")
+            }
+        }
+        return (found.sorted { $0.date > $1.date }, problems)
     }
 
     func setUnread(_ t: MailThread, _ unread: Bool) {
@@ -293,6 +439,35 @@ final class PhoneModel {
                 self?.problem = "Couldn't mark “\(t.subject)” as \(unread ? "unread" : "read"). \(error.localizedDescription)"
             }
         }
+    }
+
+    // MARK: Your calendar (3.0)
+
+    /// Today's and tomorrow's events from your Google accounts' calendars (the ones ticked in Google Calendar).
+    func loadEvents() async {
+        let cal = Calendar.current
+        let start = cal.startOfDay(for: Date())
+        guard let end = cal.date(byAdding: .day, value: 2, to: start) else { return }
+        var found: [CalEvent] = []
+        var failed: [String] = []
+        for a in accounts where !a.isIMAP {
+            guard let client = clients[a.email] else { continue }
+            let api = CalendarAPI(client: client)
+            do {
+                for list in try await api.calendars() where list.selected ?? true {
+                    found += (try? await api.events(in: list, from: start, to: end)) ?? []
+                }
+            } catch {
+                failed.append(a.email)
+            }
+        }
+        // The same meeting can be on two of your calendars: show it once.
+        var seen: Set<String> = []
+        events = found.sorted { $0.start < $1.start }.filter { e in
+            seen.insert("\(e.title.lowercased())|\(e.start.timeIntervalSince1970)|\(e.allDay)").inserted
+        }
+        calendarProblem = failed.isEmpty ? nil : "Couldn't check the calendar for \(failed.joined(separator: ", "))."
+        eventsLoaded = Date()
     }
 
     // MARK: Reading
@@ -566,7 +741,7 @@ final class PhoneModel {
 
     /// The number on the app icon: unread conversations in the Inbox, if you've turned it on.
     func updateBadge() {
-        let n = UserDefaults.standard.bool(forKey: Self.badgeKey) ? inbox.filter(\.unread).count : 0
+        let n = UserDefaults.standard.bool(forKey: Self.badgeKey) ? calmInbox.filter(\.unread).count : 0   // (4.1) only the calm Inbox
         Task { try? await UNUserNotificationCenter.current().setBadgeCount(n) }
     }
 
@@ -583,7 +758,7 @@ final class PhoneModel {
 }
 
 /// Holds iOS's "a little more time" ticket, so it's handed back exactly once.
-private final class BackgroundTicket: @unchecked Sendable {
+final class BackgroundTicket: @unchecked Sendable {
     var id = UIBackgroundTaskIdentifier.invalid
 
     @MainActor func end() {
