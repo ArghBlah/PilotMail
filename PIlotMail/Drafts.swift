@@ -321,6 +321,8 @@ final class DraftStore {
         d.body = (c.text ?? MIME.plainText(m.html)).replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .newlines)
         d.richBody = nil
         d.quote = ""
+        d.quoteHTML = nil          // (8.2) it's already in the text
+        d.leaveOutQuote = nil
         d.signatureID = nil
         d.signatureChosen = true
         d.references = m.references.isEmpty ? nil : m.references

@@ -185,6 +185,7 @@ struct ContentView: View {
             if current.area == .routines && !Features.shared.isShown(.routines) { sidebar = .mail }
         }
         .sheet(isPresented: Bindable(MailKeys.shared).showSheet) { MailKeysSheet() }   // (7.9) ? and ⌘/
+        .sheet(isPresented: Bindable(WeeklyReview.shared).isOpen) { WeeklyReviewView().environment(model) }   // (8.1)
         .onChange(of: routines.showPage) { if routines.showPage { sidebar = .routines; routines.showPage = false } }
         .onChange(of: sidebar) {
             if case .folder = current {} else { model.closeFolder() }

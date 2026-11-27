@@ -31,7 +31,7 @@ final class SyncEngine {
     private(set) var busy = false
     private(set) var lastSync: Date?
     private(set) var lastArrived = 0
-    private(set) var problem: String?
+    private(set) var problem: String? { didSet { ProblemLog.shared.note("Sync", problem) } }      // (8.1)
     private(set) var otherMacs: [OtherMac] = []
     private(set) var settingsWaiting = 0
     private(set) var accountName: String?

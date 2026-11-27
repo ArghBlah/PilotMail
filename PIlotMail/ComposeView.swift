@@ -21,9 +21,14 @@ struct ComposeDraft: Codable, Hashable {
     var threadAccount: String?   // replies only stay threaded when sent from the same account
     var trackReply: Bool?        // "Track the reply": add to Waiting On once sent (optional so older saved drafts still open)
     var plainText: Bool?         // (5.4) send as plain text only; nil = your setting (optional so older drafts still open)
+    var quoteHTML: String?        // (8.2) the same earlier email with its formatting, sent as HTML; nil = use `quote` as text
+    var leaveOutQuote: Bool?      // (8.2) true = don't send the earlier email (it's kept, so you can change your mind)
 
     /// Plain text, or formatted (sent as HTML)?
     var isPlain: Bool { plainText ?? UserDefaults.standard.bool(forKey: "composePlain") }
+
+    /// (8.2) The earlier email goes with this one.
+    var includesQuote: Bool { leaveOutQuote != true && !quote.isEmpty }
 
     static func new(from: String) -> ComposeDraft { ComposeDraft(from: from) }
 
@@ -42,6 +47,7 @@ struct ComposeDraft: Codable, Hashable {
         }
         d.subject = m.subject.lowercased().hasPrefix("re:") ? m.subject : "Re: \(m.subject)"
         d.quote = quote(m)
+        d.quoteHTML = QuotedEmail.replyHTML(intro: "On \(m.date.formatted(date: .abbreviated, time: .shortened)), \(m.fromName) wrote:", html: m.html)      // (8.2)
         d.inReplyTo = m.messageIDHeader
         d.references = m.references
         d.threadID = m.threadID
@@ -61,6 +67,7 @@ struct ComposeDraft: Codable, Hashable {
 
         \(MIME.plainText(m.html))
         """
+        d.quoteHTML = QuotedEmail.forwardHTML(m)      // (8.2)
         return d
     }
 
@@ -74,22 +81,35 @@ struct ComposeDraft: Codable, Hashable {
     func finalBody(signature: String?) -> String {
         var out = body.trimmingCharacters(in: .newlines)
         if let s = signature?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { out += "\n\n" + s }
-        if !quote.isEmpty { out += "\n\n" + quote }
+        if includesQuote { out += "\n\n" + quote }
         return out
     }
 
-    /// The formatted (HTML) version, or nil when you didn't use any formatting (then it goes as plain text).
+    /// The formatted (HTML) version, or nil when it can go as plain text: no formatting of yours, and no
+    /// formatted earlier email to keep (8.2).
     @MainActor func finalHTML(signature: String?) -> String? {
-        guard !isPlain, let richBody, let a = NSAttributedString(rtf: richBody, documentAttributes: nil),
-              a.string == body, RichText.hasFormatting(a) else { return nil }
-        // Leading and trailing blank lines, as in the plain version.
-        let ns = a.string as NSString
-        var start = 0, end = ns.length
-        while start < end, ns.character(at: start) == 10 { start += 1 }
-        while end > start, ns.character(at: end - 1) == 10 { end -= 1 }
-        var out = RichText.html(a.attributedSubstring(from: NSRange(location: start, length: end - start)))
+        guard !isPlain else { return nil }
+        let formattedQuote = includesQuote ? quoteHTML : nil
+        var out: String
+        if let richBody, let a = NSAttributedString(rtf: richBody, documentAttributes: nil),
+           a.string == body, RichText.hasFormatting(a) {
+            // Leading and trailing blank lines, as in the plain version.
+            let ns = a.string as NSString
+            var start = 0, end = ns.length
+            while start < end, ns.character(at: start) == 10 { start += 1 }
+            while end > start, ns.character(at: end - 1) == 10 { end -= 1 }
+            out = RichText.html(a.attributedSubstring(from: NSRange(location: start, length: end - start)))
+        } else if formattedQuote != nil {
+            out = RichText.plainHTML(body.trimmingCharacters(in: .newlines))
+        } else {
+            return nil
+        }
         if let s = signature?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { out += "<br><br>" + RichText.plainHTML(s) }
-        if !quote.isEmpty { out += "<br><br>" + RichText.quoteHTML(quote) }
+        if let formattedQuote {
+            out += "<br><br>" + formattedQuote
+        } else if includesQuote {
+            out += "<br><br>" + RichText.quoteHTML(quote)
+        }
         return "<div style=\"font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.4\">\(out)</div>"
     }
 }
@@ -103,7 +123,6 @@ struct ComposeView: View {
     @State private var sending = false
     @State private var showLater = false
     @State private var laterDate = QuickTimes.morning(daysAhead: 1)
-    @State private var showQuote = false
     // Drafts (4.6)
     @State private var original: ComposeDraft?          // how it looked when the window opened
     @State private var finished = false                 // sent or discarded: don't save it again
@@ -168,23 +187,17 @@ struct ComposeView: View {
                     .padding(.trailing, 8)
             }
             Divider()
-            RichTextEditor(text: $draft.body, rich: $draft.richBody, controller: richText, plain: draft.isPlain,
-                           onFiles: { addFiles($0) }, onPicture: { addPicture($0) })
-                .frame(minHeight: 200)
-
-            signatureArea
-
-            if !draft.quote.isEmpty {
-                DisclosureGroup(isExpanded: $showQuote) {
-                    TextEditor(text: $draft.quote)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .frame(height: 140)
-                } label: {
-                    Text(draft.quote.hasPrefix("----------") ? "Forwarded message (included)" : "Quoted text (included)")
-                        .font(.caption).foregroundStyle(.secondary)
+            // (8.2) Your message on top, the earlier email underneath, the way other mail apps show it.
+            // Drag the line between them to give either more room.
+            if draft.quote.isEmpty {
+                writingArea
+            } else {
+                VSplitView {
+                    writingArea
+                        .frame(minHeight: 170, idealHeight: 300)
+                    QuotedEmailPanel(draft: $draft)
+                        .frame(minHeight: 70, idealHeight: 240)
                 }
-                .padding(.horizontal, 12).padding(.bottom, 6)
             }
 
             if !attachments.isEmpty {
@@ -321,6 +334,17 @@ struct ComposeView: View {
         }
     }
 
+
+    /// (8.2) Where you type, with your signature under it.
+    private var writingArea: some View {
+        VStack(spacing: 0) {
+            RichTextEditor(text: $draft.body, rich: $draft.richBody, controller: richText, plain: draft.isPlain,
+                           onFiles: { addFiles($0) }, onPicture: { addPicture($0) })
+                .frame(minHeight: 120)
+            signatureArea
+        }
+    }
+
     // MARK: Templates and Send & Archive (7.8)
 
     /// A reply (or reply all): there's a conversation to archive.
@@ -399,7 +423,7 @@ struct ComposeView: View {
         guard let o = original else { return false }
         let typed = !draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let changed = draft.to != o.to || draft.cc != o.cc || draft.bcc != o.bcc
-            || draft.subject != o.subject || draft.quote != o.quote
+            || draft.subject != o.subject || draft.quote != o.quote || draft.leaveOutQuote != o.leaveOutQuote
         return typed || changed || !attachments.isEmpty
     }
 

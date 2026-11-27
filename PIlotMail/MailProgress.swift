@@ -79,6 +79,7 @@ final class MailCheckProgress {
     }
 
     func failed(_ email: String, _ error: Error) {
+        ProblemLog.shared.note("Checking mail", "\(email): \(Self.plainWords(error)) (\(String(describing: error)))")      // (8.1)
         update(email) { r in
             r.state = .failed(Self.plainWords(error))
             r.finished = Date()

@@ -634,7 +634,7 @@ final class PhoneModel {
         let sameAccount = d.threadAccount == d.from
         let signature = UserDefaults.standard.string(forKey: Self.signatureKey)
         return MIME.build(from: d.from, to: d.to, cc: d.cc, bcc: d.bcc, subject: d.subject,
-                          body: d.finalBody(signature: signature), html: nil,
+                          body: d.finalBody(signature: signature), html: d.finalHTML(signature: signature),      // (4.5) formatted when the earlier email is
                           inReplyTo: sameAccount ? d.inReplyTo : nil, references: sameAccount ? d.references : nil,
                           attachments: d.attachments)
     }

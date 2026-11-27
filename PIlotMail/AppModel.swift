@@ -112,7 +112,7 @@ final class AppModel {
 
     // Status
     var isLoading = false
-    var errorMessage: String?
+    var errorMessage: String? { didSet { ProblemLog.shared.note("Mail", errorMessage) } }      // (8.1) also kept in the problem log
     var mode: AppMode = .mail
     /// Set this to jump to a conversation in the Mail view (e.g. from a to-do).
     var focusConversation: String?
@@ -146,6 +146,7 @@ final class AppModel {
     // MARK: - Startup
 
     func start(context: ModelContext) {
+        if let p = PilotStore.problem { ProblemLog.shared.note("Saved data", p) }      // (8.1)
         prepareStorage(context)
         guard !started else { return }
         started = true
@@ -170,6 +171,8 @@ final class AppModel {
             try? await Task.sleep(for: .seconds(25))
             Task.detached(priority: .background) { MessageCache.prune(keepDownloads: true) }
             ContactBook.shared.harvest(self)
+            Backup.shared.autoBackupIfDue(context: self.context)      // (8.1) once a week
+            WeeklyReview.shared.scheduleReminder()                     // (8.1)
         }
         // After the Mac wakes, check straight away instead of waiting for the next timer.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
@@ -632,6 +635,7 @@ final class AppModel {
             folderErrors[email] = nil
         } catch {
             folderErrors[email] = error.localizedDescription
+            ProblemLog.shared.note("Folders", "\(email): \(error.localizedDescription)")      // (8.1)
         }
     }
 

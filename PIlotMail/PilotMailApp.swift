@@ -56,6 +56,7 @@ struct PilotMailApp: App {
             CommandMenu("Day") {
                 Button("Plan My Day…") { DayRhythm.shared.show(.morning) }
                 Button("Wrap Up the Day…") { DayRhythm.shared.show(.evening) }
+                Button("Weekly Review…") { WeeklyReview.shared.open() }       // (8.1)
                 Divider()
                 Button("Focus Mode") { PilotFocus.shared.open() }
             }

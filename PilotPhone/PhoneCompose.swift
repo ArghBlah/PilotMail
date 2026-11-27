@@ -24,6 +24,8 @@ struct PhoneDraft: Codable, Identifiable, Hashable {
     /// The email you're replying to or forwarding, added below your signature.
     var quote = ""
     var includeQuote = true
+    /// (4.5) The same earlier email with its formatting, sent as HTML. nil (older drafts) = the plain `quote`.
+    var quoteHTML: String?
     var inReplyTo: String?
     var references: String?
     var threadID: String?
@@ -68,6 +70,7 @@ struct PhoneDraft: Codable, Identifiable, Hashable {
         let text = MIME.plainText(m.html)
         let quoted = text.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
         d.quote = "On \(m.date.formatted(date: .abbreviated, time: .shortened)), \(m.fromName) wrote:\n\(quoted)"
+        d.quoteHTML = PhoneQuote.replyHTML(intro: "On \(m.date.formatted(date: .abbreviated, time: .shortened)), \(m.fromName) wrote:", html: m.html)      // (4.5)
         d.inReplyTo = m.messageIDHeader
         d.references = m.references
         d.threadID = m.threadID
@@ -87,6 +90,7 @@ struct PhoneDraft: Codable, Identifiable, Hashable {
 
         \(MIME.plainText(m.html))
         """
+        d.quoteHTML = PhoneQuote.forwardHTML(m)      // (4.5)
         return d
     }
 
@@ -102,6 +106,16 @@ struct PhoneDraft: Codable, Identifiable, Hashable {
         if let s = signature?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { out += "\n\n" + s }
         if includeQuote && !quote.isEmpty { out += "\n\n" + quote }
         return out
+    }
+
+    /// (4.5) The formatted version that goes out alongside the plain one, when the earlier email is included:
+    /// your writing, the signature, then the earlier email as it arrived. nil = plain text only.
+    func finalHTML(signature: String?) -> String? {
+        guard includeQuote, let quoteHTML, !quoteHTML.isEmpty else { return nil }
+        var out = PhoneQuote.text(body.trimmingCharacters(in: .newlines))
+        if let s = signature?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { out += "<br><br>" + PhoneQuote.text(s) }
+        out += "<br><br>" + quoteHTML
+        return "<div style=\"font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.4\">\(out)</div>"
     }
 
     /// "Ann <a@x.com>, "Smith, Bo" <b@y.com>" → two people (commas inside quotes don't split).
@@ -145,6 +159,7 @@ struct PhoneCompose: View {
     @State private var confirmCancel = false
     @State private var confirmNoSubject = false
     @State private var showQuote = false
+    @State private var quoteHeight: CGFloat = 120        // (4.5) the formatted earlier email's height
     @State private var problem: String?
     @FocusState private var focus: Field?
 
@@ -452,10 +467,18 @@ struct PhoneCompose: View {
                 Button(showQuote ? "Hide it" : "Show it") { withAnimation { showQuote.toggle() } }
                     .font(.footnote)
                 if showQuote {
-                    Text(draft.quote)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
+                    // (4.5) As it will look to them: formatted, if it was. Pictures from the web don't load here
+                    // (they still go out with your reply), so nothing is fetched while you write.
+                    if let html = draft.quoteHTML {
+                        PhoneMessageWebView(html: html, inline: [:], allowRemote: false, height: $quoteHeight)
+                            .frame(height: quoteHeight)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    } else {
+                        Text(draft.quote)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
                 }
             }
         }
@@ -494,5 +517,59 @@ struct PhoneCompose: View {
     private static func looksLikeAddress(_ a: String) -> Bool {
         let parts = a.split(separator: "@")
         return parts.count == 2 && parts[1].contains(".") && !a.contains(" ")
+    }
+}
+
+// MARK: - The earlier email, with its formatting (4.5)
+//
+// The same as the Mac's QuotedEmail (8.2), with its own name so the two apps never clash: your reply goes
+// out with the earlier email below it the way it arrived (bold, colours, links, pictures from the web).
+// Pictures that were attached inside the earlier email ("inline" ones) don't come along, as on the Mac.
+
+enum PhoneQuote {
+    /// Text as HTML: special characters made safe, line breaks kept.
+    static func text(_ s: String) -> String {
+        s.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "\n", with: "<br>")
+    }
+
+    /// "On 27 Nov 2026, Anna wrote:" and the email in a quote bar.
+    static func replyHTML(intro: String, html: String) -> String {
+        text(intro) + "<br>"
+            + "<blockquote type=\"cite\" style=\"margin:0 0 0 .8ex;border-left:2px solid #ccc;padding-left:1ex\">"
+            + inner(html) + "</blockquote>"
+    }
+
+    /// The "Forwarded message" lines, then the email as it arrived.
+    static func forwardHTML(_ m: MailMessage) -> String {
+        let header = """
+        ---------- Forwarded message ----------
+        From: \(m.from)
+        Date: \(m.date.formatted(date: .complete, time: .shortened))
+        Subject: \(m.subject)
+        To: \(m.to)
+        """
+        return text(header) + "<br><br>" + inner(m.html)
+    }
+
+    /// Just the email's content, safe to put inside another email: no page header, scripts or style sheets
+    /// (those could restyle your own words), and plain-text emails keep their line breaks.
+    static func inner(_ html: String) -> String {
+        guard html.contains("<") else { return text(html) }
+        var s = html
+        if let open = s.range(of: "<body[^>]*>", options: [.regularExpression, .caseInsensitive]) {
+            s = String(s[open.upperBound...])
+            if let close = s.range(of: "</body>", options: [.caseInsensitive, .backwards]) {
+                s = String(s[..<close.lowerBound])
+            }
+        }
+        for pattern in ["<head[^>]*>[\\s\\S]*?</head>", "<script[^>]*>[\\s\\S]*?</script>", "<style[^>]*>[\\s\\S]*?</style>",
+                        "<!DOCTYPE[^>]*>", "</?html[^>]*>", "<meta[^>]*>", "<link[^>]*>", "<title[^>]*>[\\s\\S]*?</title>"] {
+            s = s.replacingOccurrences(of: pattern, with: "", options: [.regularExpression, .caseInsensitive])
+        }
+        return s
     }
 }

@@ -143,6 +143,7 @@ final class Outgoing {
                 // Try again in a minute (e.g. no internet right now).
                 if let i = outbox.firstIndex(where: { $0.id == item.id }) {
                     outbox[i].lastError = error.localizedDescription
+                    ProblemLog.shared.note("Sending", "\"\(item.subject)\" to \(item.to): \(error.localizedDescription). Trying again in a minute.")      // (8.1)
                     outbox[i].sendAt = Date().addingTimeInterval(60)
                     persist(outbox[i])
                 }

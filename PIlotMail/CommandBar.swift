@@ -303,6 +303,9 @@ struct CommandBar: View {
                         keywords: "timer pomodoro concentrate work", icon: "scope", tint: .purple) {
                 PilotFocus.shared.startFocus()
             },
+            CommandItem(id: "review", kind: .action, title: "Weekly review", keywords: "week review tidy plan reflect", icon: "checkmark.seal", tint: .green) {      // (8.1)
+                WeeklyReview.shared.open()
+            },
             CommandItem(id: "break", kind: .action, title: "Take a short break", keywords: "rest pause", icon: "cup.and.saucer", tint: .teal) {
                 PilotFocus.shared.startBreak(long: false)
             },

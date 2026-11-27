@@ -23,7 +23,7 @@ enum SettingsPages {
             SettingsPage(id: "keyboard", title: "Keyboard", icon: "keyboard", parts: ["Keyboard"])          // (7.9)
         ]),
         ("Your time", [
-            SettingsPage(id: "day", title: "Your Day", icon: "sun.horizon", parts: ["Day", "Focus", "Quiet Times"]),
+            SettingsPage(id: "day", title: "Your Day", icon: "sun.horizon", parts: ["Day", "Focus", "Quiet Times", "Weekly Review"]),     // (8.1)
             SettingsPage(id: "calendar", title: "Calendar & Travel", icon: "calendar", parts: ["Calendars", "Travel"]),
             SettingsPage(id: "todos", title: "To-dos & Capture", icon: "checklist", parts: ["Capture", "Tags", "Projects"])
         ]),
@@ -31,7 +31,9 @@ enum SettingsPages {
             SettingsPage(id: "appearance", title: "Appearance", icon: "paintpalette", parts: ["Appearance"]),
             SettingsPage(id: "features", title: "Features", icon: "square.grid.2x2", parts: ["Features"]),     // (8.0)
             SettingsPage(id: "insights", title: "Insights", icon: "chart.bar.xaxis", parts: ["Insights"]),
-            SettingsPage(id: "sync", title: "Sync", icon: "arrow.triangle.2.circlepath", parts: ["Sync"])     // (7.6)
+            SettingsPage(id: "sync", title: "Sync", icon: "arrow.triangle.2.circlepath", parts: ["Sync"]),     // (7.6)
+            SettingsPage(id: "backup", title: "Backup", icon: "externaldrive.badge.timemachine", parts: ["Backup"]),     // (8.1)
+            SettingsPage(id: "problems", title: "Problems", icon: "exclamationmark.bubble", parts: ["Problems"])     // (8.1)
         ])
     ]
 
@@ -99,6 +101,9 @@ private struct SettingsDetail: View {
         case "Templates": TemplatesSettings()                    // (7.8)
         case "Keyboard": KeyboardSettings()                      // (7.9)
         case "Features": FeaturesSettings()                      // (8.0)
+        case "Weekly Review": WeeklyReviewSettings()             // (8.1)
+        case "Backup": BackupSettings()                          // (8.1)
+        case "Problems": ProblemsSettings()                      // (8.1)
         case "Privacy": PrivacySettings()
         case "Blocked & Allowed": SenderRulesSettings()
         case "Day": DaySettings()
