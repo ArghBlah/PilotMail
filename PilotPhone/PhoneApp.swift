@@ -32,7 +32,7 @@ struct PilotPhoneApp: App {
     }
 }
 
-/// The welcome screen until there's an account, then three tabs: Inbox, Today, To-dos.
+/// The welcome screen until there's an account, then four tabs: Inbox, Today, Calendar (4.2), To-dos.
 struct PhoneRoot: View {
     @Environment(PhoneModel.self) private var model
     @AppStorage("phoneTab") private var tab = "inbox"
@@ -48,6 +48,9 @@ struct PhoneRoot: View {
                 PhoneTodayView()
                     .tabItem { Label("Today", systemImage: "sun.max") }
                     .tag("today")
+                PhoneCalendarView()                                   // (4.2)
+                    .tabItem { Label("Calendar", systemImage: "calendar") }
+                    .tag("calendar")
                 PhoneTodoListView()
                     .tabItem { Label("To-dos", systemImage: "checklist") }
                     .tag("todos")

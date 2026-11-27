@@ -112,6 +112,8 @@ struct ComposeView: View {
     @State private var host = HostWindow()
     @State private var richText = RichTextController()
     @State private var dropping = false                // (7.0) files being dragged over the window
+    @State private var templateSaved = false           // (7.8)
+    @AppStorage(Outgoing.sendArchiveKey) private var sendArchiveDefault = false     // (7.8)
     let outgoing = Outgoing.shared
     let drafts = DraftStore.shared
 
@@ -227,6 +229,11 @@ struct ComposeView: View {
             ToolbarItem {
                 Button { attach() } label: { Label("Attach", systemImage: "paperclip") }
             }
+            // (7.8) Ready-made messages and snippets.
+            ToolbarItem {
+                TemplateMenu(use: { useTemplate($0) }, saveCurrent: { saveAsTemplate() },
+                             canSave: !draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
             ToolbarItem {
                 Toggle(isOn: Binding(get: { draft.trackReply ?? false }, set: { draft.trackReply = $0 })) {
                     Label("Track the reply", systemImage: "hourglass")
@@ -241,15 +248,36 @@ struct ComposeView: View {
                     .disabled(cannotSend)
                     .popover(isPresented: $showLater) { sendLaterPicker }
             }
+            // (7.8) Replies get Send & Archive next to Send. Settings → Writing decides which one ⌘Return does.
+            if isReply {
+                ToolbarItem {
+                    let archiveIsMain = sendArchiveDefault
+                    Button {
+                        Task { await send(at: nil, archive: !archiveIsMain) }
+                    } label: {
+                        Label(archiveIsMain ? "Send" : "Send & Archive", systemImage: archiveIsMain ? "paperplane" : "archivebox")
+                    }
+                    .labelStyle(.titleAndIcon)
+                    .keyboardShortcut(.return, modifiers: [.command, .shift])
+                    .disabled(cannotSend)
+                    .help(archiveIsMain ? "Send, and keep the conversation in the Inbox (⇧⌘Return)"
+                                        : "Send, then archive the conversation so it leaves the Inbox (⇧⌘Return)")
+                }
+            }
             ToolbarItem(placement: .confirmationAction) {
+                let archive = isReply && sendArchiveDefault
                 Button {
-                    Task { await send(at: nil) }
+                    Task { await send(at: nil, archive: archive) }
                 } label: {
-                    if sending { ProgressView().controlSize(.small) } else { Label("Send", systemImage: "paperplane.fill") }
+                    if sending {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label(archive ? "Send & Archive" : "Send", systemImage: archive ? "archivebox.fill" : "paperplane.fill")
+                    }
                 }
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(cannotSend)
-                .help(outgoing.delaySeconds > 0 ? "Sends after \(SendDelay(rawValue: outgoing.delaySeconds)?.label ?? "a short delay") (you can Undo)" : "Send now")
+                .help(sendHelp(archive: archive))
             }
         }
         .onAppear {
@@ -286,6 +314,58 @@ struct ComposeView: View {
             // Each account brings its own signature, unless you picked one yourself.
             if !draft.signatureChosen { draft.signatureID = outgoing.defaultSignatureID(for: draft.from) }
         }
+        .alert("Saved as a template", isPresented: $templateSaved) {
+            Button("OK") {}
+        } message: {
+            Text("It's in the Templates menu now. To rename it or change the wording, go to Settings → Writing → Templates.")
+        }
+    }
+
+    // MARK: Templates and Send & Archive (7.8)
+
+    /// A reply (or reply all): there's a conversation to archive.
+    private var isReply: Bool { draft.threadID != nil && draft.threadAccount != nil }
+
+    private func sendHelp(archive: Bool) -> String {
+        let first = archive ? "Send, then archive the conversation. " : ""
+        let when: String
+        if outgoing.delaySeconds > 0 {
+            when = "Sends after \(SendDelay(rawValue: outgoing.delaySeconds)?.label ?? "a short delay") (you can Undo)"
+        } else {
+            when = "Sends now"
+        }
+        return first + when + " (⌘Return)"
+    }
+
+    /// An empty message gets the whole template (and its subject, if the subject is still empty).
+    /// Otherwise it goes in where the cursor is.
+    private func useTemplate(_ t: MailTemplate) {
+        let text = Templates.shared.fill(t.body, to: draft.to)
+        if !t.subject.isEmpty && draft.subject.trimmingCharacters(in: .whitespaces).isEmpty {
+            draft.subject = Templates.shared.fill(t.subject, to: draft.to)
+        }
+        if draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draft.richBody = nil
+            draft.body = text
+        } else {
+            richText.insert(text)
+        }
+    }
+
+    /// Turns what you've written into a template. The person's first name becomes {first name}.
+    private func saveAsTemplate() {
+        var body = draft.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return }
+        let first = Templates.firstName(Templates.recipientName(draft.to))
+        if first != "there", first.count > 1,
+           let re = try? NSRegularExpression(pattern: "\\b\(NSRegularExpression.escapedPattern(for: first))\\b") {
+            body = re.stringByReplacingMatches(in: body, range: NSRange(body.startIndex..., in: body), withTemplate: "{first name}")
+        }
+        let subject = isReply ? "" : draft.subject
+        let firstLine = body.split(separator: "\n").first { !$0.lowercased().hasPrefix("hi") && !$0.lowercased().hasPrefix("dear") }
+        let name = subject.isEmpty ? String((firstLine ?? Substring(body)).prefix(40)) : subject
+        Templates.shared.all.append(MailTemplate(name: name, subject: subject, body: body))
+        templateSaved = true
     }
 
     // MARK: Drafts (4.6)
@@ -436,9 +516,11 @@ struct ComposeView: View {
     }
 
     /// - Parameter at: a chosen time (Send Later), or nil for Send (which uses the delay from Settings, if any).
-    private func send(at: Date?) async {
+    /// - Parameter archive: (7.8) Send & Archive: once it has gone, the conversation leaves the Inbox.
+    private func send(at: Date?, archive: Bool = false) async {
         let sameAccount = draft.from == draft.threadAccount
         let threadID = sameAccount ? draft.threadID : nil
+        let archiveKey: String? = archive ? draft.threadAccount.flatMap { a in draft.threadID.map { "\(a)|\($0)" } } : nil
         let body = draft.finalBody(signature: outgoing.signature(draft.signatureID)?.text)
         let html = draft.finalHTML(signature: outgoing.signature(draft.signatureID)?.text)
         let delay = outgoing.delaySeconds
@@ -454,9 +536,10 @@ struct ComposeView: View {
                                  html: html,
                                  inReplyTo: sameAccount ? draft.inReplyTo : nil, references: sameAccount ? draft.references : nil,
                                  attachments: attachments)
-            let item = ScheduledSend(account: draft.from, raw: raw, threadID: threadID,
+            var item = ScheduledSend(account: draft.from, raw: raw, threadID: threadID,
                                      sendAt: at ?? Date().addingTimeInterval(TimeInterval(delay)),
                                      subject: draft.subject, to: draft.to, draft: draft, attachments: attachments)
+            item.archiveThread = archiveKey
             outgoing.queue(item, showUndo: at == nil)
             // The outbox holds it now (Undo brings the window back, and the draft with it).
             finished = true
@@ -478,7 +561,24 @@ struct ComposeView: View {
         if ok {
             finished = true
             drafts.remove(draft.id)
+            if let archiveKey {
+                let m = model
+                Task { await m.archiveAfterSending(archiveKey) }
+            }
             dismiss()
+        }
+    }
+}
+
+extension AppModel {
+    /// (7.8) Send & Archive: the conversation (with any merged into it) leaves the Inbox once your reply has gone.
+    /// - Parameter key: "account|threadID" of the conversation you replied to.
+    func archiveAfterSending(_ key: String) async {
+        if let c = conversations(from: inboxThreads).first(where: { $0.threads.contains { $0.id == key } }) {
+            await archive(c)
+        } else {
+            // Not in the Inbox list right now (e.g. you replied from a search): just take it out of the Inbox.
+            await relabel(Conversation(id: groupKey(for: key) ?? key, threads: [], title: ""), remove: ["INBOX"])
         }
     }
 }

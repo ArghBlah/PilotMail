@@ -96,7 +96,7 @@ final class PhoneModel {
     static let signatureKey = "phoneSignature"
     static let undoSendKey = "phoneUndoSendSeconds"
 
-    @ObservationIgnored private var clients: [String: GoogleClient] = [:]
+    @ObservationIgnored private(set) var clients: [String: GoogleClient] = [:]     // (4.2) readable for the Calendar tab
     @ObservationIgnored private var imap: [String: IMAPService] = [:]
     /// Moved away on this iPhone; kept out of the list until the server agrees.
     @ObservationIgnored private var hidden: Set<String> = []

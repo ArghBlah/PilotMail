@@ -20,6 +20,7 @@ struct ScheduledSend: Codable, Identifiable {
     let draft: ComposeDraft      // so "Undo" can reopen it for editing
     let attachments: [MIME.OutgoingAttachment]
     var lastError: String?
+    var archiveThread: String? = nil   // (7.8) Send & Archive: "account|threadID" to archive once it has gone
 }
 
 /// Delay choices for Settings → Compose.
@@ -43,6 +44,7 @@ enum SendDelay: Int, CaseIterable, Identifiable {
 @Observable
 final class Outgoing {
     static let shared = Outgoing()
+    static let sendArchiveKey = "sendArchiveDefault"      // (7.8)
 
     // MARK: Signatures
 
@@ -131,6 +133,7 @@ final class Outgoing {
                 outbox.removeAll { $0.id == item.id }
                 try? FileManager.default.removeItem(at: Outgoing.folder.appendingPathComponent("\(item.id).json"))
                 if justQueued?.id == item.id { justQueued = nil }
+                if let key = item.archiveThread { await model.archiveAfterSending(key) }     // (7.8)
                 if let t = item.threadID {
                     let key = "\(item.account)|\(t)"
                     model.messageCache[key] = nil
@@ -242,9 +245,16 @@ struct ComposeSettings: View {
     @State private var selected: String?
     @AppStorage(DraftStore.gmailKey) private var draftsToGmail = true
     @AppStorage("composePlain") private var composePlain = false
+    @AppStorage(Outgoing.sendArchiveKey) private var sendArchive = false     // (7.8)
 
     var body: some View {
         Form {
+            // (7.8)
+            Section("Replies") {
+                Toggle("Make Send & Archive the main button when replying", isOn: $sendArchive)
+                Text("Replies get a Send & Archive button next to Send: your reply goes, and the conversation leaves the Inbox, all in one go. With this on, ⌘Return does Send & Archive and ⇧⌘Return just sends. With it off, it's the other way round. With a sending delay, the conversation leaves once the message has actually gone, so Undo still works.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Format") {
                 Toggle("Write new emails in plain text", isOn: $composePlain)
                 Text("Each message can still switch with the Rich Text / Plain Text buttons above where you type. Rich text keeps bold, italics, lists and links. Email has no RTF format of its own, so every mail app (Apple Mail and Gmail included) sends it as HTML, with a plain-text copy for apps that can't show it. Plain text sends just the words.")

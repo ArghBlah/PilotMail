@@ -37,7 +37,6 @@
     { "path": "MailWatcher.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "ImagesAndFormats.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "SpamFilter.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
-    { "path": "SavedSearches.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "Design.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "LaunchCache.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "SwipeActions.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
