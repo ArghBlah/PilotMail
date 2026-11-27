@@ -1,8 +1,594 @@
-//
-//  PhoneModel.swift
-//  PilotPhone
-//
-//  Created by Erik Sebellin-Ross on 11/25/26.
-//
+import SwiftUI
+import UIKit
+import AuthenticationServices
+import UserNotifications
 
-import Foundation
+// MARK: - The iPhone's mail model (iPhone 1.0, 2.0)
+//
+// Phase 1 is reading and tidying: your Inboxes from every account in one list, open a conversation,
+// archive, delete, mark read or unread. Each move waits 5 seconds (with Undo) before it reaches the server.
+// Accounts are added on the iPhone itself (its Keychain is separate from the Mac's). The list is saved,
+// so the app opens instantly on what you saw last, then checks for new mail.
+//
+// Phase 2 (2.0) is writing: new messages, Reply, Reply All, Forward. A sent message waits a few seconds
+// (Settings → Undo Send) so you can take it back. Drafts are kept on the iPhone and copied to the account's
+// Drafts folder, so your Mac sees them too. A message that couldn't be sent waits in Drafts, never lost.
+
+/// Opens the writing sheet.
+struct ComposeRequest: Identifiable {
+    let id = UUID()
+    var draft: PhoneDraft
+    /// When forwarding: the email whose attachments come along.
+    var forwardFrom: MailMessage? = nil
+}
+
+@MainActor @Observable
+final class PhoneModel {
+    var accounts: [Account] = [] { didSet { saveAccounts() } }
+    var inbox: [MailThread] = []
+    var isLoading = false
+    var lastChecked: Date?
+    /// Something that went wrong, shown at the top of the Inbox until you dismiss it.
+    var problem: String?
+    /// Accounts that couldn't be checked last time, and why.
+    var accountProblems: [String: String] = [:]
+    /// The archive or delete that's waiting its 5 seconds, so it can be undone.
+    var pending: PendingMove?
+
+    // (2.0) Writing
+    /// The message being written, if the writing sheet is open.
+    var composing: ComposeRequest?
+    /// The message that's waiting its Undo Send seconds.
+    var pendingSend: PhoneDraft?
+    /// Drafts and messages that couldn't be sent, newest first.
+    var drafts: [PhoneDraft] = []
+    /// Goes up each time a message is sent, so an open conversation shows your reply.
+    var sentCount = 0
+
+    struct PendingMove: Identifiable {
+        enum Kind { case archive, trash }
+        let id = UUID()
+        let thread: MailThread
+        let kind: Kind
+        let index: Int
+    }
+
+    static let badgeKey = "phoneBadge"
+    static let signatureKey = "phoneSignature"
+    static let undoSendKey = "phoneUndoSendSeconds"
+
+    @ObservationIgnored private var clients: [String: GoogleClient] = [:]
+    @ObservationIgnored private var imap: [String: IMAPService] = [:]
+    /// Moved away on this iPhone; kept out of the list until the server agrees.
+    @ObservationIgnored private var hidden: Set<String> = []
+    @ObservationIgnored private var commitTask: Task<Void, Never>?
+    @ObservationIgnored private var sendTask: Task<Void, Never>?
+    @ObservationIgnored private var rerun = false
+    /// People you've written to from this iPhone, newest first ("Name <address>" or just the address).
+    @ObservationIgnored private var recentRecipients: [String] = UserDefaults.standard.stringArray(forKey: "phoneRecipients") ?? []
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: "phoneAccounts"),
+           let saved = try? JSONDecoder().decode([Account].self, from: data) {
+            accounts = saved
+        }
+        for a in accounts { connect(a) }
+        let emails = Set(accounts.map(\.email))
+        inbox = Self.loadSavedInbox().filter { emails.contains($0.account) }
+        SummaryCache.shared.seed(inbox)
+        drafts = Self.loadDrafts()
+    }
+
+    // MARK: Accounts
+
+    private func saveAccounts() {
+        if let data = try? JSONEncoder().encode(accounts) { UserDefaults.standard.set(data, forKey: "phoneAccounts") }
+    }
+
+    private func connect(_ a: Account) {
+        if let s = a.imap { imap[a.email] = IMAPService(email: a.email, settings: s) }
+        else { clients[a.email] = GoogleClient(email: a.email) }
+    }
+
+    private var nextColor: String { pilotPalette[accounts.count % pilotPalette.count] }
+
+    private func add(_ a: Account) {
+        if let i = accounts.firstIndex(where: { $0.email == a.email }) {
+            accounts[i].imap = a.imap
+        } else {
+            accounts.append(a)
+        }
+        connect(a)
+    }
+
+    /// Opens Google's sign-in page. Returns a problem to show, or nil if it worked (or you cancelled).
+    func addGoogle() async -> String? {
+        do {
+            let tokens = try await GoogleAuth.shared.signIn()
+            let temp = GoogleClient(email: "", accessToken: tokens.access_token, expiresIn: tokens.expires_in)
+            let email = try await GmailAPI(client: temp).profile().emailAddress
+            Keychain.save(tokens.refresh_token!, for: email)
+            add(Account(email: email, colorHex: nextColor, includeInUnified: true))
+            clients[email] = GoogleClient(email: email, accessToken: tokens.access_token, expiresIn: tokens.expires_in)
+            await refresh()
+            return nil
+        } catch {
+            if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin { return nil }
+            return error.localizedDescription
+        }
+    }
+
+    /// Checks the address and app-specific password with iCloud, then adds it.
+    func addICloud(email rawEmail: String, password rawPassword: String) async -> String? {
+        let email = rawEmail.trimmingCharacters(in: .whitespaces).lowercased()
+        let password = rawPassword.trimmingCharacters(in: .whitespaces)
+        let settings = IMAPSettings.iCloud
+        do {
+            try await IMAPService.test(email: email, settings: settings, password: password)
+            Keychain.save(password, for: IMAPSettings.keychainKey(email))
+            add(Account(email: email, colorHex: nextColor, includeInUnified: true, imap: settings))
+            await refresh()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Takes an account off this iPhone only. Nothing changes on the server or on your Mac.
+    func remove(_ email: String) {
+        Keychain.delete(email)
+        Keychain.delete(IMAPSettings.keychainKey(email))
+        try? FileManager.default.removeItem(at: IMAPService.previewsURL(for: email))
+        clients[email] = nil
+        imap[email] = nil
+        accounts.removeAll { $0.email == email }
+        accountProblems[email] = nil
+        inbox.removeAll { $0.account == email }
+        saveInbox()
+        updateBadge()
+    }
+
+    func mail(_ account: String) -> MailService? {
+        if let s = imap[account] { return s }
+        return clients[account].map { GmailAPI(client: $0) }
+    }
+
+    func color(_ account: String) -> Color {
+        Color(hex: accounts.first { $0.email == account }?.colorHex ?? "#6C757D")
+    }
+
+    // MARK: Checking for mail
+
+    /// Every Inbox at once. If a check is already running, one more follows it (so a new account is included).
+    func refresh() async {
+        if isLoading { rerun = true; return }
+        isLoading = true
+        repeat {
+            rerun = false
+            await loadInboxes()
+        } while rerun
+        isLoading = false
+    }
+
+    private func loadInboxes() async {
+        var jobs: [(String, MailService)] = []
+        for a in accounts { if let s = mail(a.email) { jobs.append((a.email, s)) } }
+        guard !jobs.isEmpty else { inbox = []; return }
+
+        let results = await withTaskGroup(of: (String, Result<[MailThread], Error>).self) { group -> [(String, Result<[MailThread], Error>)] in
+            for (email, svc) in jobs {
+                group.addTask {
+                    do { return (email, .success(try await svc.threads(labelID: "INBOX", query: nil, max: 50))) }
+                    catch { return (email, .failure(error)) }
+                }
+            }
+            var out: [(String, Result<[MailThread], Error>)] = []
+            for await r in group { out.append(r) }
+            return out
+        }
+
+        var fresh: [MailThread] = []
+        var seen: Set<String> = []
+        for (email, result) in results {
+            switch result {
+            case .success(let threads):
+                accountProblems[email] = nil
+                fresh += threads
+                seen.formUnion(threads.map(\.id))
+            case .failure(let error):
+                // Keep what we had for that account, and say why it couldn't be checked.
+                accountProblems[email] = error.localizedDescription
+                fresh += inbox.filter { $0.account == email }
+            }
+        }
+        // The server has caught up with moves made here once they're gone from what it sends.
+        hidden = hidden.filter { seen.contains($0) }
+        let pendingID = pending?.thread.id
+        withAnimation {
+            inbox = fresh.filter { !hidden.contains($0.id) && $0.id != pendingID }.sorted { $0.date > $1.date }
+        }
+        lastChecked = Date()
+        saveInbox()
+        updateBadge()
+    }
+
+    // MARK: Archive, delete, read
+
+    func archive(_ t: MailThread) { move(t, .archive) }
+    func trash(_ t: MailThread) { move(t, .trash) }
+
+    private func move(_ t: MailThread, _ kind: PendingMove.Kind) {
+        flushPending()                                  // the one before goes through now
+        let index = inbox.firstIndex { $0.id == t.id }
+        hidden.insert(t.id)
+        withAnimation {
+            if let index { inbox.remove(at: index) }
+            pending = PendingMove(thread: t, kind: kind, index: index ?? 0)
+        }
+        saveInbox()
+        updateBadge()
+        commitTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            self?.flushPending()
+        }
+    }
+
+    /// Puts the last archived or deleted conversation back. Nothing reached the server yet.
+    func undo() {
+        commitTask?.cancel()
+        commitTask = nil
+        guard let p = pending else { return }
+        hidden.remove(p.thread.id)
+        withAnimation {
+            pending = nil
+            if !inbox.contains(where: { $0.id == p.thread.id }) {
+                inbox.insert(p.thread, at: min(p.index, inbox.count))
+            }
+        }
+        saveInbox()
+        updateBadge()
+    }
+
+    /// Sends the waiting archive or delete to the server now (also when the app goes to the background).
+    func flushPending() {
+        commitTask?.cancel()
+        commitTask = nil
+        guard let p = pending else { return }
+        withAnimation { pending = nil }
+        guard let svc = mail(p.thread.account) else { return }
+        let t = p.thread
+        withBackgroundTime("Archive") { [weak self] in
+            do {
+                switch p.kind {
+                case .archive: try await svc.modify(t.threadID, add: [], remove: ["INBOX"])
+                case .trash: try await svc.trash(t.threadID)
+                }
+            } catch {
+                guard let self else { return }
+                self.hidden.remove(t.id)
+                withAnimation {
+                    if !self.inbox.contains(where: { $0.id == t.id }) {
+                        self.inbox.insert(t, at: min(p.index, self.inbox.count))
+                    }
+                }
+                let verb = p.kind == .archive ? "archive" : "delete"
+                self.problem = "Couldn't \(verb) “\(t.subject)”. \(error.localizedDescription)"
+                self.saveInbox()
+                self.updateBadge()
+            }
+        }
+    }
+
+    func setUnread(_ t: MailThread, _ unread: Bool) {
+        if let i = inbox.firstIndex(where: { $0.id == t.id }) { inbox[i].unread = unread }
+        saveInbox()
+        updateBadge()
+        guard let svc = mail(t.account) else { return }
+        Task { [weak self] in
+            do {
+                if unread { try await svc.modify(t.threadID, add: ["UNREAD"], remove: []) }
+                else { try await svc.modify(t.threadID, add: [], remove: ["UNREAD"]) }
+            } catch {
+                self?.problem = "Couldn't mark “\(t.subject)” as \(unread ? "unread" : "read"). \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: Reading
+
+    func messages(_ t: MailThread) async throws -> [MailMessage] {
+        guard let svc = mail(t.account) else { throw APIError.notSignedIn(t.account) }
+        return try await svc.messages(threadID: t.threadID)
+    }
+
+    /// Pictures that are part of the email itself (not ones from the internet), by Content-ID.
+    func inlineImages(_ m: MailMessage) async -> [String: Data] {
+        guard !m.inline.isEmpty, let svc = mail(m.account) else { return [:] }
+        var out: [String: Data] = [:]
+        for (cid, info) in m.inline {
+            if let data = try? await svc.attachment(messageID: info.messageID, attachmentID: info.attachmentID) { out[cid] = data }
+        }
+        return out
+    }
+
+    /// One attachment's contents (for forwarding).
+    func attachmentData(_ a: AttachmentInfo, account: String) async -> Data? {
+        guard let svc = mail(account) else { return nil }
+        return try? await svc.attachment(messageID: a.messageID, attachmentID: a.attachmentID)
+    }
+
+    /// Downloads an attachment to a temporary file, for Quick Look (which can also share or save it).
+    func download(_ a: AttachmentInfo, account: String) async -> URL? {
+        guard let data = await attachmentData(a, account: account) else {
+            problem = "Couldn't download \(a.filename)."
+            return nil
+        }
+        do {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("Attachments/\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let name = a.filename.isEmpty ? "Attachment" : a.filename.replacingOccurrences(of: "/", with: "-")
+            let url = dir.appendingPathComponent(name)
+            try data.write(to: url)
+            return url
+        } catch {
+            problem = "Couldn't download \(a.filename). \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    // MARK: Writing (2.0)
+
+    func compose(_ draft: PhoneDraft, forwarding: MailMessage? = nil) {
+        flushSend()                                   // a message still in its Undo seconds goes now
+        composing = ComposeRequest(draft: draft, forwardFrom: forwarding)
+    }
+
+    /// A new message from the first account (or the one you pick in the sheet).
+    func composeNew() {
+        guard let from = accounts.first?.email else { return }
+        compose(PhoneDraft(from: from))
+    }
+
+    var undoSendSeconds: Int {
+        let d = UserDefaults.standard
+        return d.object(forKey: Self.undoSendKey) == nil ? 10 : d.integer(forKey: Self.undoSendKey)
+    }
+
+    /// Sends after the Undo Send seconds (straight away if that's off).
+    func send(_ d: PhoneDraft) {
+        flushSend()
+        let wait = undoSendSeconds
+        guard wait > 0 else { deliverNow(d); return }
+        withAnimation { pendingSend = d }
+        sendTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled else { return }
+            self?.flushSend()
+        }
+    }
+
+    /// Takes back the message that's waiting, and opens it again to change it.
+    func undoSend() {
+        sendTask?.cancel()
+        sendTask = nil
+        guard let d = pendingSend else { return }
+        withAnimation { pendingSend = nil }
+        composing = ComposeRequest(draft: d)
+    }
+
+    /// Sends the waiting message now (also when the app goes to the background).
+    func flushSend() {
+        sendTask?.cancel()
+        sendTask = nil
+        guard let d = pendingSend else { return }
+        withAnimation { pendingSend = nil }
+        deliverNow(d)
+    }
+
+    private func deliverNow(_ d: PhoneDraft) {
+        withBackgroundTime("Send") { [weak self] in await self?.deliver(d) }
+    }
+
+    private func deliver(_ d: PhoneDraft) async {
+        guard let svc = mail(d.from) else {
+            keepUnsent(d, because: "\(d.from) isn't on this iPhone any more.")
+            return
+        }
+        let sameAccount = d.threadAccount == d.from
+        let raw = rawMessage(d)
+        do {
+            try await svc.send(raw: raw, threadID: sameAccount ? d.threadID : nil)
+            rememberRecipients(d)
+            if let i = drafts.firstIndex(where: { $0.id == d.id }) {
+                let old = drafts.remove(at: i)
+                saveDrafts()
+                if let sid = old.serverDraftID ?? d.serverDraftID { await deleteServerDraft(sid, account: old.from) }
+            } else if let sid = d.serverDraftID {
+                await deleteServerDraft(sid, account: d.from)
+            }
+            sentCount += 1
+            try? await Task.sleep(for: .seconds(2))
+            await refresh()
+        } catch {
+            keepUnsent(d, because: error.localizedDescription)
+        }
+    }
+
+    private func keepUnsent(_ d: PhoneDraft, because reason: String) {
+        var f = d
+        f.failed = reason
+        f.savedAt = Date()
+        upsertDraft(f)
+        let name = d.subject.isEmpty ? "your message" : "“\(d.subject)”"
+        problem = "Couldn't send \(name). It's waiting in Drafts at the top of your Inbox: tap it to try again. \(reason)"
+    }
+
+    /// The message as it goes out: your writing, your signature, then the email you're replying to.
+    private func rawMessage(_ d: PhoneDraft) -> String {
+        let sameAccount = d.threadAccount == d.from
+        let signature = UserDefaults.standard.string(forKey: Self.signatureKey)
+        return MIME.build(from: d.from, to: d.to, cc: d.cc, bcc: d.bcc, subject: d.subject,
+                          body: d.finalBody(signature: signature), html: nil,
+                          inReplyTo: sameAccount ? d.inReplyTo : nil, references: sameAccount ? d.references : nil,
+                          attachments: d.attachments)
+    }
+
+    // MARK: Drafts (2.0)
+
+    /// Keeps a draft on this iPhone, and copies it to the account's Drafts folder so your Mac sees it too.
+    func saveDraft(_ d: PhoneDraft) {
+        var d = d
+        d.savedAt = Date()
+        d.failed = nil
+        upsertDraft(d)
+        guard let svc = mail(d.from) else { return }
+        let raw = rawMessage(d)
+        let threadID = d.threadAccount == d.from ? d.threadID : nil
+        let existing = d.serverDraftID
+        let id = d.id
+        Task { [weak self] in
+            do {
+                let remote: RemoteDraft
+                if let existing { remote = try await Self.updateServerDraft(svc, existing, raw: raw, threadID: threadID) }
+                else { remote = try await Self.createServerDraft(svc, raw: raw, threadID: threadID) }
+                guard let self, let i = self.drafts.firstIndex(where: { $0.id == id }) else { return }
+                self.drafts[i].serverDraftID = remote.id
+                self.saveDrafts()
+            } catch {
+                // It's still safe on this iPhone; the Mac just won't see it until it's saved again.
+            }
+        }
+    }
+
+    func deleteDraft(_ d: PhoneDraft) {
+        let sid = drafts.first(where: { $0.id == d.id })?.serverDraftID ?? d.serverDraftID
+        withAnimation { drafts.removeAll { $0.id == d.id } }
+        saveDrafts()
+        if let sid { Task { [weak self] in await self?.deleteServerDraft(sid, account: d.from) } }
+    }
+
+    private func upsertDraft(_ d: PhoneDraft) {
+        var d = d
+        if let i = drafts.firstIndex(where: { $0.id == d.id }) {
+            if d.serverDraftID == nil { d.serverDraftID = drafts[i].serverDraftID }
+            drafts.remove(at: i)
+        }
+        withAnimation { drafts.insert(d, at: 0) }
+        saveDrafts()
+    }
+
+    private func deleteServerDraft(_ id: String, account: String) async {
+        guard let svc = mail(account) else { return }
+        if let g = svc as? GmailAPI { try? await g.deleteDraft(id) }
+        else if let i = svc as? IMAPService { try? await i.deleteDraft(id) }
+    }
+
+    private static func createServerDraft(_ svc: MailService, raw: String, threadID: String?) async throws -> RemoteDraft {
+        if let g = svc as? GmailAPI { return try await g.createDraft(raw: raw, threadID: threadID) }
+        if let i = svc as? IMAPService { return try await i.createDraft(raw: raw, threadID: threadID) }
+        throw MailError.server("This account can't keep drafts.")
+    }
+
+    private static func updateServerDraft(_ svc: MailService, _ id: String, raw: String, threadID: String?) async throws -> RemoteDraft {
+        if let g = svc as? GmailAPI { return try await g.updateDraft(id, raw: raw, threadID: threadID) }
+        if let i = svc as? IMAPService { return try await i.updateDraft(id, raw: raw, threadID: threadID) }
+        throw MailError.server("This account can't keep drafts.")
+    }
+
+    // MARK: Who to write to (2.0)
+
+    private func rememberRecipients(_ d: PhoneDraft) {
+        let sent = PhoneDraft.splitAddresses([d.to, d.cc, d.bcc].joined(separator: ","))
+        guard !sent.isEmpty else { return }
+        let addresses = Set(sent.map { MIME.address($0).lowercased() })
+        recentRecipients = sent + recentRecipients.filter { !addresses.contains(MIME.address($0).lowercased()) }
+        if recentRecipients.count > 200 { recentRecipients = Array(recentRecipients.prefix(200)) }
+        UserDefaults.standard.set(recentRecipients, forKey: "phoneRecipients")
+    }
+
+    /// Up to 4 people matching what you've typed: ones you've written to first, then people in your Inbox.
+    func suggestions(for typed: String, excluding already: String) -> [String] {
+        let q = typed.trimmingCharacters(in: .whitespaces).lowercased()
+        guard q.count >= 2 else { return [] }
+        let mine = Set(accounts.map { $0.email.lowercased() })
+        var skip = Set(PhoneDraft.splitAddresses(already).map { MIME.address($0).lowercased() }).union(mine)
+        var pool = recentRecipients
+        for t in inbox where !t.lastFromMe && !t.fromAddress.isEmpty {
+            let name = t.from.trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
+            if name.isEmpty || name.contains("@") { pool.append(t.fromAddress) }
+            else if name.contains(",") { pool.append("\"\(name)\" <\(t.fromAddress)>") }
+            else { pool.append("\(name) <\(t.fromAddress)>") }
+        }
+        var out: [String] = []
+        for p in pool {
+            let a = MIME.address(p).lowercased()
+            guard !skip.contains(a), p.lowercased().contains(q) else { continue }
+            skip.insert(a)
+            out.append(p)
+            if out.count == 4 { break }
+        }
+        return out
+    }
+
+    // MARK: Saved between launches
+
+    private static var folder: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PilotMail", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static var inboxFile: URL { folder.appendingPathComponent("phone-inbox.json") }
+    private static var draftsFile: URL { folder.appendingPathComponent("phone-drafts.json") }
+
+    private static func loadSavedInbox() -> [MailThread] {
+        guard let data = try? Data(contentsOf: inboxFile) else { return [] }
+        return (try? JSONDecoder().decode([MailThread].self, from: data)) ?? []
+    }
+
+    private func saveInbox() {
+        if let data = try? JSONEncoder().encode(inbox) { try? data.write(to: Self.inboxFile, options: .atomic) }
+    }
+
+    private static func loadDrafts() -> [PhoneDraft] {
+        guard let data = try? Data(contentsOf: draftsFile) else { return [] }
+        return (try? JSONDecoder().decode([PhoneDraft].self, from: data)) ?? []
+    }
+
+    private func saveDrafts() {
+        if let data = try? JSONEncoder().encode(drafts) {
+            try? data.write(to: Self.draftsFile, options: [.atomic, .completeFileProtection])
+        }
+    }
+
+    /// The number on the app icon: unread conversations in the Inbox, if you've turned it on.
+    func updateBadge() {
+        let n = UserDefaults.standard.bool(forKey: Self.badgeKey) ? inbox.filter(\.unread).count : 0
+        Task { try? await UNUserNotificationCenter.current().setBadgeCount(n) }
+    }
+
+    /// Asks iOS for a little time to finish (sending, archiving) if you leave the app straight away.
+    private func withBackgroundTime(_ name: String, _ work: @escaping @MainActor () async -> Void) {
+        let ticket = BackgroundTicket()
+        // iOS calls this on the main thread if time runs out.
+        ticket.id = UIApplication.shared.beginBackgroundTask(withName: name) { MainActor.assumeIsolated { ticket.end() } }
+        Task { @MainActor in
+            await work()
+            ticket.end()
+        }
+    }
+}
+
+/// Holds iOS's "a little more time" ticket, so it's handed back exactly once.
+private final class BackgroundTicket: @unchecked Sendable {
+    var id = UIBackgroundTaskIdentifier.invalid
+
+    @MainActor func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}

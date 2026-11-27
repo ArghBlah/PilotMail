@@ -1,8 +1,486 @@
-//
-//  PhoneCompose.swift
-//  PIlotMail
-//
-//  Created by Erik Sebellin-Ross on 11/26/26.
-//
+import SwiftUI
+import UIKit
+import PhotosUI
+import UniformTypeIdentifiers
 
-import Foundation
+// MARK: - Writing (iPhone 2.0)
+//
+// New messages, Reply, Reply All and Forward (attachments come along). Add photos or files.
+// Suggestions as you type a name or address: people you've written to from this iPhone, then people in your Inbox.
+// Cancel asks whether to keep a draft. Sent messages wait a few seconds so you can undo them.
+
+/// Which kind of answer to an email.
+enum ReplyKind { case reply, replyAll, forward }
+
+/// A message being written. Kept on the iPhone while it's a draft.
+struct PhoneDraft: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var from: String
+    var to = ""
+    var cc = ""
+    var bcc = ""
+    var subject = ""
+    var body = ""
+    /// The email you're replying to or forwarding, added below your signature.
+    var quote = ""
+    var includeQuote = true
+    var inReplyTo: String?
+    var references: String?
+    var threadID: String?
+    var threadAccount: String?                // replies only stay in the conversation from the same account
+    var attachments: [MIME.OutgoingAttachment] = []
+    var savedAt = Date()
+    /// The copy in the account's Drafts folder (so your Mac sees it).
+    var serverDraftID: String?
+    /// Why it couldn't be sent, if it couldn't.
+    var failed: String?
+
+    init(from: String) { self.from = from }
+
+    var hasRecipients: Bool {
+        ![to, cc, bcc].allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
+    var attachmentBytes: Int { attachments.reduce(0) { $0 + $1.data.count } }
+
+    // MARK: Reply and forward
+
+    static func reply(to m: MailMessage, all: Bool, me: String) -> PhoneDraft {
+        var d = PhoneDraft(from: me)
+        let mine = me.lowercased()
+        let wroteIt = MIME.address(m.from).lowercased() == mine
+        // Replying to your own email goes to the people you sent it to.
+        let primary = wroteIt ? m.to : (m.replyTo.isEmpty ? m.from : m.replyTo)
+        d.to = primary
+        if all {
+            let taken = Set(splitAddresses(primary).map { MIME.address($0).lowercased() }).union([mine])
+            var seen = taken
+            var others: [String] = []
+            for p in splitAddresses(wroteIt ? m.cc : m.to + "," + m.cc) {
+                let a = MIME.address(p).lowercased()
+                guard !a.isEmpty, !seen.contains(a) else { continue }
+                seen.insert(a)
+                others.append(p)
+            }
+            d.cc = others.joined(separator: ", ")
+        }
+        d.subject = m.subject.lowercased().hasPrefix("re:") ? m.subject : "Re: \(m.subject)"
+        let text = MIME.plainText(m.html)
+        let quoted = text.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
+        d.quote = "On \(m.date.formatted(date: .abbreviated, time: .shortened)), \(m.fromName) wrote:\n\(quoted)"
+        d.inReplyTo = m.messageIDHeader
+        d.references = m.references
+        d.threadID = m.threadID
+        d.threadAccount = m.account
+        return d
+    }
+
+    static func forward(_ m: MailMessage, me: String) -> PhoneDraft {
+        var d = PhoneDraft(from: me)
+        d.subject = m.subject.lowercased().hasPrefix("fwd:") ? m.subject : "Fwd: \(m.subject)"
+        d.quote = """
+        ---------- Forwarded message ----------
+        From: \(m.from)
+        Date: \(m.date.formatted(date: .complete, time: .shortened))
+        Subject: \(m.subject)
+        To: \(m.to)
+
+        \(MIME.plainText(m.html))
+        """
+        return d
+    }
+
+    /// Whether Reply All would add anyone beyond the sender.
+    static func canReplyAll(_ m: MailMessage, me: String) -> Bool {
+        let d = reply(to: m, all: true, me: me)
+        return !d.cc.isEmpty || splitAddresses(d.to).count > 1
+    }
+
+    /// The full text that goes out: your writing, the signature, then the quoted email.
+    func finalBody(signature: String?) -> String {
+        var out = body.trimmingCharacters(in: .newlines)
+        if let s = signature?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { out += "\n\n" + s }
+        if includeQuote && !quote.isEmpty { out += "\n\n" + quote }
+        return out
+    }
+
+    /// "Ann <a@x.com>, "Smith, Bo" <b@y.com>" → two people (commas inside quotes don't split).
+    static func splitAddresses(_ s: String) -> [String] {
+        var out: [String] = []
+        var current = ""
+        var quoted = false, angled = false
+        for ch in s {
+            switch ch {
+            case "\"": quoted.toggle(); current.append(ch)
+            case "<": angled = true; current.append(ch)
+            case ">": angled = false; current.append(ch)
+            case "," where !quoted && !angled, ";" where !quoted && !angled:
+                let t = current.trimmingCharacters(in: .whitespaces)
+                if !t.isEmpty { out.append(t) }
+                current = ""
+            default: current.append(ch)
+            }
+        }
+        let t = current.trimmingCharacters(in: .whitespaces)
+        if !t.isEmpty { out.append(t) }
+        return out
+    }
+}
+
+// MARK: - The writing sheet
+
+struct PhoneCompose: View {
+    @Environment(PhoneModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: PhoneDraft
+    @State private var original: PhoneDraft
+    private let forwardFrom: MailMessage?
+    private let isSavedDraft: Bool
+
+    @State private var showCcBcc: Bool
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var showFiles = false
+    @State private var adding = false
+    @State private var forwardLoaded = false
+    @State private var confirmCancel = false
+    @State private var confirmNoSubject = false
+    @State private var showQuote = false
+    @State private var problem: String?
+    @FocusState private var focus: Field?
+
+    enum Field: Hashable { case to, cc, bcc, subject, body }
+
+    /// Gmail won't take much more than this (attachments grow by a third when they're sent).
+    private static let maxBytes = 18 * 1024 * 1024
+
+    init(request: ComposeRequest, isSavedDraft: Bool) {
+        _draft = State(initialValue: request.draft)
+        _original = State(initialValue: request.draft)
+        _showCcBcc = State(initialValue: !request.draft.cc.isEmpty || !request.draft.bcc.isEmpty)
+        forwardFrom = request.forwardFrom
+        self.isSavedDraft = isSavedDraft
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let failed = draft.failed {
+                        Label("This didn't send last time: \(failed)", systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal).padding(.vertical, 8)
+                        Divider()
+                    }
+                    if model.accounts.count > 1 { fromRow; Divider() }
+                    recipientRow("To", $draft.to, .to)
+                    if showCcBcc {
+                        recipientRow("Cc", $draft.cc, .cc)
+                        recipientRow("Bcc", $draft.bcc, .bcc)
+                    }
+                    HStack {
+                        TextField("Subject", text: $draft.subject)
+                            .focused($focus, equals: .subject)
+                            .submitLabel(.next)
+                            .onSubmit { focus = .body }
+                        if !showCcBcc {
+                            Button("Cc/Bcc") { withAnimation { showCcBcc = true } }
+                                .font(.footnote)
+                        }
+                    }
+                    .padding(.horizontal).padding(.vertical, 10)
+                    Divider()
+                    TextField("Write your message", text: $draft.body, axis: .vertical)
+                        .lineLimit(10...)
+                        .focused($focus, equals: .body)
+                        .padding(.horizontal).padding(.vertical, 10)
+                    if let s = signature {
+                        Text(s).font(.subheadline).foregroundStyle(.secondary)
+                            .padding(.horizontal).padding(.bottom, 8)
+                    }
+                    if !draft.attachments.isEmpty || adding { attachmentList }
+                    if !draft.quote.isEmpty { quoteSection }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { cancel() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button { send() } label: { Image(systemName: "paperplane.fill") }
+                        .disabled(!draft.hasRecipients || adding)
+                        .accessibilityLabel("Send")
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    attachButtons
+                    Spacer()
+                    Button { focus = nil } label: { Image(systemName: "keyboard.chevron.compact.down") }
+                        .accessibilityLabel("Hide Keyboard")
+                }
+                ToolbarItemGroup(placement: .bottomBar) {
+                    if focus == nil {
+                        attachButtons
+                        Spacer()
+                    }
+                }
+            }
+            .alert("Can't send yet", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(problem ?? "") }
+            .confirmationDialog("Send without a subject?", isPresented: $confirmNoSubject, titleVisibility: .visible) {
+                Button("Send Anyway") { finishSend() }
+                Button("Add a Subject", role: .cancel) { focus = .subject }
+            }
+            .confirmationDialog("Keep this message?", isPresented: $confirmCancel, titleVisibility: .visible) {
+                Button("Save Draft") { model.saveDraft(draft); dismiss() }
+                Button(isSavedDraft ? "Delete Draft" : "Don't Save", role: .destructive) {
+                    if isSavedDraft { model.deleteDraft(draft) }
+                    dismiss()
+                }
+                Button("Keep Writing", role: .cancel) {}
+            } message: {
+                Text("A saved draft waits at the top of your Inbox, and in your Drafts folder on your Mac.")
+            }
+            .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                if case .success(let urls) = result { addFiles(urls) }
+            }
+            .onChange(of: photoItems) { _, items in
+                guard !items.isEmpty else { return }
+                Task { await addPhotos(items) }
+            }
+        }
+        .interactiveDismissDisabled(draft != original)
+        .task { await loadForwardedAttachments() }
+        .onAppear {
+            if focus == nil { focus = draft.hasRecipients ? .body : .to }
+        }
+    }
+
+    private var title: String {
+        if draft.subject.lowercased().hasPrefix("re:") && draft.threadID != nil { return "Reply" }
+        if draft.subject.lowercased().hasPrefix("fwd:") { return "Forward" }
+        return "New Message"
+    }
+
+    private var signature: String? {
+        let s = UserDefaults.standard.string(forKey: PhoneModel.signatureKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return s.isEmpty ? nil : s
+    }
+
+    // MARK: Rows
+
+    private var fromRow: some View {
+        HStack {
+            Text("From").foregroundStyle(.secondary)
+            Menu {
+                ForEach(model.accounts) { a in
+                    Button { draft.from = a.email } label: {
+                        if a.email == draft.from { Label(a.email, systemImage: "checkmark") } else { Text(a.email) }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Circle().fill(model.color(draft.from)).frame(width: 8, height: 8)
+                    Text(draft.from).lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                }
+            }
+            Spacer()
+        }
+        .padding(.horizontal).padding(.vertical, 10)
+    }
+
+    private func recipientRow(_ label: String, _ text: Binding<String>, _ field: Field) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(label).foregroundStyle(.secondary)
+                TextField("", text: text, axis: .vertical)
+                    .lineLimit(1...4)
+                    .keyboardType(.emailAddress)
+                    .textContentType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($focus, equals: field)
+                    .accessibilityLabel(label)
+            }
+            .padding(.horizontal).padding(.vertical, 10)
+            if focus == field {
+                let typed = Self.lastPart(text.wrappedValue)
+                let found = model.suggestions(for: typed, excluding: text.wrappedValue)
+                ForEach(found, id: \.self) { s in
+                    Button {
+                        text.wrappedValue = Self.replacingLastPart(text.wrappedValue, with: s)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(MIME.displayName(s).replacingOccurrences(of: "\"", with: "")).lineLimit(1)
+                            if MIME.displayName(s) != s {
+                                Text(MIME.address(s)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal).padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .background(Color(uiColor: .secondarySystemBackground))
+                }
+            }
+            Divider()
+        }
+    }
+
+    /// What you're typing now: the part after the last comma.
+    private static func lastPart(_ s: String) -> String {
+        guard let i = s.lastIndex(where: { $0 == "," || $0 == ";" }) else { return s }
+        return String(s[s.index(after: i)...])
+    }
+
+    private static func replacingLastPart(_ s: String, with person: String) -> String {
+        guard let i = s.lastIndex(where: { $0 == "," || $0 == ";" }) else { return person + ", " }
+        return String(s[...i]) + " " + person + ", "
+    }
+
+    // MARK: Attachments
+
+    private var attachButtons: some View {
+        HStack(spacing: 18) {
+            PhotosPicker(selection: $photoItems, maxSelectionCount: 10, matching: .images) {
+                Image(systemName: "photo.on.rectangle")
+            }
+            .accessibilityLabel("Add Photos")
+            Button { showFiles = true } label: { Image(systemName: "paperclip") }
+                .accessibilityLabel("Add a File")
+        }
+        .disabled(adding)
+    }
+
+    private var attachmentList: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(draft.attachments.enumerated()), id: \.offset) { i, a in
+                HStack {
+                    Image(systemName: "doc")
+                    Text(a.filename).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(a.data.count), countStyle: .file))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button { withAnimation { _ = draft.attachments.remove(at: i) } } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Remove \(a.filename)")
+                }
+                .padding(8)
+                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+            }
+            if adding {
+                HStack { ProgressView(); Text("Adding attachments…").font(.footnote).foregroundStyle(.secondary) }
+            }
+            if draft.attachmentBytes > Self.maxBytes {
+                Text("That's more than mail can carry (about 18 MB). Remove something, or share a link instead.")
+                    .font(.footnote).foregroundStyle(.red)
+            }
+        }
+        .padding(.horizontal).padding(.vertical, 8)
+    }
+
+    private func addPhotos(_ items: [PhotosPickerItem]) async {
+        adding = true
+        for item in items {
+            guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
+            // As JPEG: every phone and computer can open it, and it's smaller.
+            let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.8) ?? data
+            let n = draft.attachments.filter { $0.filename.hasPrefix("Photo ") }.count + 1
+            draft.attachments.append(MIME.OutgoingAttachment(filename: "Photo \(n).jpg", data: jpeg))
+        }
+        photoItems = []
+        adding = false
+    }
+
+    private func addFiles(_ urls: [URL]) {
+        for url in urls {
+            let ok = url.startAccessingSecurityScopedResource()
+            defer { if ok { url.stopAccessingSecurityScopedResource() } }
+            if let data = try? Data(contentsOf: url) {
+                draft.attachments.append(MIME.OutgoingAttachment(filename: url.lastPathComponent, data: data))
+            } else {
+                problem = "Couldn't read \(url.lastPathComponent)."
+            }
+        }
+    }
+
+    /// Forwarding: the original's attachments come along.
+    private func loadForwardedAttachments() async {
+        guard !forwardLoaded, let m = forwardFrom, !m.attachments.isEmpty, draft.attachments.isEmpty else { return }
+        forwardLoaded = true
+        adding = true
+        var failed: [String] = []
+        for a in m.attachments {
+            if let data = await model.attachmentData(a, account: m.account) {
+                draft.attachments.append(MIME.OutgoingAttachment(filename: a.filename, data: data))
+            } else {
+                failed.append(a.filename)
+            }
+        }
+        adding = false
+        original = draft                    // the attachments alone aren't a change worth asking about
+        if !failed.isEmpty { problem = "Couldn't add \(failed.joined(separator: ", ")). You can still send without it." }
+    }
+
+    // MARK: The email you're replying to
+
+    private var quoteSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(draft.subject.lowercased().hasPrefix("fwd:") ? "Include the forwarded email" : "Include the email you're replying to",
+                   isOn: $draft.includeQuote)
+                .font(.footnote)
+            if draft.includeQuote {
+                Button(showQuote ? "Hide it" : "Show it") { withAnimation { showQuote.toggle() } }
+                    .font(.footnote)
+                if showQuote {
+                    Text(draft.quote)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .padding(.horizontal).padding(.vertical, 10)
+    }
+
+    // MARK: Send and cancel
+
+    private func send() {
+        let everyone = PhoneDraft.splitAddresses([draft.to, draft.cc, draft.bcc].joined(separator: ","))
+        if let bad = everyone.first(where: { !Self.looksLikeAddress(MIME.address($0)) }) {
+            problem = "“\(bad)” doesn't look like an email address. Check for a typo, or a missing comma between two people."
+            return
+        }
+        if draft.attachmentBytes > Self.maxBytes {
+            problem = "The attachments are more than mail can carry (about 18 MB). Remove something, or share a link instead."
+            return
+        }
+        if draft.subject.trimmingCharacters(in: .whitespaces).isEmpty { confirmNoSubject = true; return }
+        finishSend()
+    }
+
+    private func finishSend() {
+        var d = draft
+        d.failed = nil
+        model.send(d)
+        dismiss()
+    }
+
+    private func cancel() {
+        if draft == original { dismiss(); return }
+        focus = nil
+        confirmCancel = true
+    }
+
+    private static func looksLikeAddress(_ a: String) -> Bool {
+        let parts = a.split(separator: "@")
+        return parts.count == 2 && parts[1].contains(".") && !a.contains(" ")
+    }
+}
