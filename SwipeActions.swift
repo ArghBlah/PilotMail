@@ -63,7 +63,7 @@ enum SwipeAction: String, CaseIterable, Identifiable, Codable {
         case .delete: return "trash"
         case .spam: return "xmark.octagon"
         case .toggleRead: return "envelope.badge"
-        case .setAside: return "pause.circle"
+        case .setAside: return "rectangle.stack"      // (8.0.1)
         case .remind: return "clock"
         case .remindTomorrow: return "sunrise"
         case .moveToFolder: return "folder"
@@ -375,7 +375,7 @@ private struct SwipePreview: View {
             ForEach(list) { a in
                 VStack(spacing: 2) {
                     Image(systemName: a.icon)
-                    Text(a.title.replacingOccurrences(of: "…", with: "")).font(.system(size: 9)).lineLimit(1)
+                    Text(a.title.replacingOccurrences(of: "…", with: "")).font(.caption2).lineLimit(1)      // (8.0) a standard size, not 9-point
                 }
                 .foregroundStyle(.white)
                 .frame(width: 62, height: 44)

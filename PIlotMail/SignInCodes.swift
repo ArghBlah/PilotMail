@@ -61,7 +61,7 @@ final class SignInCodes {
         pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
         pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         let count = pb.changeCount
-        Notifier.now(title: "\(code) copied", body: "Sign-in code from \(sender). Press ⌘V to paste it.")
+        Notifier.now(title: "\(code) copied", body: "Sign-in code from \(sender). Press ⌘V to paste it.", level: .normal, group: .mail)
         clearTask?.cancel()
         clearTask = Task {
             try? await Task.sleep(for: .seconds(120))

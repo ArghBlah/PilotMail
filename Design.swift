@@ -343,10 +343,14 @@ struct AreaSwitcher: View {
     @AppStorage(PilotLook.key) private var classic = false
     @Namespace private var space
 
-    private let areas: [(AppMode, String, String)] = [
-        (.mail, "Mail", "tray.2"), (.todos, "To-dos", "checklist"),
-        (.calendar, "Calendar", "calendar"), (.routines, "Routines", "repeat.circle")
-    ]
+    /// (8.0) Routines can be hidden in Settings → Features.
+    private var areas: [(AppMode, String, String)] {
+        let all: [(AppMode, String, String)] = [
+            (.mail, "Mail", "tray.2"), (.todos, "To-dos", "checklist"),
+            (.calendar, "Calendar", "calendar"), (.routines, "Routines", "repeat.circle")
+        ]
+        return all.filter { $0.0 != .routines || Features.shared.isShown(.routines) }
+    }
 
     var body: some View {
         if classic {

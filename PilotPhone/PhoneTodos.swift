@@ -283,6 +283,8 @@ final class PhoneTodos {
             content.title = title
             content.body = t.title
             content.sound = .default
+            content.interruptionLevel = .timeSensitive     // (4.4) you asked to be told at this time: can come through a Focus
+            content.threadIdentifier = "todos"
             let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: when)
             center.add(UNNotificationRequest(identifier: id, content: content,
                                              trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))

@@ -94,8 +94,12 @@ struct ContentView: View {
             ToolbarItem(id: "timer") { TimerPill() }
                 .customizationBehavior(.disabled)
             ToolbarItem(id: "focus") {
-                Button { toggleFocus() } label: { Label("Focus", systemImage: "scope") }
-                    .help("Focus mode (⇧⌘F): just one thing at a time")
+                if Features.shared.isShown(.focus) {      // (8.0) can be hidden in Settings → Features
+                    Button { toggleFocus() } label: { Label("Focus", systemImage: "scope") }
+                        .help("Focus mode (⇧⌘F): just one thing at a time")
+                } else {
+                    Color.clear.frame(width: 1, height: 1)
+                }
             }
             ToolbarItem(id: "outbox") { OutboxButton() }
                 .customizationBehavior(.disabled)
@@ -171,6 +175,15 @@ struct ContentView: View {
         .onChange(of: model.focusConversation) { if model.focusConversation != nil { sidebar = .mail } }
         .onChange(of: model.showMailRequest) { sidebar = .mail }          // (7.7)
         .onChange(of: MailKeys.shared.searchRequest) { searchOpen = true }    // (7.9) the / key
+        // (8.0) Notice what you use, for Settings → Features. A hidden tab you were on goes back to the Inbox.
+        .onChange(of: model.mailFilter, initial: true) { _, f in
+            if let feature = PilotFeature.forTab(f) { Features.shared.used(feature) }
+        }
+        .onChange(of: current.area) { _, a in if a == .routines { Features.shared.used(.routines) } }
+        .onChange(of: Features.shared.hidden) {
+            if !MailFilter.visible.contains(model.mailFilter) { model.mailFilter = .inbox }
+            if current.area == .routines && !Features.shared.isShown(.routines) { sidebar = .mail }
+        }
         .sheet(isPresented: Bindable(MailKeys.shared).showSheet) { MailKeysSheet() }   // (7.9) ? and ⌘/
         .onChange(of: routines.showPage) { if routines.showPage { sidebar = .routines; routines.showPage = false } }
         .onChange(of: sidebar) {
@@ -275,6 +288,7 @@ struct ContentView: View {
     }
 
     private func toggleFocus() {
+        Features.shared.used(.focus)                      // (8.0)
         PilotFocus.shared.isOpen ? PilotFocus.shared.close() : PilotFocus.shared.open(current == .mail ? .email : .todo)
     }
 
@@ -527,24 +541,19 @@ struct Sidebar: View {
                 }
             }
 
-            Section("Accounts in unified view") {
-                ForEach($model.accounts) { $a in
-                    Toggle(isOn: $a.includeInUnified) {
-                        HStack(spacing: 6) {
-                            Circle().fill(Color(hex: a.colorHex)).frame(width: 8, height: 8)
-                            Text(a.email).lineLimit(1).truncationMode(.middle)
-                        }
+            // (8.0) Which accounts show in the unified Inbox is in Settings → Accounts now. Adding an account
+            // only shows here while there are none yet.
+            if model.accounts.isEmpty {
+                Section("Accounts") {
+                    Button { Task { await model.addAccount() } } label: {
+                        Label("Add Google account…", systemImage: "person.crop.circle.badge.plus")
                     }
-                    .toggleStyle(.checkbox)
+                    .buttonStyle(.borderless)
+                    Button { showAddIMAP = true } label: {
+                        Label("Add iCloud account…", systemImage: "icloud")
+                    }
+                    .buttonStyle(.borderless)
                 }
-                Button { Task { await model.addAccount() } } label: {
-                    Label("Add Google account…", systemImage: "person.crop.circle.badge.plus")
-                }
-                .buttonStyle(.borderless)
-                Button { showAddIMAP = true } label: {
-                    Label("Add iCloud account…", systemImage: "icloud")
-                }
-                .buttonStyle(.borderless)
             }
         }
         .listStyle(.sidebar)

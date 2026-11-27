@@ -29,6 +29,7 @@ enum SettingsPages {
         ]),
         ("Pilot Mail", [
             SettingsPage(id: "appearance", title: "Appearance", icon: "paintpalette", parts: ["Appearance"]),
+            SettingsPage(id: "features", title: "Features", icon: "square.grid.2x2", parts: ["Features"]),     // (8.0)
             SettingsPage(id: "insights", title: "Insights", icon: "chart.bar.xaxis", parts: ["Insights"]),
             SettingsPage(id: "sync", title: "Sync", icon: "arrow.triangle.2.circlepath", parts: ["Sync"])     // (7.6)
         ])
@@ -97,6 +98,7 @@ private struct SettingsDetail: View {
         case "Compose": ComposeSettings()
         case "Templates": TemplatesSettings()                    // (7.8)
         case "Keyboard": KeyboardSettings()                      // (7.9)
+        case "Features": FeaturesSettings()                      // (8.0)
         case "Privacy": PrivacySettings()
         case "Blocked & Allowed": SenderRulesSettings()
         case "Day": DaySettings()
@@ -130,7 +132,6 @@ struct AccountsSettings: View {
                                 .font(.caption2).padding(.horizontal, 6).padding(.vertical, 1)
                                 .background(.quaternary, in: Capsule())
                             Spacer()
-                            Toggle("In unified view", isOn: $a.includeInUnified).toggleStyle(.checkbox)
                             Button("Remove", role: .destructive) { model.removeAccount(a.email) }
                         }
                         AccountDownloadRow(email: a.email)
@@ -141,6 +142,22 @@ struct AccountsSettings: View {
                     Button("Add Google account…") { Task { await model.addAccount() } }
                     Button("Add iCloud account…") { showAddIMAP = true }
                 }
+            }
+            // (8.0) Moved here from the sidebar.
+            Section {
+                ForEach($model.accounts) { $a in
+                    Toggle(isOn: $a.includeInUnified) {
+                        HStack(spacing: 6) {
+                            Circle().fill(Color(hex: a.colorHex)).frame(width: 8, height: 8)
+                            Text(a.email)
+                        }
+                    }
+                }
+            } header: {
+                Text("Shown in the unified Inbox")
+            } footer: {
+                Text("The Inbox, Today and the other mail tabs mix mail from the accounts ticked here. Unticked accounts aren't removed: their folders are still in the sidebar under Folders.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

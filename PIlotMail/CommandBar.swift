@@ -307,7 +307,7 @@ struct CommandBar: View {
                 PilotFocus.shared.startBreak(long: false)
             },
         ]
-        for f in MailFilter.visible {                    // (7.5) the Screener only while it's on
+        for f in MailFilter.reachable {                  // (7.5) the Screener only while it's on; (8.0) hidden tabs still here
             list.append(CommandItem(id: "tab|" + f.rawValue, kind: .action, title: "Show \(f.rawValue)", subtitle: "Mail",
                                     keywords: f.helpText, icon: f.icon, tint: .blue) {
                 sidebar = .mail

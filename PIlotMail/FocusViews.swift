@@ -115,7 +115,7 @@ struct TodoFocusPane: View {
                         if DayRhythm.shared.isPicked(t.id) {
                             Label("One of today's picks", systemImage: "sun.max.fill").font(.caption.bold()).foregroundStyle(.orange)
                         }
-                        Text(t.title).font(.system(size: 30, weight: .bold)).textSelection(.enabled)
+                        Text(t.title).font(.largeTitle.bold()).textSelection(.enabled)
 
                         HStack(spacing: 6) {
                             PriorityBadge(priority: t.priority)

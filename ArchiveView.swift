@@ -132,7 +132,7 @@ struct ArchiveView: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("Restore") { model.restore(t) }.buttonStyle(.borderedProminent).controlSize(.small)
+                            Button("Restore") { model.restore(t) }.buttonStyle(.bordered).controlSize(.small)      // (8.0) one per row, so not the bright style
                             Button("Delete for good", role: .destructive) { model.deleteForever(t) }.controlSize(.small)
                         }
                     }

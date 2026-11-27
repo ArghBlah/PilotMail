@@ -132,6 +132,11 @@ final class Screener {
 extension MailFilter {
     /// The tabs to show: the Screener only while it's on.
     @MainActor static var visible: [MailFilter] {
+        // (8.0) Tabs you've hidden in Settings → Features don't show either.
+        reachable.filter { f in PilotFeature.forTab(f).map { Features.shared.isShown($0) } ?? true }
+    }
+    /// (8.0) Every tab you can open, hidden ones included (for the command bar).
+    @MainActor static var reachable: [MailFilter] {
         allCases.filter { $0 != .screener || Screener.shared.isOn }
     }
 }

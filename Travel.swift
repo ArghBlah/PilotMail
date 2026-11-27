@@ -419,14 +419,14 @@ final class TravelPlanner {
         let early = p.early > 0 ? " You'll be \(p.early) min early." : ""
         Notifier.schedule(id: "trip.\(p.key).nudge", title: "Leave at \(p.leaveText) for \(p.title)",
                           body: "\(Self.cap(p.travelText)). Time to start wrapping up.\(tip)",
-                          at: p.leaveAt.addingTimeInterval(-600))
+                          at: p.leaveAt.addingTimeInterval(-600), level: .normal, group: .calendar)
         Notifier.schedule(id: "trip.\(p.key).go", title: "Time to leave for \(p.title)",
                           body: "\(Self.cap(p.travelText)) to \(p.place).\(tip)\(early)",
-                          at: p.leaveAt)
+                          at: p.leaveAt, level: .urgent, group: .calendar)
         // Planned late (the leave time has already passed, but not the event): say so once, now.
         if p.leaveAt <= Date(), p.start > Date(), !toldNow.contains(p.key) {
             toldNow.insert(p.key)
-            Notifier.now(title: "Leave now for \(p.title)", body: "\(Self.cap(p.travelText)). It starts at \(p.start.formatted(date: .omitted, time: .shortened)).\(tip)")
+            Notifier.now(title: "Leave now for \(p.title)", body: "\(Self.cap(p.travelText)). It starts at \(p.start.formatted(date: .omitted, time: .shortened)).\(tip)", level: .urgent, group: .calendar)
         }
     }
 
@@ -579,4 +579,3 @@ struct TravelSettings: View {
         .formStyle(.grouped)
     }
 }
-

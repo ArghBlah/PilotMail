@@ -147,7 +147,7 @@ final class CalmMail {
         let released = held.subtracting(newHeld).intersection(inboxIDs)
         if notify && released.count > 0 {
             Notifier.now(title: "Mail delivered",
-                         body: "\(released.count) new conversation\(released.count == 1 ? "" : "s") in your inbox.")
+                         body: "\(released.count) new conversation\(released.count == 1 ? "" : "s") in your inbox.", level: .quiet, group: .mail)
         }
         if newHeld != held { held = newHeld }
         visible = inboxIDs.subtracting(newHeld)
@@ -262,7 +262,7 @@ final class CalmMail {
                 nw.repliedBy = latest.from
                 changed[key] = nw
                 if QuietTimes.shared.allowsAlert(account: latest.account, important: true) {     // (7.3)
-                    Notifier.now(title: "\(latest.from) replied", body: w.title)
+                    Notifier.now(title: "\(latest.from) replied", body: w.title, level: .normal, group: .mail)
                 }
             }
         }
@@ -276,7 +276,7 @@ final class CalmMail {
         if vipNotify && !before.isEmpty {
             for t in m.inboxThreads where t.unread && !t.lastFromMe && !before.contains("\(t.id)#\(t.messageCount)") && isVIP(t, m)
                 && QuietTimes.shared.allowsAlert(account: t.account, important: true) {     // (7.3) work hours, Focus
-                Notifier.now(title: "VIP · \(t.from)", body: t.subject)
+                Notifier.now(title: "VIP · \(t.from)", body: t.subject, level: .normal, group: .mail)
             }
         }
         checkWaiting(m)

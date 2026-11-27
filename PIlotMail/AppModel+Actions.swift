@@ -114,7 +114,7 @@ extension AppModel {
         m.cachedTitle = c.title; m.cachedFrom = c.from
         save()
         SpamFilter.shared.learnHandled(c.threads)
-        Notifier.schedule(id: "conv|\(c.id)", title: "Reminder: \(c.from)", body: c.title, at: date)
+        Notifier.schedule(id: "conv|\(c.id)", title: "Reminder: \(c.from)", body: c.title, at: date, level: .normal, group: .mail)
         removeLocally(c)
         reminderThreads += c.threads
         await relabel(c, add: [Config.reminderLabelName], remove: ["INBOX", Config.setAsideLabelName])
@@ -287,10 +287,10 @@ extension AppModel {
 
     func scheduleTodo(_ t: TodoItem) {
         if let r = t.remindAt, !t.done {
-            Notifier.schedule(id: "todo-remind|\(t.id)", title: "To-do reminder", body: t.title, at: r)
+            Notifier.schedule(id: "todo-remind|\(t.id)", title: "To-do reminder", body: t.title, at: r, level: .urgent, group: .todos)
         } else { Notifier.cancel(id: "todo-remind|\(t.id)") }
         if let d = t.dueDate, !t.done {
-            Notifier.schedule(id: "todo-due|\(t.id)", title: "Due now", body: t.title, at: d)
+            Notifier.schedule(id: "todo-due|\(t.id)", title: "Due now", body: t.title, at: d, level: .urgent, group: .todos)
         } else { Notifier.cancel(id: "todo-due|\(t.id)") }
     }
 

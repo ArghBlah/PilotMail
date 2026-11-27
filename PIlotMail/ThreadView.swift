@@ -65,9 +65,6 @@ struct ThreadView: View {
             }
             // A plain page, the same white as the emails themselves in light mode, so nothing looks boxed in.
             .background(Color(nsColor: .textBackgroundColor))
-            Divider()
-            ActionBar(conversation: conversation, sheet: $sheet,
-                      addTodo: { if let last = messages.last { Task { await makeTodo(from: last) } } })
         }
         .task {
             title = conversation.title
@@ -113,6 +110,92 @@ struct ThreadView: View {
     /// The newest sender who isn't you (for Block / Always allow).
     private var sender: String { conversation.threads.map(\.fromAddress).first { !$0.isEmpty } ?? "" }
 
+    // MARK: - The action row (8.0)
+    //
+    // One row of buttons for the conversation, under its subject. The five you use most are buttons;
+    // everything else is in ⋯ More. (Before 8.0 there was a second, longer bar at the bottom of the page.)
+    private var actionRow: some View {
+        HStack(spacing: 6) {
+            Group {
+                Button { Task { await model.complete(conversation) } } label: { Label("Complete", systemImage: "checkmark.circle") }
+                    .pilotTip("Complete: done with this email, it leaves your inbox (Space in the list)")
+                Button { Task { await model.archive(conversation) } } label: { Label("Archive", systemImage: "archivebox") }
+                    .pilotTip("Archive: out of your inbox, still searchable (E)")
+                Button { Task { await model.setAside(conversation) } } label: { Label("Set Aside", systemImage: "rectangle.stack") }
+                    .pilotTip("Set Aside: park it to deal with later (S)")
+                Menu {
+                    ForEach(QuickTimes.all, id: \.name) { qt in
+                        Button(qt.name) { Task { await model.remind(conversation, at: qt.date) } }
+                    }
+                    Divider()
+                    Button("Pick a Date and Time…") { sheet = .remind }
+                } label: {
+                    Label("Remind", systemImage: "bell")
+                } primaryAction: {
+                    sheet = .remind
+                }
+                .menuStyle(.button)
+                .pilotTip("Remind me: it leaves your inbox and comes back, unread, when you choose (R, or 1–9 for days). Hold the mouse down for quick times")
+                Button { Task { await model.delete(conversation) } } label: { Label("Delete", systemImage: "trash") }
+                    .pilotTip("Delete: moves it to Deleted Items (⌫)")
+                moreMenu
+            }
+            .labelStyle(.iconOnly)
+            .imageScale(.large)
+            .buttonStyle(.bordered)     // (8.0) standard buttons: Apple keeps the glass look for toolbars, not the page
+            .controlSize(.large)
+
+            Spacer(minLength: 8)
+
+            // The one coloured button on the page.
+            Button {
+                if let last = messages.last { Task { await makeTodo(from: last) } }
+            } label: {
+                Label("New To-do", systemImage: "plus.circle.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(messages.isEmpty)
+            .pilotTip("Make a to-do from the newest email in this conversation (N)")
+        }
+        .background {
+            // ⌘P prints the conversation.
+            Button("") { printAll() }.keyboardShortcut("p", modifiers: .command).hidden().disabled(messages.isEmpty)
+        }
+    }
+
+    /// Everything you need now and then. The letter after each is its single-key shortcut.
+    private var moreMenu: some View {
+        Menu {
+            Button { calmOpen = true } label: { Label("Calm View", systemImage: "leaf") }
+                .disabled(messages.isEmpty)
+            Divider()
+            Button { sheet = .project } label: { Label("Add to Project…   L", systemImage: "folder.badge.plus") }
+            Button { sheet = .tags } label: { Label("Tags…   T", systemImage: "tag") }
+            Button { sheet = .folder } label: { Label("Move to Folder…   F", systemImage: "folder") }
+            Divider()
+            Button { Task { await model.setUnread(conversation, true) } } label: { Label("Mark as Unread   U", systemImage: "envelope.badge") }
+            Button { Task { await model.moveToInbox(conversation) } } label: { Label("Move to Inbox   I", systemImage: "tray") }
+            Divider()
+            Button { Task { await model.spam(conversation) } } label: { Label("Report Spam   !", systemImage: "xmark.octagon") }
+            Menu {
+                SenderRuleItems(sender: sender)
+            } label: { Label("Block or Allow Sender", systemImage: "hand.raised") }
+                .disabled(sender.isEmpty)
+            Button { MuteStore.shared.confirmMute(conversation, model: model) } label: { Label("Mute Conversation…   M", systemImage: "bell.slash") }
+            Divider()
+            Button { printAll() } label: { Label("Print…   ⌘P", systemImage: "printer") }
+                .disabled(messages.isEmpty)
+            Button { printAll(toPDF: true) } label: { Label("Save as PDF…", systemImage: "doc") }
+                .disabled(messages.isEmpty)
+        } label: {
+            Label("More", systemImage: "ellipsis")
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .pilotTip("More: projects, tags, folders, unread, spam, block, mute, print")
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
@@ -127,51 +210,10 @@ struct ThreadView: View {
                             .buttonStyle(.borderless).help("Rename merged conversation")
                     }
                 }
-                Spacer()
-                // Quick mail actions, like a traditional mail app.
-                HStack(spacing: 4) {
-                    Group {
-                        Button { calmOpen = true } label: { Image(systemName: "leaf") }
-                            .pilotTip("Calm view: the gist in plain words, what they're asking, and one tiny first step")
-                            .disabled(messages.isEmpty)
-                        Button { Task { await model.archive(conversation) } } label: { Image(systemName: "archivebox") }
-                            .pilotTip("Archive: out of your inbox, still searchable (E)")
-                        Button { Task { await model.spam(conversation) } } label: { Image(systemName: "xmark.octagon") }
-                            .pilotTip("Report spam: moves it to Spam and teaches the filters (!)")
-                        Menu { SenderRuleItems(sender: sender) } label: { Image(systemName: "hand.raised") }
-                            .menuStyle(.button)
-                            .menuIndicator(.hidden)
-                            .pilotTip("Block or always allow this sender")
-                            .disabled(sender.isEmpty)
-                        Button { MuteStore.shared.confirmMute(conversation, model: model) } label: { Image(systemName: "bell.slash") }
-                            .pilotTip("Mute: moves this conversation, and any replies to it, to Deleted Items")
-                        Button { Task { await model.delete(conversation) } } label: { Image(systemName: "trash") }
-                            .pilotTip("Delete: moves it to Deleted Items (⌫)")
-                        Button { Task { await model.setUnread(conversation, true) } } label: { Image(systemName: "envelope.badge") }
-                            .pilotTip("Mark as unread (U)")
-                        Button { Task { await model.moveToInbox(conversation) } } label: { Image(systemName: "tray") }
-                            .pilotTip("Move back to the Inbox (I)")
-                        Menu {
-                            Button("Print…") { printAll() }
-                            Button("Save as PDF…") { printAll(toPDF: true) }
-                        } label: { Image(systemName: "printer") } primaryAction: { printAll() }
-                            .menuStyle(.button)
-                            .menuIndicator(.hidden)
-                            .pilotTip("Print the conversation (⌘P). Hold the mouse down for Save as PDF")
-                            .disabled(messages.isEmpty)
-                    }
-                    .font(.system(size: 15, weight: .medium))
-                    .imageScale(.large)
-                }
-                .pilotGlassButtons(classic: .bordered)   // Modern: Liquid Glass buttons
-                .controlSize(.large)
-                .background {
-                    // ⌘P prints the conversation.
-                    Button("") { printAll() }.keyboardShortcut("p", modifiers: .command).hidden().disabled(messages.isEmpty)
-                }
             }
             Text("\(conversation.messageCount) message\(conversation.messageCount == 1 ? "" : "s") · \(conversation.participants.joined(separator: ", "))")
                 .font(.callout).foregroundStyle(.secondary)
+            actionRow                       // (8.0) the one row of buttons
             FlowChips(meta: model.metas[conversation.id], todoCount: 0, overdue: false)
             if conversation.isMerged {
                 DisclosureGroup("Merged from \(model.memberKeys(conversation.id).count) Gmail conversations") {
@@ -402,61 +444,6 @@ struct MessageCard: View {
         Task { await MailPrinter.print([m], title: m.subject, model: model, toPDF: false) }
     }
 
-}
-
-// MARK: - The Mail Pilot action bar
-
-struct ActionBar: View {
-    @Environment(AppModel.self) private var model
-    let conversation: Conversation
-    @Binding var sheet: ActionSheet?
-    let addTodo: () -> Void
-
-    var body: some View {
-        HStack(spacing: 6) {
-            bar("Complete", "checkmark.circle", "Space") { Task { await model.complete(conversation) } }
-            bar("Archive", "archivebox", "E") { Task { await model.archive(conversation) } }
-            bar("Set Aside", "tray.and.arrow.down", "S") { Task { await model.setAside(conversation) } }
-            bar("Remind", "bell", "R · 1–9") { sheet = .remind }
-            bar("List", "folder.badge.plus", "L") { sheet = .project }
-            bar("Tags", "tag", "T") { sheet = .tags }
-            bar("Folder", "folder", "F") { sheet = .folder }
-            bar("Spam", "xmark.octagon", "!") { Task { await model.spam(conversation) } }
-            bar("Delete", "trash", "⌫") { Task { await model.delete(conversation) } }
-            Spacer()
-            Button(action: addTodo) { Label("New to-do", systemImage: "plus.circle.fill") }
-                .pilotGlassButtons(prominent: true, classic: .borderedProminent)
-                .pilotTip("Make a to-do from the newest email in this conversation")
-        }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(.bar)
-    }
-
-    private func bar(_ title: String, _ icon: String, _ key: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 1) {
-                Image(systemName: icon).font(.system(size: 15))
-                Text(title).font(.caption)
-                Text(key).font(.system(size: 9).monospaced()).foregroundStyle(.secondary)
-            }
-            .frame(minWidth: 54)
-        }
-        .buttonStyle(.borderless)
-        .pilotTip(Self.tips[title].map { "\($0) (\(key))" } ?? title)
-    }
-
-    /// (5.3) What each button does, in a few words.
-    private static let tips: [String: String] = [
-        "Complete": "Done with this email: it leaves your inbox",
-        "Archive": "Out of your inbox, still searchable",
-        "Set Aside": "Park it in Set Aside to deal with later",
-        "Remind": "It leaves your inbox and comes back, unread, when you choose",
-        "List": "Add it to a project list",
-        "Tags": "Tag it so you can find it by topic",
-        "Folder": "File it in a folder or label",
-        "Spam": "Moves it to Spam and teaches the filters",
-        "Delete": "Moves it to Deleted Items"
-    ]
 }
 
 // MARK: - Pickers opened from the action bar / keyboard

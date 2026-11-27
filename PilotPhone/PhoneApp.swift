@@ -153,8 +153,9 @@ struct PhoneInbox: View {
                         if model.isLoading { ProgressView() }
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { model.composeNew() } label: { Image(systemName: "square.and.pencil") }
+                ToolbarItemGroup(placement: .bottomBar) {        // (4.4) in reach of your thumb
+                    Spacer()
+                    Button { model.composeNew() } label: { Label("New Message", systemImage: "square.and.pencil").labelStyle(.titleAndIcon) }
                         .accessibilityLabel("New Message")
                 }
                 ToolbarItem(placement: .topBarTrailing) {

@@ -225,7 +225,7 @@ struct LocalState {
         for id in goneTodos { Notifier.cancel(id: "todo-remind|\(id)"); Notifier.cancel(id: "todo-due|\(id)") }
         for m in touchedMetas {
             if let r = m.remindAt, r > Date() {
-                Notifier.schedule(id: "conv|\(m.key)", title: "Reminder: \(m.cachedFrom)", body: m.cachedTitle, at: r)
+                Notifier.schedule(id: "conv|\(m.key)", title: "Reminder: \(m.cachedFrom)", body: m.cachedTitle, at: r, level: .normal, group: .mail)
             } else { Notifier.cancel(id: "conv|\(m.key)") }
         }
         for key in goneMetas { Notifier.cancel(id: "conv|\(key)") }

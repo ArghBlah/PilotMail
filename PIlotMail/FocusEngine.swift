@@ -154,7 +154,7 @@ final class PilotFocus {
         pausedLeft = nil
         if phase == .focus {
             if let r = saveStretch() { finishedStretch = r }
-            Notifier.now(title: "Focus time's up", body: "Nice work on “\(timerTitle)”. Time for a breather.")
+            Notifier.now(title: "Focus time's up", body: "Nice work on “\(timerTitle)”. Time for a breather.", level: .normal, group: .focus)
             if pomodoro {
                 let long = round % max(1, roundsBeforeLong) == 0
                 round += 1
@@ -163,7 +163,7 @@ final class PilotFocus {
                 length = TimeInterval(focusMinutes * 60)
             }
         } else {
-            Notifier.now(title: "Break's over", body: "Ready when you are.")
+            Notifier.now(title: "Break's over", body: "Ready when you are.", level: .normal, group: .focus)
             phase = .focus
             length = TimeInterval(focusMinutes * 60)
         }

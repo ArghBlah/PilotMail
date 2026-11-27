@@ -190,8 +190,9 @@ struct PhoneCalendarView: View {
                         selected = cal.startOfDay(for: Date())
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { editing = PhoneEventEdit(event: nil, day: selected) } label: { Image(systemName: "plus") }
+                ToolbarItemGroup(placement: .bottomBar) {        // (4.4) in reach of your thumb
+                    Spacer()
+                    Button { editing = PhoneEventEdit(event: nil, day: selected) } label: { Label("New Event", systemImage: "plus.circle.fill").labelStyle(.titleAndIcon) }
                         .accessibilityLabel("New event")
                         .disabled(model.accounts.allSatisfy(\.isIMAP))
                 }

@@ -73,8 +73,9 @@ struct PhoneTodayView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     if sync.busy { ProgressView() }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { editing = .new(Self.newForToday()) } label: { Image(systemName: "plus") }
+                ToolbarItemGroup(placement: .bottomBar) {        // (4.4) in reach of your thumb
+                    Spacer()
+                    Button { editing = .new(Self.newForToday()) } label: { Label("New To-do", systemImage: "plus.circle.fill").labelStyle(.titleAndIcon) }
                         .accessibilityLabel("New To-do for Today")
                 }
             }
@@ -227,12 +228,13 @@ struct PhoneTodoListView: View {
                     }
                     .accessibilityLabel("Choose a Project")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .bottomBar) {        // (4.4) in reach of your thumb
+                    Spacer()
                     Button {
                         var f = TodoForm()
                         f.projectID = projectFilter
                         editing = .new(f)
-                    } label: { Image(systemName: "plus") }
+                    } label: { Label("New To-do", systemImage: "plus.circle.fill").labelStyle(.titleAndIcon) }
                         .accessibilityLabel("New To-do")
                 }
             }

@@ -293,7 +293,7 @@ final class BackgroundMode {
         if !UserDefaults.standard.bool(forKey: "toldAboutMenuBar") {
             UserDefaults.standard.set(true, forKey: "toldAboutMenuBar")
             Notifier.now(title: "Pilot Mail is still checking your mail",
-                         body: "It's in the menu bar now. To quit completely, choose Quit Pilot Mail Completely from there.")
+                         body: "It's in the menu bar now. To quit completely, choose Quit Pilot Mail Completely from there.", level: .quiet, group: .mail)
         }
     }
 
@@ -362,6 +362,6 @@ extension BackgroundMode {
         guard let first = fresh.first else { return }
         let body = fresh.count == 1 ? "\(first.from): \(first.subject)"
                                     : "\(first.from): \(first.subject), and \(fresh.count - 1) more"
-        Notifier.now(title: fresh.count == 1 ? "New mail" : "\(fresh.count) new emails", body: body)
+        Notifier.now(title: fresh.count == 1 ? "New mail" : "\(fresh.count) new emails", body: body, level: .normal, group: .mail)
     }
 }

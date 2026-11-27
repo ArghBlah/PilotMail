@@ -135,7 +135,7 @@ final class DayRhythm {
             if let m = morning, m < e { d.set(Self.dayKey(m), forKey: "morningShown") }   // today's morning has passed too
             show(.evening, lookingBackOn: e)
             Notifier.now(title: cal.isDateInToday(e) ? "Time to wrap up" : "Wrap up yesterday",
-                         body: "See what you got done, and park the rest.")
+                         body: "See what you got done, and park the rest.", level: .normal, group: .day)
         } else if morningDue, let m = morning {
             if eveningDue, let e = evening, e < m {
                 return   // shown above first; the morning one follows once that's closed
@@ -144,7 +144,7 @@ final class DayRhythm {
             guard briefReady(.morning, day: m) else { return }   // (5.5) opens once its briefing is written
             d.set(Self.dayKey(m), forKey: "morningShown")
             show(.morning)
-            Notifier.now(title: "Good morning", body: "Two minutes to plan your day: pick up to three things.")
+            Notifier.now(title: "Good morning", body: "Two minutes to plan your day: pick up to three things.", level: .normal, group: .day)
         }
     }
 
@@ -216,7 +216,7 @@ final class DayRhythm {
             if PilotFocus.shared.isActive && !PilotFocus.shared.phase.isBreak {
                 body += " Jot down where you are in “\(PilotFocus.shared.timerTitle)” first."
             }
-            Notifier.now(title: "\(ev.title) in \(mins) min", body: body)
+            Notifier.now(title: "\(ev.title) in \(mins) min", body: body, level: .urgent, group: .calendar)
             NSSound(named: "Tink")?.play()
         }
         if warned.count > 400 { warned.removeAll() }

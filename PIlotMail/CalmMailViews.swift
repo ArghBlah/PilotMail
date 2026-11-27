@@ -551,7 +551,7 @@ extension MailFilter {
         switch self {
         case .inbox: return "tray"
         case .today: return "sun.max"
-        case .setAside: return "pause.circle"
+        case .setAside: return "rectangle.stack"      // (8.0.1) a stack of papers, everywhere Set Aside appears
         case .upcoming: return "calendar.badge.clock"
         case .waiting: return "hourglass"
         case .newsletters: return "newspaper"

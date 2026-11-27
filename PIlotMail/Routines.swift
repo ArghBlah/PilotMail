@@ -287,7 +287,7 @@ final class RoutineStore {
             guard let s = o.start, s <= now, now.timeIntervalSince(s) < 90, !isDone(o.routine, on: now),
                   !notified.contains(o.id) else { continue }
             notified.insert(o.id)
-            Notifier.now(title: o.routine.title, body: "Routine · tick it off in Pilot Mail when it's done.")
+            Notifier.now(title: o.routine.title, body: "Routine · tick it off in Pilot Mail when it's done.", level: .normal, group: .todos)
         }
         if notified.count > 500 { notified.removeAll() }
     }

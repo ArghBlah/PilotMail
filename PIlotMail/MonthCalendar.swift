@@ -368,7 +368,7 @@ private struct MiniMonth: View {
                         Button { pick(day) } label: {
                             VStack(spacing: 1) {
                                 Text("\(cal.component(.day, from: day))")
-                                    .font(.system(size: 11, weight: today ? .bold : .regular))
+                                    .font(.subheadline.weight(today ? .bold : .regular))      // (8.0) a standard size
                                     .foregroundStyle(today ? AnyShapeStyle(.white) : past ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                                     .frame(width: 20, height: 18)
                                     .background(Circle().fill(today ? Color.red : .clear))
