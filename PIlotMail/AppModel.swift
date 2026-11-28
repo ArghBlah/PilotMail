@@ -854,8 +854,9 @@ final class AppModel {
     }
 
     /// The list for the current tab (Inbox / Today / Set Aside / Upcoming), in sections.
-    func mailSections(_ tab: MailFilter? = nil) -> [ConversationSection] {
-        let ix = listIndex()
+    /// (8.4) `index`: pass one in when working out several tabs at once, so the lookups are built only once.
+    func mailSections(_ tab: MailFilter? = nil, index: ListIndex? = nil) -> [ConversationSection] {
+        let ix = index ?? listIndex()
         if tab == nil, let f = currentFolder {
             let title = f.isUnified ? "\(f.name) · all accounts" : "\(f.path) · \(f.account)"
             return [ConversationSection(title: title, items: applyFilters(conversations(from: folderThreads, ix), ix))]
@@ -888,22 +889,22 @@ final class AppModel {
             return [ConversationSection(title: "Inbox", items: applyFilters(inbox(), ix))]
 
         case .waiting:
-            return waitingSections(included).map { ConversationSection(title: $0.title, items: applyFilters($0.items, ix, keepOrder: true)) }
+            return waitingSections(included, index: ix).map { ConversationSection(title: $0.title, items: applyFilters($0.items, ix, keepOrder: true)) }
 
         case .screener:                                   // (7.5)
-            return screenerSections(included).compactMap { s in
+            return screenerSections(included, index: ix).compactMap { s in
                 let items = applyFilters(s.items, ix, keepOrder: true)
                 return items.isEmpty ? nil : ConversationSection(title: s.title, items: items, screenerSender: s.screenerSender)
             }
 
         case .receipts:                                   // (7.2)
-            return receiptSections(included).compactMap { s in
+            return receiptSections(included, index: ix).compactMap { s in
                 let items = applyFilters(s.items, ix, keepOrder: true)
                 return items.isEmpty ? nil : ConversationSection(title: s.title, items: items)
             }
 
         case .newsletters:
-            return newsletterSections(included).compactMap { s in
+            return newsletterSections(included, index: ix).compactMap { s in
                 let items = applyFilters(s.items, ix, keepOrder: true)
                 return items.isEmpty ? nil : ConversationSection(title: s.title, items: items, newsletterSender: s.newsletterSender)
             }
@@ -969,8 +970,8 @@ final class AppModel {
         return date.formatted(.dateTime.month(.abbreviated).day().year())
     }
 
-    func count(_ filter: MailFilter) -> Int {
-        mailSections(filter).reduce(0) { $0 + $1.items.count }
+    func count(_ filter: MailFilter, index: ListIndex? = nil) -> Int {      // (8.4)
+        mailSections(filter, index: index).reduce(0) { $0 + $1.items.count }
     }
 
     // MARK: - Opening a conversation

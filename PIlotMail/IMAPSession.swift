@@ -75,10 +75,11 @@ final class IMAPSession {
             if line.hasPrefix("+") { break }
             if line.hasPrefix(tag) { throw MailError.server(line) }
         }
-        // Quiet waiting: look for news five times a second, give up a read every 5 seconds to check `stop`.
+        // Quiet waiting: (8.4) look for news once a second (was five times), give up a read every 5 seconds to check
+        // `stop`. New mail still shows within about a second, and the Mac wakes up a fifth as often, which saves battery.
         let oldTimeout = socket.timeout, oldPoll = socket.pollMicroseconds
         socket.timeout = 5
-        socket.pollMicroseconds = 200_000
+        socket.pollMicroseconds = 1_000_000
         let end = Date().addingTimeInterval(seconds)
         var changed = false
         do {

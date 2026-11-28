@@ -593,7 +593,9 @@ struct MailTabBar: View {
     }
 
     var body: some View {
-        let counts = Dictionary(uniqueKeysWithValues: MailFilter.visible.map { ($0, $0 == .inbox ? 0 : model.count($0)) })
+        // (8.4) One set of lookups for every tab, instead of each tab building its own.
+        let ix = model.listIndex()
+        let counts = Dictionary(uniqueKeysWithValues: MailFilter.visible.map { ($0, $0 == .inbox ? 0 : model.count($0, index: ix)) })
         Group {
             if style == .menu {
                 Menu {

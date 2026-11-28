@@ -353,13 +353,14 @@ enum Unsubscribe {
 
 extension AppModel {
     /// Newsletter conversations, grouped by sender (newest sender first).
-    func newsletterSections(_ included: Set<String>) -> [ConversationSection] {
+    func newsletterSections(_ included: Set<String>, index: ListIndex? = nil) -> [ConversationSection] {
+        let ix = index ?? listIndex()      // (8.4) built once, not once per sender
         let calm = CalmMail.shared
         let threads = inboxThreads.filter { included.contains($0.account) && calm.isNewsletter($0, self) && !Receipts.shared.isReceipt($0) }   // (7.2)
         var bySender: [String: [MailThread]] = [:]
         for t in threads { bySender[t.fromAddress.isEmpty ? t.from : t.fromAddress, default: []].append(t) }
         return bySender.map { sender, ts in
-            let convs = conversations(from: ts).sorted { $0.date > $1.date }
+            let convs = conversations(from: ts, ix).sorted { $0.date > $1.date }
             let name = convs.first?.from ?? sender
             return ConversationSection(title: "\(name) · \(convs.count)", items: convs, newsletterSender: sender)
         }
@@ -367,10 +368,10 @@ extension AppModel {
     }
 
     /// Waiting On: replies that came in, late ones to nudge, ones still waiting, and suggestions from Sent.
-    func waitingSections(_ included: Set<String>) -> [ConversationSection] {
+    func waitingSections(_ included: Set<String>, index: ListIndex? = nil) -> [ConversationSection] {      // (8.4)
         let calm = CalmMail.shared
         let pool = conversations(from: (inboxThreads + reminderThreads + setAsideThreads + sentThreads)
-            .filter { included.contains($0.account) })
+            .filter { included.contains($0.account) }, index ?? listIndex())
         let now = Date()
         var replied: [Conversation] = [], late: [Conversation] = [], waitingList: [Conversation] = [], maybe: [Conversation] = []
         for c in pool {

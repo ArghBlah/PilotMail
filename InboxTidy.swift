@@ -65,9 +65,9 @@ final class Receipts {
 
 extension AppModel {
     /// The Receipts tab: grouped by month, newest first.
-    func receiptSections(_ included: Set<String>) -> [ConversationSection] {
+    func receiptSections(_ included: Set<String>, index: ListIndex? = nil) -> [ConversationSection] {      // (8.4)
         let r = Receipts.shared
-        let convs = conversations(from: inboxThreads.filter { included.contains($0.account) && r.isReceipt($0) })
+        let convs = conversations(from: inboxThreads.filter { included.contains($0.account) && r.isReceipt($0) }, index ?? listIndex())
             .sorted { $0.date > $1.date }
         var order: [String] = []
         var buckets: [String: [Conversation]] = [:]

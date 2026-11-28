@@ -152,6 +152,9 @@ struct MailList: View {
 
     var body: some View {
         @Bindable var model = model
+        // (8.4) Worked out once for the whole list, not once per row.
+        let ix = model.listIndex()
+        let allItems = sections.flatMap(\.items)
         VStack(spacing: 0) {
             // Sort & filter bar
             HStack(spacing: 8) {
@@ -233,10 +236,10 @@ struct MailList: View {
                     ForEach(sections) { s in
                         Section {
                             ForEach(s.items) { c in
-                                ConversationRow(conversation: c).tag(c.id)
+                                ConversationRow(conversation: c, todos: ix.openTodos(c.id)).tag(c.id)      // (8.4)
                                     .rowHoverActions(c, selection: $selection, sheet: $sheet)
                                     .conversationSwipes(c, selection: $selection, sheet: $sheet)
-                                    .contextMenu { RowMenu(conversation: c, selection: $selection, sheet: $sheet, all: sections.flatMap(\.items)) }
+                                    .contextMenu { RowMenu(conversation: c, selection: $selection, sheet: $sheet, all: allItems) }
                             }
                         } header: {
                             if s.newsletterSender != nil { NewsletterHeader(section: s) }
@@ -350,12 +353,14 @@ struct MailList: View {
 struct ConversationRow: View {
     @Environment(AppModel.self) private var model
     let conversation: Conversation
+    /// (8.4) Its open to-dos, worked out once for the whole list. nil = look them up here.
+    var todos: [TodoItem]? = nil
     @AppStorage(SenderPictures.showKey) private var showPictures = true
 
     var body: some View {
         let c = conversation
         let meta = model.metas[c.id]
-        let todos = model.openTodos(for: c.id)
+        let todos = self.todos ?? model.openTodos(for: c.id)
         HStack(alignment: .top, spacing: 8) {
             // Account color strip, unread dot
             VStack(spacing: 6) {

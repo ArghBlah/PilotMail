@@ -143,11 +143,11 @@ extension MailFilter {
 
 extension AppModel {
     /// The Screener tab: one section per new sender, newest first.
-    func screenerSections(_ included: Set<String>) -> [ConversationSection] {
+    func screenerSections(_ included: Set<String>, index: ListIndex? = nil) -> [ConversationSection] {      // (8.4)
         let s = Screener.shared
         guard s.isOn else { return [] }
         let calm = CalmMail.shared, r = Receipts.shared
-        let ix = listIndex()
+        let ix = index ?? listIndex()
         let waiting = inboxThreads.filter { t in
             included.contains(t.account) && !calm.held.contains(t.id) && s.isWaiting(t, self)
                 && !(r.outOfInbox && r.isReceipt(t)) && !(calm.newslettersOutOfInbox && calm.isNewsletter(t, self))
