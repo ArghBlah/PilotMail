@@ -73,11 +73,10 @@ struct PhoneTodayView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     if sync.busy { ProgressView() }
                 }
-                ToolbarItemGroup(placement: .bottomBar) {        // (4.4) in reach of your thumb
-                    Spacer()
-                    Button { editing = .new(Self.newForToday()) } label: { Label("New To-do", systemImage: "plus.circle.fill").labelStyle(.titleAndIcon) }
-                        .accessibilityLabel("New To-do for Today")
-                }
+            }
+            .contentMargins(.bottom, 80, for: .scrollContent)      // (4.6) room so the button never covers the last item
+            .overlay(alignment: .bottomTrailing) {      // (4.6)
+                PhoneNewButton(title: "New To-do for Today") { editing = .new(Self.newForToday()) }
             }
             .sheet(item: $editing) { PhoneTodoEditor(edit: $0) }
             .task {
@@ -228,14 +227,13 @@ struct PhoneTodoListView: View {
                     }
                     .accessibilityLabel("Choose a Project")
                 }
-                ToolbarItemGroup(placement: .bottomBar) {        // (4.4) in reach of your thumb
-                    Spacer()
-                    Button {
-                        var f = TodoForm()
-                        f.projectID = projectFilter
-                        editing = .new(f)
-                    } label: { Label("New To-do", systemImage: "plus.circle.fill").labelStyle(.titleAndIcon) }
-                        .accessibilityLabel("New To-do")
+            }
+            .contentMargins(.bottom, 80, for: .scrollContent)      // (4.6) room so the button never covers the last item
+            .overlay(alignment: .bottomTrailing) {      // (4.6)
+                PhoneNewButton(title: "New To-do") {
+                    var f = TodoForm()
+                    f.projectID = projectFilter
+                    editing = .new(f)
                 }
             }
             .sheet(item: $editing) { PhoneTodoEditor(edit: $0) }

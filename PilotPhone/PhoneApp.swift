@@ -153,15 +153,14 @@ struct PhoneInbox: View {
                         if model.isLoading { ProgressView() }
                     }
                 }
-                ToolbarItemGroup(placement: .bottomBar) {        // (4.4) in reach of your thumb
-                    Spacer()
-                    Button { model.composeNew() } label: { Label("New Message", systemImage: "square.and.pencil").labelStyle(.titleAndIcon) }
-                        .accessibilityLabel("New Message")
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showSettings = true } label: { Image(systemName: "gearshape") }
                         .accessibilityLabel("Settings")
                 }
+            }
+            .contentMargins(.bottom, 80, for: .scrollContent)      // (4.6) room so the button never covers the last item
+            .overlay(alignment: .bottomTrailing) {      // (4.6)
+                PhoneNewButton(title: "New Message", systemImage: "square.and.pencil") { model.composeNew() }
             }
             .sheet(isPresented: $showSettings) { PhoneSettings() }
             .task(id: model.lastChecked) {
@@ -455,5 +454,29 @@ struct PhoneRenewBanner: View {
         } icon: {
             Image(systemName: "clock.badge.exclamationmark").foregroundStyle(.orange)
         }
+    }
+}
+
+/// (4.6) The round "new" button in the bottom-right corner, just above the tabs: in reach of your thumb.
+/// (A bottom toolbar can't be used: iOS hides it on screens that have a tab bar, so 4.4's buttons never showed.)
+struct PhoneNewButton: View {
+    let title: String
+    var systemImage = "plus"
+    var disabled = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 56, height: 56)
+                .background(Circle().fill(disabled ? Color.gray : Color.accentColor))
+                .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
+        }
+        .disabled(disabled)
+        .padding(.trailing, 20)
+        .padding(.bottom, 16)
+        .accessibilityLabel(title)
     }
 }

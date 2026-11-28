@@ -190,11 +190,11 @@ struct PhoneCalendarView: View {
                         selected = cal.startOfDay(for: Date())
                     }
                 }
-                ToolbarItemGroup(placement: .bottomBar) {        // (4.4) in reach of your thumb
-                    Spacer()
-                    Button { editing = PhoneEventEdit(event: nil, day: selected) } label: { Label("New Event", systemImage: "plus.circle.fill").labelStyle(.titleAndIcon) }
-                        .accessibilityLabel("New event")
-                        .disabled(model.accounts.allSatisfy(\.isIMAP))
+            }
+            .contentMargins(.bottom, 80, for: .scrollContent)      // (4.6) room so the button never covers the last item
+            .overlay(alignment: .bottomTrailing) {      // (4.6)
+                PhoneNewButton(title: "New Event", disabled: model.accounts.allSatisfy(\.isIMAP)) {
+                    editing = PhoneEventEdit(event: nil, day: selected)
                 }
             }
             .refreshable { await store.load(month, model: model, force: true) }
