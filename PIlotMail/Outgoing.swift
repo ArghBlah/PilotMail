@@ -125,6 +125,11 @@ final class Outgoing {
 
     private func sendDue() async {
         guard let model else { return }
+        // (8.3) Only one round at a time. The 3-second loop and Send Now could otherwise overlap, and the
+        // same email go out twice while the first send was still talking to the server.
+        guard !sendingRound else { return }
+        sendingRound = true
+        defer { sendingRound = false }
         let due = outbox.filter { $0.sendAt <= Date() }
         for item in due {
             guard let svc = model.mail(item.account) else { continue }
@@ -133,6 +138,7 @@ final class Outgoing {
                 outbox.removeAll { $0.id == item.id }
                 try? FileManager.default.removeItem(at: Outgoing.folder.appendingPathComponent("\(item.id).json"))
                 if justQueued?.id == item.id { justQueued = nil }
+                model.noteSent(item.draft, threadID: item.threadID)      // (8.3) contacts and Waiting On, now it has gone
                 if let key = item.archiveThread { await model.archiveAfterSending(key) }     // (7.8)
                 if let t = item.threadID {
                     let key = "\(item.account)|\(t)"
@@ -150,6 +156,8 @@ final class Outgoing {
             }
         }
     }
+
+    private var sendingRound = false      // (8.3)
 
     private func persist(_ item: ScheduledSend) {
         if let data = try? JSONEncoder().encode(item) {

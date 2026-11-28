@@ -36,7 +36,7 @@ struct ComposeDraft: Codable, Hashable {
         var d = ComposeDraft(from: me)
         let primary = m.replyTo.isEmpty ? m.from : m.replyTo
         if all {
-            let others = (m.to + "," + m.cc).split(separator: ",")
+            let others = MIME.splitAddressList(m.to + "," + m.cc)      // (8.3) "Lee, Sam" stays one person
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty && MIME.address($0).lowercased() != me.lowercased()
                           && MIME.address($0).lowercased() != MIME.address(primary).lowercased() }
@@ -566,19 +566,15 @@ struct ComposeView: View {
     /// - Parameter at: a chosen time (Send Later), or nil for Send (which uses the delay from Settings, if any).
     /// - Parameter archive: (7.8) Send & Archive: once it has gone, the conversation leaves the Inbox.
     private func send(at: Date?, archive: Bool = false) async {
+        // (8.3) A second ⌘Return while this one is still going does nothing (no double sends or double queueing).
+        guard !sending else { return }
+        sending = true
         let sameAccount = draft.from == draft.threadAccount
         let threadID = sameAccount ? draft.threadID : nil
         let archiveKey: String? = archive ? draft.threadAccount.flatMap { a in draft.threadID.map { "\(a)|\($0)" } } : nil
         let body = draft.finalBody(signature: outgoing.signature(draft.signatureID)?.text)
         let html = draft.finalHTML(signature: outgoing.signature(draft.signatureID)?.text)
         let delay = outgoing.delaySeconds
-        ContactBook.shared.recordSent([draft.to, draft.cc, draft.bcc])
-        if draft.trackReply == true {
-            let key = threadID.map { "\(draft.from)|\($0)" }
-            CalmMail.shared.trackAfterSending(account: draft.from, subject: draft.subject,
-                                              threadKey: key.map { model.groupKey(for: $0) ?? $0 })
-        }
-
         if at != nil || delay > 0 {
             let raw = MIME.build(from: draft.from, to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject, body: body,
                                  html: html,
@@ -596,7 +592,6 @@ struct ComposeView: View {
             return
         }
 
-        sending = true
         let replying = threadID.map { tid in
             MailMessage(id: "", threadID: tid, account: draft.from, from: "", fromName: "", to: "", cc: "",
                         subject: draft.subject, date: Date(), snippet: "", unread: false,
@@ -607,6 +602,7 @@ struct ComposeView: View {
                                   subject: draft.subject, body: body, html: html, replyingTo: replying, attachments: attachments)
         sending = false
         if ok {
+            model.noteSent(draft, threadID: threadID)      // (8.3) contacts and Waiting On only once it has really gone
             finished = true
             drafts.remove(draft.id)
             if let archiveKey {
@@ -626,7 +622,18 @@ extension AppModel {
             await archive(c)
         } else {
             // Not in the Inbox list right now (e.g. you replied from a search): just take it out of the Inbox.
-            await relabel(Conversation(id: groupKey(for: key) ?? key, threads: [], title: ""), remove: ["INBOX"])
+            await relabel(key: groupKey(for: key) ?? key, remove: ["INBOX"])      // (8.3) no empty conversation needed
+        }
+    }
+
+    /// (8.3) Once a message has really gone: remember who you wrote to (for suggestions and the Screener),
+    /// and start Waiting On if you asked to track the reply. Not before, so a failed send or an Undo leaves no trace.
+    func noteSent(_ draft: ComposeDraft, threadID: String?) {
+        ContactBook.shared.recordSent([draft.to, draft.cc, draft.bcc])
+        if draft.trackReply == true {
+            let key = threadID.map { "\(draft.from)|\($0)" }
+            CalmMail.shared.trackAfterSending(account: draft.from, subject: draft.subject,
+                                              threadKey: key.map { groupKey(for: $0) ?? $0 })
         }
     }
 }
@@ -708,7 +715,7 @@ struct ComposeField: View {
 
     /// What you're typing now: the part after the last comma.
     private var currentWord: String {
-        let parts = text.split(separator: ",", omittingEmptySubsequences: false)
+        let parts = MIME.splitAddressList(text, keepEmpty: true)      // (8.3)
         return String(parts.last ?? "").trimmingCharacters(in: .whitespaces)
     }
 
@@ -725,7 +732,7 @@ struct ComposeField: View {
     }
 
     private func pick(_ c: Contact) {
-        var parts = text.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        var parts = MIME.splitAddressList(text, keepEmpty: true)      // (8.3)
         if parts.isEmpty { parts = [""] }
         parts[parts.count - 1] = ContactBook.formatted(c)
         text = parts.filter { !$0.isEmpty }.joined(separator: ", ") + ", "

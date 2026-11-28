@@ -136,10 +136,10 @@ enum MIME {
     static func build(from: String, to: String, cc: String, bcc: String, subject: String, body: String, html: String? = nil,
                       inReplyTo: String?, references: String?, attachments: [OutgoingAttachment]) -> String {
         var lines: [String] = []
-        lines.append("From: \(from)")
-        if !to.isEmpty { lines.append("To: \(to)") }
-        if !cc.isEmpty { lines.append("Cc: \(cc)") }
-        if !bcc.isEmpty { lines.append("Bcc: \(bcc)") }
+        lines.append("From: \(encodeAddresses(from))")      // (8.3) names with accents encoded
+        if !to.isEmpty { lines.append("To: \(encodeAddresses(to))") }
+        if !cc.isEmpty { lines.append("Cc: \(encodeAddresses(cc))") }
+        if !bcc.isEmpty { lines.append("Bcc: \(encodeAddresses(bcc))") }
         lines.append("Subject: \(encodeHeader(subject))")
         if let inReplyTo, !inReplyTo.isEmpty {
             lines.append("In-Reply-To: \(inReplyTo)")
@@ -186,8 +186,8 @@ enum MIME {
             for a in attachments {
                 let mime = UTType(filenameExtension: (a.filename as NSString).pathExtension)?.preferredMIMEType ?? "application/octet-stream"
                 lines.append("--\(boundary)")
-                lines.append("Content-Type: \(mime); name=\"\(encodeHeader(a.filename))\"")
-                lines.append("Content-Disposition: attachment; filename=\"\(encodeHeader(a.filename))\"")
+                lines.append("Content-Type: \(mime); name=\"\(fileNameParameter(a.filename))\"")
+                lines.append("Content-Disposition: attachment; filename=\"\(fileNameParameter(a.filename))\"")
                 lines.append("Content-Transfer-Encoding: base64")
                 lines.append("")
                 lines.append(wrap(a.data.base64EncodedString()))
@@ -230,6 +230,55 @@ enum MIME {
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
         return "<div style=\"white-space:pre-wrap;font-family:-apple-system,sans-serif\">\(escaped)</div>"
+    }
+
+
+    // MARK: Addresses (8.3)
+
+    /// "Lee, Sam" <sam@x.com>, pat@y.com → two people. Commas inside quotes or <…> don't split.
+    /// `keepEmpty` keeps a trailing empty piece (for "what are you typing after the last comma").
+    static func splitAddressList(_ field: String, keepEmpty: Bool = false) -> [String] {
+        var out: [String] = []
+        var current = ""
+        var quoted = false, angled = false
+        for ch in field {
+            switch ch {
+            case "\"": quoted.toggle(); current.append(ch)
+            case "<" where !quoted: angled = true; current.append(ch)
+            case ">" where !quoted: angled = false; current.append(ch)
+            case ",", ";":
+                if quoted || angled { current.append(ch) } else { out.append(current); current = "" }
+            default: current.append(ch)
+            }
+        }
+        out.append(current)
+        let trimmed = out.map { $0.trimmingCharacters(in: .whitespaces) }
+        if keepEmpty { return trimmed }
+        return trimmed.filter { !$0.isEmpty }
+    }
+
+    /// An address line as email needs it: names with accents etc. encoded, names with commas quoted.
+    static func encodeAddresses(_ field: String) -> String {
+        splitAddressList(field).map { one -> String in
+            guard let lt = one.firstIndex(of: "<"), one.contains(">") else { return one }
+            let addr = address(one)
+            var name = String(one[..<lt]).trimmingCharacters(in: .whitespaces)
+            if name.hasPrefix("\""), name.hasSuffix("\""), name.count >= 2 { name = String(name.dropFirst().dropLast()) }
+            name = name.replacingOccurrences(of: "\\\"", with: "\"").filter { $0 != "\r" && $0 != "\n" }
+            guard !name.isEmpty else { return "<\(addr)>" }
+            if !name.allSatisfy(\.isASCII) { return "\(encodeHeader(name)) <\(addr)>" }
+            if name.contains(where: { ",;:\"()<>@[]\\.".contains($0) }) {
+                let escaped = name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                return "\"\(escaped)\" <\(addr)>"
+            }
+            return "\(name) <\(addr)>"
+        }
+        .joined(separator: ", ")
+    }
+
+    /// A file name inside filename="…": no quotes, backslashes or line breaks, then encoded if needed.
+    static func fileNameParameter(_ name: String) -> String {
+        encodeHeader(name.filter { $0 != "\"" && $0 != "\\" && $0 != "\r" && $0 != "\n" })
     }
 
     static func encodeHeader(_ s: String) -> String {

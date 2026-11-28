@@ -174,14 +174,7 @@ final class ContactBook {
 
     /// "Sam Lee <sam@x.com>, pat@y.com" → [("Sam Lee", "sam@x.com"), ("", "pat@y.com")]. Commas inside quotes are kept.
     static func split(_ field: String) -> [(String, String)] {
-        var parts: [String] = [], cur = "", quoted = false
-        for ch in field {
-            if ch == "\"" { quoted.toggle() }
-            if (ch == "," || ch == ";") && !quoted { parts.append(cur); cur = "" } else { cur.append(ch) }
-        }
-        parts.append(cur)
-        return parts.compactMap { p in
-            let s = p.trimmingCharacters(in: .whitespaces)
+        MIME.splitAddressList(field).compactMap { s in      // (8.3) the shared splitter: commas in quotes or <…> are kept
             guard !s.isEmpty else { return nil }
             let a = MIME.address(s)
             guard a.contains("@") else { return nil }

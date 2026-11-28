@@ -593,6 +593,7 @@ struct ColumnDivider: View {
     /// True if dragging right makes the column on the left wider; false for a column on the right.
     let growsRight: Bool
     @State private var startWidth: Double?
+    @State private var cursorPushed = false      // (8.3) so the arrow is always put back
 
     var body: some View {
         Rectangle()
@@ -601,8 +602,12 @@ struct ColumnDivider: View {
             .padding(.horizontal, 3)
             .contentShape(Rectangle())
             .onHover { inside in
-                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                if inside && !cursorPushed { NSCursor.resizeLeftRight.push(); cursorPushed = true }
+                else if !inside && cursorPushed { NSCursor.pop(); cursorPushed = false }
             }
+            // (8.3) If the divider goes away while you're pointing at it (the window got narrow, ⌘2…),
+            // the resize arrow doesn't stay stuck.
+            .onDisappear { if cursorPushed { NSCursor.pop(); cursorPushed = false } }
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { g in

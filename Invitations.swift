@@ -336,15 +336,23 @@ enum InviteResponder {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(identifier: "UTC")
         f.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
-        let myName = inv.me(me)?.name ?? ""
+        // (8.3) Nothing from the invitation can add its own lines to the reply: line breaks removed,
+        // and no quotes inside the name.
+        func oneLine(_ s: String) -> String {
+            // Folded lines (a line break then a space) are joined first, as calendars expect.
+            let unfolded = s.replacingOccurrences(of: "\r\n ", with: "").replacingOccurrences(of: "\r\n\t", with: "")
+                .replacingOccurrences(of: "\n ", with: "").replacingOccurrences(of: "\n\t", with: "")
+            return unfolded.filter { $0 != "\r" && $0 != "\n" }
+        }
+        let myName = oneLine(inv.me(me)?.name ?? "").replacingOccurrences(of: "\"", with: "")
         var cal = ["BEGIN:VCALENDAR", "PRODID:-//Pilot Mail//EN", "VERSION:2.0", "METHOD:REPLY", "BEGIN:VEVENT",
-                   "UID:\(inv.uid)", "DTSTAMP:\(f.string(from: Date()))", "SEQUENCE:\(inv.sequence)",
-                   inv.rawStart]
-        if !inv.rawEnd.isEmpty { cal.append(inv.rawEnd) }
-        if !inv.rawRecurrenceID.isEmpty { cal.append(inv.rawRecurrenceID) }
+                   "UID:\(oneLine(inv.uid))", "DTSTAMP:\(f.string(from: Date()))", "SEQUENCE:\(inv.sequence)",
+                   oneLine(inv.rawStart)]
+        if !inv.rawEnd.isEmpty { cal.append(oneLine(inv.rawEnd)) }
+        if !inv.rawRecurrenceID.isEmpty { cal.append(oneLine(inv.rawRecurrenceID)) }
         cal.append("SUMMARY:\(ICS.escape(inv.title))")
-        if !inv.rawOrganizer.isEmpty { cal.append(inv.rawOrganizer) }
-        cal.append("ATTENDEE;PARTSTAT=\(a.rawValue)\(myName.isEmpty ? "" : ";CN=\"\(myName)\""):mailto:\(me)")
+        if !inv.rawOrganizer.isEmpty { cal.append(oneLine(inv.rawOrganizer)) }
+        cal.append("ATTENDEE;PARTSTAT=\(a.rawValue)\(myName.isEmpty ? "" : ";CN=\"\(myName)\""):mailto:\(oneLine(me))")
         cal += ["END:VEVENT", "END:VCALENDAR"]
         let ics = cal.map(ICS.fold).joined(separator: "\r\n") + "\r\n"
 
@@ -581,7 +589,7 @@ struct EventPrefill: Identifiable, Equatable {
         let me = m.account.lowercased()
         var guests: [String] = [], names: [String] = []
         for field in [m.from, m.to, m.cc] {
-            for one in field.split(separator: ",") {
+            for one in MIME.splitAddressList(field) {      // (8.3)
                 let a = MIME.address(String(one)).lowercased()
                 guard a.contains("@"), a != me, !guests.contains(a), !a.contains("noreply"), !a.contains("no-reply") else { continue }
                 guests.append(a)

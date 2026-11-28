@@ -53,13 +53,24 @@ actor GoogleClient {
         if accessToken != nil { expiry = Date().addingTimeInterval(TimeInterval(expiresIn - 60)) }
     }
 
+    /// (8.3) A refresh already on its way: everything that asks meanwhile waits for the same one,
+    /// instead of each asking Google for a new sign-in at once (inbox, calendars and folders all start together).
+    private var refreshing: Task<(String, Int), Error>?
+
     private func token() async throws -> String {
         if let accessToken, Date() < expiry { return accessToken }
+        if let refreshing { return try await refreshing.value.0 }
         guard let refresh = Keychain.load(email) else { throw APIError.notSignedIn(email) }
-        let t = try await GoogleAuth.refresh(refresh)
-        accessToken = t.access_token
-        expiry = Date().addingTimeInterval(TimeInterval(t.expires_in - 60))
-        return t.access_token
+        let task = Task { () async throws -> (String, Int) in
+            let t = try await GoogleAuth.refresh(refresh)
+            return (t.access_token, t.expires_in)
+        }
+        refreshing = task
+        defer { refreshing = nil }
+        let (access, expiresIn) = try await task.value
+        accessToken = access
+        expiry = Date().addingTimeInterval(TimeInterval(expiresIn - 60))
+        return access
     }
 
     /// `query` is a list of pairs so a parameter can repeat (e.g. metadataHeaders).

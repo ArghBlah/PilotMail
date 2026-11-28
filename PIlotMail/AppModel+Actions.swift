@@ -21,7 +21,12 @@ extension AppModel {
 
     /// Applies a Gmail label change to every thread in the conversation.
     func relabel(_ conversation: Conversation, add: [String] = [], remove: [String] = []) async {
-        for key in memberKeys(conversation.id) {
+        await relabel(key: conversation.id, add: add, remove: remove)
+    }
+
+    /// (8.3) The same, by the conversation's key, for when only the key is known (Send & Archive from a search).
+    func relabel(key conversationKey: String, add: [String] = [], remove: [String] = []) async {
+        for key in memberKeys(conversationKey) {
             guard let svc = mail(forKey: key) else { continue }
             let threadID = String(key.split(separator: "|").last ?? "")
             let account = String(key.split(separator: "|").first ?? "")
@@ -183,7 +188,9 @@ extension AppModel {
             // it stays set and tries again next minute (instead of getting stuck in Upcoming for good).
             var ok = true
             for key in memberKeys(m.key) {
-                guard let svc = mail(forKey: key) else { continue }
+                // (8.3) An account that is not connected yet (just after launch) can not bring it back: try again next
+                // minute, rather than clearing the reminder and leaving the mail out of the Inbox.
+                guard let svc = mail(forKey: key) else { ok = false; continue }
                 let account = String(key.split(separator: "|").first ?? "")
                 let threadID = String(key.split(separator: "|").last ?? "")
                 do {

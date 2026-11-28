@@ -686,14 +686,37 @@ final class IMAPService: MailService, @unchecked Sendable {
                 catch { cont.resume(throwing: error) }
             }
         }
-        // Keep a copy in Sent, unless the server already put one there.
-        try? await Task.sleep(for: .seconds(2))
-        try? await run {
-            let s = try self.sess()
-            let sent = self.mailbox(for: "SENT")
-            try s.select(sent)
-            if try s.uidSearch("HEADER Message-ID \(IMAPSession.quote(messageID))").isEmpty {
-                try s.append(mailbox: sent, flags: "\\Seen", message: payload)
+        // Keep a copy in Sent, unless the server already put one there. (8.3) Pilot Mail learns which kind of
+        // server this is: if it saves sends itself, wait up to 6 seconds for its copy (so there's never two);
+        // if it doesn't, add ours straight away (so sending stays quick).
+        let learnedKey = "serverSavesSent|\(email)"
+        let saves = UserDefaults.standard.object(forKey: learnedKey) as? Bool
+        var waited = 0.0
+        var found = false
+        if saves != false {
+            for pause in [1.5, 1.5, 3.0] {
+                try? await Task.sleep(for: .seconds(pause))
+                waited += pause
+                found = (try? await run { () throws -> Bool in
+                    let s = try self.sess()
+                    try s.select(self.mailbox(for: "SENT"))
+                    return try !s.uidSearch("HEADER Message-ID \(IMAPSession.quote(messageID))").isEmpty
+                }) ?? false
+                if found { break }
+                if saves == nil && waited >= 3 { break }      // first time: don't wait the full 6 seconds to learn
+            }
+        }
+        if found {
+            UserDefaults.standard.set(true, forKey: learnedKey)
+        } else {
+            if saves == nil { UserDefaults.standard.set(false, forKey: learnedKey) }
+            try? await run {
+                let s = try self.sess()
+                let sent = self.mailbox(for: "SENT")
+                try s.select(sent)
+                if try s.uidSearch("HEADER Message-ID \(IMAPSession.quote(messageID))").isEmpty {
+                    try s.append(mailbox: sent, flags: "\\Seen", message: payload)
+                }
             }
         }
     }

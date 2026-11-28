@@ -237,7 +237,7 @@ final class AppModel {
             let tokens = try await GoogleAuth.shared.signIn()
             let temp = GoogleClient(email: "", accessToken: tokens.access_token, expiresIn: tokens.expires_in)
             let email = try await GmailAPI(client: temp).profile().emailAddress
-            Keychain.save(tokens.refresh_token!, for: email)
+            if !Keychain.save(tokens.refresh_token!, for: email) { ProblemLog.shared.note("Keychain", "Couldn't save the Google sign-in for \(email). You may have to sign in again next time.") }      // (8.3)
             clients[email] = GoogleClient(email: email, accessToken: tokens.access_token, expiresIn: tokens.expires_in)
             if !accounts.contains(where: { $0.email == email }) {
                 let color = pilotPalette[accounts.count % pilotPalette.count]
@@ -324,7 +324,7 @@ final class AppModel {
         let email = email.trimmingCharacters(in: .whitespaces).lowercased()
         let password = password.trimmingCharacters(in: .whitespaces)
         try await IMAPService.test(email: email, settings: settings, password: password)
-        Keychain.save(password, for: IMAPSettings.keychainKey(email))
+        if !Keychain.save(password, for: IMAPSettings.keychainKey(email)) { ProblemLog.shared.note("Keychain", "Couldn't save the password for \(email). You may have to enter it again next time.") }      // (8.3)
         var isNew = false
         if let i = accounts.firstIndex(where: { $0.email == email }) {
             accounts[i].imap = settings

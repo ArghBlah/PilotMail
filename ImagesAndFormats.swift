@@ -90,7 +90,7 @@ final class RemoteImageCache: NSObject, WKURLSchemeHandler, @unchecked Sendable 
         c.httpShouldSetCookies = false
         c.timeoutIntervalForRequest = 20
         c.httpAdditionalHeaders = ["Accept": "image/*,*/*;q=0.5"]
-        return URLSession(configuration: c)
+        return URLSession(configuration: c, delegate: PublicRedirectsOnly(), delegateQueue: nil)      // (8.3)
     }()
 
     /// Downloads in progress, by the web view's request (only touched on the main thread).
@@ -158,7 +158,8 @@ final class RemoteImageCache: NSObject, WKURLSchemeHandler, @unchecked Sendable 
     // MARK: Answering the web view
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
-        guard let real = Self.original(task.request.url), let asked = task.request.url else {
+        // (8.3) Only public internet addresses: never a device on your own network.
+        guard let real = Self.original(task.request.url), let asked = task.request.url, PublicHost.isAllowed(real) else {
             task.didFailWithError(URLError(.badURL))
             return
         }
@@ -416,5 +417,46 @@ final class InlineImageStore: @unchecked Sendable {
                 try? FileManager.default.removeItem(at: u)
             }
         }
+    }
+}
+
+// MARK: - Only pictures from the internet (8.3)
+//
+// An email could point a "picture" at a device on your own network (a router's settings page, a printer…) to
+// poke at it, or to learn things about your home network. Pictures are only fetched from public addresses,
+// and a redirect to a private one is refused too.
+
+enum PublicHost {
+    static func isAllowed(_ url: URL?) -> Bool {
+        guard let url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              var host = url.host?.lowercased(), !host.isEmpty else { return false }
+        if host.hasPrefix("[") { host = String(host.dropFirst().dropLast()) }
+        if host == "localhost" || host.hasSuffix(".localhost") || host.hasSuffix(".local")
+            || host.hasSuffix(".internal") || host.hasSuffix(".lan") || host.hasSuffix(".home.arpa") || !host.contains(".") && !host.contains(":") {
+            return false
+        }
+        // Numbers instead of a name: refuse the private ranges.
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        if parts.count == 4 && host.split(separator: ".").count == 4 {
+            let (a, b) = (parts[0], parts[1])
+            if a == 0 || a == 10 || a == 127 || a >= 224 { return false }
+            if a == 169 && b == 254 { return false }
+            if a == 172 && (16...31).contains(b) { return false }
+            if a == 192 && b == 168 { return false }
+            if a == 100 && (64...127).contains(b) { return false }      // carrier-grade NAT
+        }
+        if host.contains(":") {        // IPv6
+            if host == "::1" || host == "::" || host.hasPrefix("fe80") || host.hasPrefix("fc") || host.hasPrefix("fd")
+                || host.hasPrefix("::ffff:") { return false }
+        }
+        return true
+    }
+}
+
+/// Follows a redirect only if it still goes to the public internet.
+final class PublicRedirectsOnly: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(PublicHost.isAllowed(request.url) ? request : nil)
     }
 }

@@ -75,19 +75,35 @@ struct MessageWebView: NSViewRepresentable {
                 baseURL: URL(string: "about:blank")!)
     }
 
+    /// (8.3) What kind of picture the bytes are, for a data: address.
+    private static func imageType(_ data: Data) -> String {
+        let b = [UInt8](data.prefix(16))
+        if b.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "image/png" }
+        if b.starts(with: [0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
+        if b.starts(with: [0x47, 0x49, 0x46]) { return "image/gif" }
+        if b.count >= 12, Array(b[0...3]) == [0x52, 0x49, 0x46, 0x46], Array(b[8...11]) == [0x57, 0x45, 0x42, 0x50] { return "image/webp" }
+        if let head = String(data: data.prefix(256), encoding: .utf8), head.contains("<svg") { return "image/svg+xml" }
+        return "image/png"
+    }
+
     private var document: String {
         var body = plain ? PlainView.html(html) : html
         // Belt and braces: strip scripts even though JavaScript is off.
         body = body.replacingOccurrences(of: "<script[\\s\\S]*?</script>", with: "", options: [.regularExpression, .caseInsensitive])
         // The email's own charset declaration no longer applies: we've already decoded it.
-        body = body.replacingOccurrences(of: "<meta[^>]*charset[^>]*>", with: "", options: [.regularExpression, .caseInsensitive])
+        // (8.3) No <meta> at all (a refresh could try to load another page) and no <base> (it changes where links go).
+        body = body.replacingOccurrences(of: "<meta[^>]*>", with: "", options: [.regularExpression, .caseInsensitive])
+        body = body.replacingOccurrences(of: "<base[^>]*>", with: "", options: [.regularExpression, .caseInsensitive])
         for (cid, data) in inline {
-            body = body.replacingOccurrences(of: "cid:\(cid)", with: "data:image/png;base64,\(data.base64EncodedString())")
+            // (8.3) The picture's real type (not always PNG), and cid: written in any capitals.
+            body = body.replacingOccurrences(of: "cid:\(cid)", with: "data:\(Self.imageType(data));base64,\(data.base64EncodedString())",
+                                             options: .caseInsensitive)
         }
         if allowRemote && !plain { body = RemoteImageCache.rewrite(body) }
-        let remote = allowRemote && !plain ? " https: http:" : ""
         let pictures = allowRemote && !plain ? " \(RemoteImageCache.scheme):" : ""
-        let csp = "default-src 'none'; img-src data:\(pictures); style-src 'unsafe-inline'\(remote); font-src data:\(remote); form-action 'none'; frame-src 'none'; media-src 'none'; object-src 'none'"
+        // (8.3) Style sheets and fonts only from inside the email, or through the picture copy on this Mac,
+        // so nothing loads straight from the sender's server (that's how emails tell when you've opened them).
+        let csp = "default-src 'none'; img-src data:\(pictures); style-src 'unsafe-inline'; font-src data:\(pictures); form-action 'none'; frame-src 'none'; media-src 'none'; object-src 'none'"
         return """
         <!doctype html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="\(csp)">

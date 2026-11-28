@@ -64,7 +64,10 @@ final class SummaryCache: @unchecked Sendable {
     func put(_ t: MailThread) {
         guard !t.historyID.isEmpty else { return }
         lock.withLock {
-            if items.count > 4000 { items.removeAll(keepingCapacity: true) }    // simply start over; it refills quickly
+            // (8.3) Full: drop the oldest quarter, rather than everything (which made the next check fetch it all again).
+            if items.count > 4000 {
+                for old in items.values.sorted(by: { $0.date < $1.date }).prefix(1000) { items[old.id] = nil }
+            }
             items[t.id] = t
         }
     }

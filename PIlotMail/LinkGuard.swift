@@ -61,14 +61,25 @@ final class LinkGuard {
     // MARK: Scanning an email
 
     /// Checks every link in an email when you open it. Local checks show up at once; online ones a moment later.
+    /// (8.3) The order emails were checked in, oldest first, so the oldest are forgotten first.
+    @ObservationIgnored private var findingOrder: [String] = []
+
     func scan(_ m: MailMessage) async {
         guard enabled, findings[m.id] == nil, !scanning.contains(m.id) else { return }
         scanning.insert(m.id)
         defer { scanning.remove(m.id) }
         let links = Self.links(in: m.html)
-        guard !links.isEmpty else { findings[m.id] = []; return }
         let sender = MIME.address(m.from).lowercased()
-        if findings.count > 300 { findings = [:] }
+        // (8.3) Full: forget the emails checked longest ago, rather than everything at once.
+        if findings.count > 300 {
+            let drop = findingOrder.count - 200
+            if drop > 0 {
+                for old in findingOrder.prefix(drop) { findings[old] = nil }
+                findingOrder.removeFirst(drop)
+            }
+        }
+        findingOrder.append(m.id)
+        guard !links.isEmpty else { findings[m.id] = []; return }
         let local = links.compactMap { Self.localCheck($0, sender: sender) }
         findings[m.id] = Self.tidy(local)
         let online = await onlineCheck(links.map(\.url))
