@@ -11,8 +11,20 @@ struct Account: Codable, Identifiable, Hashable {
     var imap: IMAPSettings?     // nil = Google account
 
     var isIMAP: Bool { imap != nil }
-    /// Where "Open in web" goes.
-    var webMailURL: URL { URL(string: imap == nil ? "https://mail.google.com/mail/?authuser=\(email)" : (imap?.webURL ?? "https://www.icloud.com/mail"))! }
+    /// Where "Open in web" goes. (8.6) A web address that isn't valid (a typo, a space) falls back to the
+    /// provider's usual page instead of crashing the app.
+    var webMailURL: URL {
+        let fallback = URL(string: imap == nil ? "https://mail.google.com/mail/" : "https://www.icloud.com/mail") ?? URL(fileURLWithPath: "/")
+        if imap == nil {
+            let who = email.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            return URL(string: "https://mail.google.com/mail/?authuser=\(who)") ?? fallback
+        }
+        let typed = (imap?.webURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty else { return fallback }
+        let full = typed.contains("://") ? typed : "https://" + typed
+        guard let url = URL(string: full), url.host != nil else { return fallback }
+        return url
+    }
 }
 
 /// Server details for an IMAP account. The password lives in the Keychain, not here.

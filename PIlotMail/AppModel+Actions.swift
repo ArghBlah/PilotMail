@@ -443,23 +443,36 @@ extension AppModel {
         return google + apple
     }
 
+    /// Adds or changes an event. (8.6) Says whether it worked, so a time block is only remembered once
+    /// it's really on your calendar.
+    @discardableResult
     func saveEvent(account: String, calendarID: String, eventID: String?, title: String,
-                   start: Date, end: Date, allDay: Bool, location: String, notes: String) async {
+                   start: Date, end: Date, allDay: Bool, location: String, notes: String) async -> Bool {
         if account == AppleCalendar.accountKey {
             do {
                 try AppleCalendar.save(calendarID: calendarID, eventID: eventID, title: title, start: start, end: end,
                                        allDay: allDay, location: location, notes: notes)
                 await refresh()
-            } catch { errorMessage = "Apple Calendar: \(error.localizedDescription)" }
-            return
+                return true
+            } catch {
+                errorMessage = "Apple Calendar: \(error.localizedDescription)"
+                return false
+            }
         }
-        guard let c = clients[account] else { return }
+        guard let c = clients[account] else {
+            errorMessage = "Couldn't save the event: \(account) isn't signed in. Check Settings → Accounts."
+            return false
+        }
         let body = CalendarAPI.body(title: title, start: start, end: end, allDay: allDay, location: location, notes: notes)
         do {
             if let eventID { try await CalendarAPI(client: c).update(calendarID: calendarID, eventID: eventID, body) }
             else { try await CalendarAPI(client: c).create(calendarID: calendarID, body) }
             await refresh()
-        } catch { errorMessage = error.localizedDescription }
+            return true
+        } catch {
+            errorMessage = "Couldn't save the event: \(error.localizedDescription)"
+            return false
+        }
     }
 
     func deleteEvent(_ ev: CalEvent) async {

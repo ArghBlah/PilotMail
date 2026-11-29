@@ -131,31 +131,53 @@ struct GmailAPI {
         // Fetch summaries 10 at a time (fast, but stays under Gmail's rate limit).
         // Each one reports success or failure instead of throwing, so one failure never ends the group
         // while the others are still finishing (that crashed the app during a search in 4.4).
-        for start in stride(from: 0, to: toFetch.count, by: 10) {
-            try Task.checkCancellation()
-            let chunk = Array(toFetch[start..<min(start + 10, toFetch.count)])
-            // (8.5.2) Each job stores its own answer (see allAtOnce), to avoid a Swift bug in archived builds.
-            let api = self
-            let results: [Result<MailThread?, Error>] = await allAtOnce(chunk) { id in
-                let result: Result<MailThread?, Error>
-                do { result = .success(try await api.summary(id)) } catch { result = .failure(error) }
-                return result
-            }
-            var got: [MailThread] = []
-            var firstError: Error?
-            for r in results {
-                switch r {
-                case .success(let t): if let t { got.append(t) }
-                case .failure(let e): if firstError == nil { firstError = e }
-                }
-            }
-            // Same as before: if a whole chunk failed, report it; a few missing ones are skipped.
-            if got.isEmpty, let firstError { throw firstError }
-            for t in got { SummaryCache.shared.put(t) }
-            out += got
+        let first = try await summaries(toFetch)
+        out += first.got
+        var missing = first.failed
+        // (8.6) A few that failed get one more try a moment later, and any still failing show the copy
+        // from last time, instead of quietly dropping out of the list until a later check.
+        if !missing.isEmpty, !out.isEmpty {
+            try await Task.sleep(for: .seconds(1))
+            let again = try await summaries(missing)
+            out += again.got
+            missing = again.failed
+            let older = SummaryCache.shared.entries(for: Set(missing.map { "\(client.email)|\($0)" }))
+            out += older
+        } else if !missing.isEmpty, let e = first.error {
+            throw e          // nothing at all came back: report it (the list keeps what it showed before)
         }
         return out.sorted { $0.date > $1.date }
     }
+
+    /// (8.6) What came back from a batch of summaries, and which ones failed.
+    private struct Summaries { var got: [MailThread] = []; var failed: [String] = []; var error: Error? }
+
+    private func summaries(_ ids: [String]) async throws -> Summaries {
+        var all = Summaries()
+        for start in stride(from: 0, to: ids.count, by: 10) {
+            try Task.checkCancellation()
+            let chunk = Array(ids[start..<min(start + 10, ids.count)])
+            // (8.5.2) Each job stores its own answer (see allAtOnce), to avoid a Swift bug in archived builds.
+            let api = self
+            let results: [IDAnswer] = await allAtOnce(chunk) { id in
+                let answer: IDAnswer
+                do { answer = IDAnswer(id: id, result: .success(try await api.summary(id))) }
+                catch { answer = IDAnswer(id: id, result: .failure(error)) }
+                return answer
+            }
+            for r in results {
+                switch r.result {
+                case .success(let t): if let t { all.got.append(t); SummaryCache.shared.put(t) }
+                case .failure(let e):
+                    all.failed.append(r.id)
+                    if all.error == nil { all.error = e }
+                }
+            }
+        }
+        return all
+    }
+
+    private struct IDAnswer: Sendable { let id: String; let result: Result<MailThread?, Error> }
 
     func summary(_ id: String) async throws -> MailThread? {
         let d = try await client.get(ThreadDetail.self, "\(base)/threads/\(id)", query: [

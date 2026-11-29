@@ -285,7 +285,7 @@ final class PhoneTodos {
             content.sound = .default
             content.interruptionLevel = .timeSensitive     // (4.4) you asked to be told at this time: can come through a Focus
             content.threadIdentifier = "todos"
-            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: when)
+            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: when)   // (8.6) to the second
             center.add(UNNotificationRequest(identifier: id, content: content,
                                              trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
         }
@@ -539,8 +539,8 @@ final class PhoneSync {
             store.rescheduleAll()
         }
 
-        // 5. Forget deletions older than 90 days.
-        let cutoff = now - 90 * 24 * 3600 * 1000
+        // 5. Forget deletions older than a year.
+        let cutoff = now - 365 * 24 * 3600 * 1000      // (8.6) deletions are remembered for a year, as on the Mac
         for k in Array(merged.keys) { merged[k] = merged[k]?.filter { !($0.value.h.isEmpty && $0.value.s < cutoff) } }
         for k in Array(ledger.entries.keys) { ledger.entries[k] = ledger.entries[k]?.filter { !($0.value.h.isEmpty && $0.value.s < cutoff) } }
         Self.saveLedger(ledger)

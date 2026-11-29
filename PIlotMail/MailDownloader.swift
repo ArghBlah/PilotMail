@@ -30,6 +30,7 @@ final class MailDownloader {
         var found = 0
         var saved = 0
         var skipped = 0
+        var failed = 0          // (8.6) conversations that couldn't be downloaded
         var finished = false
         var cancelled = false
         var error: String?
@@ -38,6 +39,7 @@ final class MailDownloader {
 
     var progress: [String: Progress] = [:]       // per account
     private var tasks: [String: Task<Void, Never>] = [:]
+    private var runIDs: [String: UUID] = [:]     // (8.6) which run is the current one, per account
 
     func isRunning(_ email: String) -> Bool { tasks[email] != nil }
 
@@ -46,16 +48,29 @@ final class MailDownloader {
         UserDefaults.standard.set(true, forKey: "hasMailDownloads")
         progress[email] = Progress()
         let since = days > 0 ? Calendar.current.date(byAdding: .day, value: -days, to: Date()) : nil
+        let id = UUID()
+        runIDs[email] = id
         tasks[email] = Task { [weak self] in
             await self?.run(email: email, since: since, service: svc)
-            self?.tasks[email] = nil
+            // (8.6) Only the current run clears its handle: a stopped run finishing late leaves a newer one alone.
+            if self?.runIDs[email] == id {
+                self?.tasks[email] = nil
+                self?.runIDs[email] = nil
+            }
         }
     }
 
     func cancel(_ email: String) {
         tasks[email]?.cancel()
         tasks[email] = nil
+        runIDs[email] = nil
         progress[email]?.cancelled = true
+    }
+
+    /// (8.6) Stops and forgets an account's download (the account was removed).
+    func forget(_ email: String) {
+        cancel(email)
+        progress[email] = nil
     }
 
     private func run(email: String, since: Date?, service: MailService) async {
@@ -99,7 +114,8 @@ final class MailDownloader {
                 MessageCache.save(key, msgs)
                 progress[email]?.saved += 1
             } catch {
-                // One bad conversation shouldn't stop the rest; slow down a little and carry on.
+                // One bad conversation shouldn't stop the rest; count it, slow down a little and carry on.
+                progress[email]?.failed += 1
                 try? await Task.sleep(for: .seconds(2))
             }
             try? await Task.sleep(for: .milliseconds(120))
@@ -177,12 +193,18 @@ struct AccountDownloadRow: View {
                 } else if p.listing && !p.cancelled {
                     Text("Finding conversations… \(p.found)").font(.caption).foregroundStyle(.secondary)
                 } else {
-                    let done = p.saved + p.skipped
+                    let done = p.saved + p.skipped + p.failed
                     ProgressView(value: Double(done), total: Double(max(p.found, 1)))
                     Text(p.finished ? "Done: \(p.saved) downloaded, \(p.skipped) were already saved."
                          : p.cancelled ? "Stopped at \(done) of \(p.found)."
                          : "\(done) of \(p.found) (\(p.skipped) already saved)")
                         .font(.caption).foregroundStyle(.secondary)
+                    // (8.6) Says so when some couldn't be saved, instead of a plain "Done".
+                    if p.failed > 0 {
+                        Text(p.finished ? "\(p.failed) couldn't be downloaded. Click Download now to try those again."
+                             : "\(p.failed) couldn't be downloaded so far.")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
                 }
             }
         }

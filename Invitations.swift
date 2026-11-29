@@ -307,16 +307,18 @@ enum InviteResponder {
         var added = ""
         if a != .declined, !inv.isCancellation, !alreadyInCalendar(inv, model: model) {
             if model.clients[account] != nil {
-                await model.saveEvent(account: account, calendarID: account, eventID: nil, title: inv.title,
+                if await model.saveEvent(account: account, calendarID: account, eventID: nil, title: inv.title,
                                       start: inv.start, end: shownEnd(inv), allDay: inv.allDay,
-                                      location: inv.location, notes: inv.notes)
-                added = " It's in your Google Calendar."
+                                      location: inv.location, notes: inv.notes) {
+                    added = " It's in your Google Calendar."
+                }
             } else if await AppleCalendar.requestAccess(),
                       let cal = AppleCalendar.store.defaultCalendarForNewEvents {
-                await model.saveEvent(account: AppleCalendar.accountKey, calendarID: cal.calendarIdentifier, eventID: nil,
+                if await model.saveEvent(account: AppleCalendar.accountKey, calendarID: cal.calendarIdentifier, eventID: nil,
                                       title: inv.title, start: inv.start, end: shownEnd(inv), allDay: inv.allDay,
-                                      location: inv.location, notes: inv.notes)
-                added = " It's in Apple Calendar (\(cal.title))."
+                                      location: inv.location, notes: inv.notes) {
+                    added = " It's in Apple Calendar (\(cal.title))."
+                }
             }
         }
         return "\(a.word). A reply went to \(who).\(added)"

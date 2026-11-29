@@ -41,8 +41,10 @@ final class LinkGuard {
     private let d = UserDefaults.standard
 
     var enabled: Bool { didSet { d.set(enabled, forKey: "linkGuardOn"); findings = [:] } }
-    var safeBrowsingKey: String { didSet { d.set(safeBrowsingKey, forKey: "safeBrowsingKey"); sbProblem = nil } }
-    var spamhausKey: String { didSet { d.set(spamhausKey, forKey: "spamhausDQSKey"); shProblem = nil } }
+    // (8.6) The two online-check keys live in the Keychain, like your sign-ins, instead of in settings:
+    // settings are copied to iCloud and into backup files, and keys shouldn't be.
+    var safeBrowsingKey: String { didSet { Self.store(safeBrowsingKey, as: Self.sbItem); sbProblem = nil } }
+    var spamhausKey: String { didSet { Self.store(spamhausKey, as: Self.shItem); shProblem = nil } }
     /// Warnings found in each opened email, by message id.
     private(set) var findings: [String: [LinkFinding]] = [:]
     var sbProblem: String?
@@ -54,8 +56,26 @@ final class LinkGuard {
 
     private init() {
         enabled = d.object(forKey: "linkGuardOn") as? Bool ?? true
-        safeBrowsingKey = d.string(forKey: "safeBrowsingKey") ?? ""
-        spamhausKey = d.string(forKey: "spamhausDQSKey") ?? ""
+        safeBrowsingKey = Self.load(Self.sbItem, oldSetting: "safeBrowsingKey")
+        spamhausKey = Self.load(Self.shItem, oldSetting: "spamhausDQSKey")
+    }
+
+    private static let sbItem = "PilotMail.safeBrowsingKey"
+    private static let shItem = "PilotMail.spamhausKey"
+
+    /// From the Keychain. A key still in the old place (settings, before 8.6) moves to the Keychain once.
+    private static func load(_ item: String, oldSetting: String) -> String {
+        let d = UserDefaults.standard
+        if let old = d.string(forKey: oldSetting) {
+            if !old.isEmpty, Keychain.load(item) == nil { store(old, as: item) }
+            if Keychain.load(item) != nil || old.isEmpty { d.removeObject(forKey: oldSetting) }   // only once it's safely moved
+        }
+        return Keychain.load(item) ?? ""
+    }
+
+    private static func store(_ key: String, as item: String) {
+        if key.isEmpty { Keychain.delete(item) }
+        else if !Keychain.save(key, for: item) { ProblemLog.shared.note("Keychain", "Couldn't save a link-check key in the Keychain. Try pasting it again.") }
     }
 
     // MARK: Scanning an email

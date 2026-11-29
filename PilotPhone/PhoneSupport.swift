@@ -26,6 +26,12 @@ final class SummaryCache: @unchecked Sendable {
     }
 
     func seed(_ list: [MailThread]) { for t in list { put(t) } }
+
+    /// (8.6.1) The copies already here for these conversations (same as the Mac's): shown when a
+    /// conversation fails to load, so it doesn't drop out of the list.
+    func entries(for ids: Set<String>) -> [MailThread] {
+        lock.withLock { ids.compactMap { items[$0] } }
+    }
 }
 
 /// A draft on a mail server. (Same as the Mac's, in Drafts.swift. Drafts come to the iPhone in a later phase.)

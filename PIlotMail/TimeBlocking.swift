@@ -33,21 +33,25 @@ extension AppModel {
     }
 
     /// Puts a real event on your calendar for the to-do, and remembers it on the to-do.
-    func blockTime(for t: TodoItem, start: Date, minutes: Int, calendarKey: String) async {
+    /// (8.6) Only remembered if the calendar accepted it; otherwise says so and returns false.
+    @discardableResult
+    func blockTime(for t: TodoItem, start: Date, minutes: Int, calendarKey: String) async -> Bool {
         guard let cal = editableCalendars.first(where: { $0.id == calendarKey }) ?? editableCalendars.first else {
             errorMessage = "No calendar you can add events to. Check Settings → Calendars."
-            return
+            return false
         }
         let end = start.addingTimeInterval(Double(minutes * 60))
         var notes = "Time blocked in Pilot Mail for the to-do “\(t.title)”."
         if !t.conversationTitle.isEmpty { notes += "\nFrom the email: \(t.conversationTitle)" }
         if let s = t.nextStep { notes += "\nFirst step: \(s.text)" }
-        await saveEvent(account: cal.account, calendarID: cal.cal.id, eventID: nil, title: t.title,
-                        start: start, end: end, allDay: false, location: "", notes: notes)
+        let saved = await saveEvent(account: cal.account, calendarID: cal.cal.id, eventID: nil, title: t.title,
+                                    start: start, end: end, allDay: false, location: "", notes: notes)
+        guard saved else { return false }
         t.blockStart = start
         t.blockEnd = end
         save()
         UserDefaults.standard.set(cal.id, forKey: "blockCalendar")
+        return true
     }
 
     /// Open to-dos that don't have upcoming time blocked yet, best first.
@@ -87,6 +91,7 @@ struct BlockTimeSheet: View {
     @State private var calendarKey: String
     @State private var noRoom: Bool
     @State private var saving = false
+    @State private var failed = false
     private let lengths = [15, 20, 30, 45, 60, 90, 120, 180, 240, 300, 360, 480]
     private let calendars: [AppModel.EditableCalendar]
     private let adjusted: Bool
@@ -149,18 +154,29 @@ struct BlockTimeSheet: View {
                 Text("Length is set from your estimate, adjusted for how long things usually take you.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            if failed {
+                Label("Your calendar didn't accept it, so nothing was blocked. Check you're online and try again.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.red)
+            }
 
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button {
                     saving = true
+                    failed = false
                     Task {
                         let cal = Calendar.current
                         let t = cal.dateComponents([.hour, .minute], from: start)
                         let at = cal.date(bySettingHour: t.hour ?? 9, minute: t.minute ?? 0, second: 0, of: day) ?? start
-                        await model.blockTime(for: todo, start: at, minutes: minutes, calendarKey: calendarKey)
-                        dismiss()
+                        // (8.6) Stays open if it didn't work, so you can try again.
+                        if await model.blockTime(for: todo, start: at, minutes: minutes, calendarKey: calendarKey) {
+                            dismiss()
+                        } else {
+                            saving = false
+                            failed = true
+                        }
                     }
                 } label: {
                     if saving { ProgressView().controlSize(.small) } else { Text("Block it") }

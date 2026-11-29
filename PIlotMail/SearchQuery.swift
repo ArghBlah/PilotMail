@@ -19,6 +19,32 @@ indirect enum SearchExpr: Sendable {
         return p.parseOr()
     }
 
+    /// (8.6) What's wrong with a search, in plain words, or nil if it's fine. Searching used to quietly skip
+    /// the part it couldn't understand, so "bus) train" only looked for "bus".
+    static func problem(in input: String) -> String? {
+        if input.filter({ $0 == "\"" }).count % 2 == 1 { return "A quote mark (\") isn't closed." }
+        let tokens = tokenize(input)
+        var depth = 0
+        for t in tokens {
+            if t == .open { depth += 1 }
+            if t == .close {
+                depth -= 1
+                if depth < 0 { return "There's a “)” without a “(” before it." }
+            }
+        }
+        if depth > 0 { return "A “(” isn't closed with a “)”." }
+        for (n, t) in tokens.enumerated() where t == .or || t == .and || t == .not {
+            let next: Token? = n + 1 < tokens.count ? tokens[n + 1] : nil
+            let prev: Token? = n > 0 ? tokens[n - 1] : nil
+            let name = t == .or ? "OR" : t == .and ? "AND" : "NOT"
+            if next == nil || next == .close || next == .or || next == .and { return "“\(name)” needs something after it." }
+            if t != .not && (prev == nil || prev == .open || prev == .or || prev == .and || prev == .not) {
+                return "“\(name)” needs something before it."
+            }
+        }
+        return nil
+    }
+
     /// Gmail's own syntax: AND is implied, OR stays, NOT becomes "-".
     var gmail: String {
         switch self {

@@ -43,7 +43,9 @@ enum Notifier {
         cancel(id: id)
         guard date > Date() else { return }
         let content = make(title: title, body: body, level: level, group: group)
-        let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        // (8.6) Seconds too: without them it was due at the start of the minute, so one set for later in the
+        // current minute never came, and others came up to a minute early.
+        let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
         let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
     }

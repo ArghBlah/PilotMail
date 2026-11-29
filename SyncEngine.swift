@@ -276,8 +276,9 @@ final class SyncEngine {
         Self.saveWaiting(waiting)
         settingsWaiting = Self.waitingKeyCount(waiting)
 
-        // 5. Forget deletions older than 90 days.
-        let cutoff = now - 90 * 24 * 3600 * 1000
+        // 5. Forget deletions older than a year. (8.6) Was 90 days: a Mac left off for longer could bring
+        // back things you had deleted.
+        let cutoff = now - 365 * 24 * 3600 * 1000
         for k in Array(merged.keys) { merged[k] = merged[k]?.filter { !($0.value.h.isEmpty && $0.value.s < cutoff) } }
         for k in Array(ledger.entries.keys) { ledger.entries[k] = ledger.entries[k]?.filter { !($0.value.h.isEmpty && $0.value.s < cutoff) } }
         Self.saveLedger(ledger)

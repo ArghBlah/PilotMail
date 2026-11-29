@@ -50,7 +50,8 @@ enum SyncSettingsList {
         "morningShown", "eveningShown", "checkInsStarted", "needsDateOpen", "deliveredUntil", "spamFilterSeeded",
         "contactHarvested", "contactBook", "contactForgotten", "hasMailDownloads", "useAppleCalendar", "apple",
         "focusRecords", "completedEvents", "waitingOn", "pendingTracks", "dismissedWaiting", "stalledSnooze",
-        "consideredSeries", "passedTrayOpen", "goodFitsFolded", "cascadePlanPanel"
+        "consideredSeries", "passedTrayOpen", "goodFitsFolded", "cascadePlanPanel",
+        "safeBrowsingKey", "spamhausDQSKey"      // (8.6) link-check keys: in the Keychain now, never synced
     ]
     static let skipPrefixes = ["NS", "Apple", "com.apple", "AK", "Web", "_", "MSApp", "SU", "SwiftUI", "KB", "PK",
                                "TSM", "ViewBridge", "CK", "UI", "settingsPart.", "sync", "brief|"]

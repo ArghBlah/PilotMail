@@ -296,6 +296,9 @@ struct MailList: View {
         if let f = model.currentFolder {
             PilotEmpty(title: "\(f.name) is empty", symbol: "folder", tint: .secondary,
                        actionTitle: "Back to the Inbox") { model.closeFolder() }
+        } else if model.searchResults != nil, let problem = model.searchProblem {
+            PilotEmpty(title: "Couldn't understand that search", symbol: "questionmark.circle",
+                       message: "\(problem) Fix it and press Return to search again.", tint: .orange)
         } else if model.searchResults != nil {
             PilotEmpty(title: "Nothing found", symbol: "magnifyingglass", message: "Try fewer words, or OR between them. The search tips card shows everything search understands.", tint: .blue)
         } else {

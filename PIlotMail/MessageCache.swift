@@ -14,9 +14,12 @@ enum MessageCache {
         return dir
     }()
 
+    private static func safeName(_ key: String) -> String {
+        key.map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
+    }
+
     private static func file(_ key: String) -> URL {
-        let safe = key.map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined()
-        return folder.appendingPathComponent(safe + ".json")
+        folder.appendingPathComponent(safeName(key) + ".json")
     }
 
     /// Saving happens in order on one background queue, so the screen never waits for the disk.
@@ -44,6 +47,20 @@ enum MessageCache {
     static func remove(_ key: String) {
         let url = file(key)
         writer.async { try? FileManager.default.removeItem(at: url) }
+    }
+
+    /// (8.6) Deletes every saved conversation of an account (it was removed from Pilot Mail).
+    /// Saved names start with the account's address, made file-safe, then the conversation.
+    /// `keeping`: the other accounts, so one whose address starts the same way keeps its mail.
+    static func removeAccount(_ email: String, keeping others: [String]) {
+        let prefix = safeName("\(email)|")
+        let spared = others.map { safeName("\($0)|") }.filter { $0.count > prefix.count && $0.hasPrefix(prefix) }
+        writer.async {
+            let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            for f in files where f.lastPathComponent.hasPrefix(prefix) && !spared.contains(where: { f.lastPathComponent.hasPrefix($0) }) {
+                try? FileManager.default.removeItem(at: f)
+            }
+        }
     }
 
     /// How much space the cache uses, for Settings.

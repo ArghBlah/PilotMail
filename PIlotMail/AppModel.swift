@@ -40,6 +40,7 @@ final class AppModel {
     var setAsideThreads: [MailThread] = []
     var sentThreads: [MailThread] = []                 // recent Sent conversations, for Waiting On
     var searchResults: [MailThread]?
+    var searchProblem: String?                          // (8.6) why the last search couldn't be understood
     var searchText = ""
     /// While a saved search fills in the search box, the tips card stays away.
     @ObservationIgnored var quietSearchText = false
@@ -273,6 +274,12 @@ final class AppModel {
         sentThreads.removeAll { $0.account == email }
         events.removeAll { $0.account == email }
         calendars[email] = nil
+        // (8.6) Its download stops, and the mail saved on this Mac for it is deleted.
+        MailDownloader.shared.forget(email)
+        MessageCache.removeAccount(email, keeping: accounts.map(\.email))
+        for key in messageCache.keys where key.hasPrefix("\(email)|") { messageCache[key] = nil }
+        gmailMarks[email] = nil
+        saveLaunchSnapshot()
     }
 
     func account(_ email: String) -> Account? { accounts.first { $0.email == email } }
@@ -351,7 +358,15 @@ final class AppModel {
     /// An account that can't be reached keeps showing what it had, instead of going blank.
     /// `quiet`: an automatic refresh (the mail-check panel only shows if something goes wrong).
     func refresh(quiet: Bool = false) async {
-        guard !isLoading else { return }
+        // (8.6) Asked while one is already running (say, just after adding an event): one more refresh runs
+        // after it, so the change shows. Anyone waiting gets control back once that's done.
+        if isLoading {
+            guard !refreshQueued else { await waitWhile { self.isLoading }; return }
+            refreshQueued = true
+            await waitWhile { self.isLoading }
+            refreshQueued = false
+            guard !isLoading else { return }
+        }
         isLoading = true
         defer { isLoading = false }
         // (4.8.4) A mail check already under way finishes first, so the inboxes aren't fetched twice at once.
@@ -386,7 +401,16 @@ final class AppModel {
 
     /// Quick check for new mail: just the inboxes (and the open folder). Used by the Check Mail button.
     func checkMail(quiet: Bool = false) async {
-        guard !isCheckingMail && !isLoading else { return }
+        // (8.6) Asked while a check or refresh is running: one more check runs after it, so mail that
+        // arrived in the meantime isn't missed. (Automatic checks just skip: the next one is soon anyway.)
+        if isCheckingMail || isLoading {
+            guard !quiet else { return }
+            guard !checkQueued else { await waitWhile { self.isCheckingMail || self.isLoading }; return }
+            checkQueued = true
+            await waitWhile { self.isCheckingMail || self.isLoading }
+            checkQueued = false
+            guard !isCheckingMail && !isLoading else { return }
+        }
         isCheckingMail = true
         defer { isCheckingMail = false }
         let span = PilotPerf.begin("Check mail"); defer { PilotPerf.end(span) }
@@ -447,6 +471,19 @@ final class AppModel {
 
     /// (8.5) Each Gmail account's change marker when its Inbox was last downloaded by the quick check.
     @ObservationIgnored private var gmailMarks: [String: String] = [:]
+
+    /// (8.6) A refresh or mail check is waiting to run after the current one.
+    @ObservationIgnored private var refreshQueued = false
+    @ObservationIgnored private var checkQueued = false
+
+    /// Waits (a fifth of a second at a time, two minutes at most) while `busy` says so.
+    private func waitWhile(_ busy: () -> Bool) async {
+        var waited = 0
+        while busy() && waited < 600 {
+            try? await Task.sleep(for: .milliseconds(200))
+            waited += 1
+        }
+    }
 
     /// From the start of last month (so the month view can show recent weeks) to a few months ahead.
     private var eventRange: (from: Date, to: Date) {
@@ -533,7 +570,13 @@ final class AppModel {
     private func loadCalendars(from: Date, to: Date) async -> [String] {
         // (8.5.2) A struct, and each account's job stores its own answer (see allAtOnce): returning a
         // (email, …) tuple from a do/catch is what a Swift bug breaks in archived builds.
-        struct Loaded: Sendable { let email: String; let cals: [CalListEntry]; let events: [CalEvent]; let problem: String? }
+        struct Loaded: Sendable {
+            let email: String; let cals: [CalListEntry]; let events: [CalEvent]
+            let failed: [String]          // (8.6) "account|calendar" for calendars whose events couldn't load
+            let problems: [String]
+            let reached: Bool
+        }
+        struct OneCalendar: Sendable { let entry: CalListEntry; let events: [CalEvent]?; let problem: String? }
         let hidden = hiddenCalendars
         let google = accounts.compactMap { a in clients[a.email].map { (a.email, $0) } }
         let results: [Loaded] = await allAtOnce(google) { job in
@@ -543,24 +586,35 @@ final class AppModel {
             do {
                 let cals = try await api.calendars()
                 let shown = cals.filter { !hidden.contains("\(email)|\($0.id)") }
-                let lists: [[CalEvent]] = await allAtOnce(shown) { entry in
-                    (try? await api.events(in: entry, from: from, to: to)) ?? []
+                let lists: [OneCalendar] = await allAtOnce(shown) { entry in
+                    let one: OneCalendar
+                    do { one = OneCalendar(entry: entry, events: try await api.events(in: entry, from: from, to: to), problem: nil) }
+                    catch { one = OneCalendar(entry: entry, events: nil, problem: error.localizedDescription) }
+                    return one
                 }
-                loaded = Loaded(email: email, cals: cals, events: lists.flatMap { $0 }, problem: nil)
+                let bad = lists.filter { $0.events == nil }
+                loaded = Loaded(email: email, cals: cals, events: lists.flatMap { $0.events ?? [] },
+                                failed: bad.map { "\(email)|\($0.entry.id)" },
+                                problems: bad.map { "\(email) calendar “\($0.entry.name)”: \($0.problem ?? "couldn't load")" },
+                                reached: true)
             } catch {
-                loaded = Loaded(email: email, cals: [], events: [], problem: "\(email) calendar: \(error.localizedDescription)")
+                loaded = Loaded(email: email, cals: [], events: [], failed: [],
+                                problems: ["\(email) calendar: \(error.localizedDescription)"], reached: false)
             }
             return loaded
         }
         var problems: [String] = []
         var fresh: [CalEvent] = []
         var unreachable = Set<String>()
+        var failed = Set<String>()
         for r in results {
-            if let p = r.problem { problems.append(p); unreachable.insert(r.email) }
-            else { calendars[r.email] = r.cals; fresh += r.events }
+            problems += r.problems
+            if r.reached { calendars[r.email] = r.cals; fresh += r.events; failed.formUnion(r.failed) }
+            else { unreachable.insert(r.email) }
         }
-        // Accounts that couldn't be reached keep the events they showed before.
-        let kept = events.filter { unreachable.contains($0.account) }
+        // Accounts that couldn't be reached, and (8.6) single calendars that couldn't load, keep the events
+        // they showed before, instead of looking empty.
+        let kept = events.filter { unreachable.contains($0.account) || failed.contains("\($0.account)|\($0.calendarID)") }
         let apple = await loadAppleEvents(from: from, to: to)
         events = (kept + fresh + apple).sorted { $0.start < $1.start }   // (kept sorted: nextEvent relies on it)
         return problems
@@ -762,6 +816,15 @@ final class AppModel {
 
     private func performSearch() async {
         let text = searchText.trimmingCharacters(in: .whitespaces)
+        // (8.6) A search with a mistake in it (an unclosed bracket, OR with nothing after it) says so,
+        // instead of quietly searching for only part of it.
+        if !text.isEmpty, let problem = SearchExpr.problem(in: text) {
+            searchProblem = problem
+            searchResults = []
+            highlightTerms = []
+            return
+        }
+        searchProblem = nil
         guard !text.isEmpty, let expr = SearchExpr.parse(text) else { searchResults = nil; highlightTerms = []; return }
         isSearching = true
         defer { isSearching = false }
@@ -792,6 +855,7 @@ final class AppModel {
         highlightTerms = []
         searchText = ""
         searchResults = nil
+        searchProblem = nil
     }
 
     // MARK: - Building conversations
@@ -1121,8 +1185,9 @@ final class AppModel {
 
     /// Downloads inline images so they can be shown inside the email (once; reopening uses the copy in memory).
     func loadInlineImages(_ message: MailMessage) async -> [String: Data] {
-        if let hit = inlineImages[message.id] { return hit }
+        // (8.6) Kept in memory by account and email, the same as on disk.
         let key = "\(message.account)|\(message.id)"
+        if let hit = inlineImages[key] { return hit }
         var out: [String: Data] = [:]
         // (6.0) Saved on this Mac from an earlier time?
         if let saved = await InlineImageStore.shared.load(key), Set(saved.keys) == Set(message.inline.keys) {
@@ -1137,8 +1202,8 @@ final class AppModel {
             guard out.count == message.inline.count else { return out }    // something failed: try again next time
             InlineImageStore.shared.save(out, for: key)
         }
-        inlineImages[message.id] = out
-        inlineOrder.append(message.id)
+        inlineImages[key] = out
+        inlineOrder.append(key)
         // About 40 MB at most.
         var bytes = inlineImages.values.reduce(0) { $0 + $1.values.reduce(0) { $0 + $1.count } }
         while bytes > 40_000_000 || inlineOrder.count > 60, inlineOrder.count > 1 {

@@ -154,10 +154,11 @@ final class PilotFocus {
 
     private func finish() {
         NSSound(named: NSSound.Name(soundName))?.play()
+        let plannedEnd = endsAt ?? Date()       // (8.6) when it was due to end, even if the Mac slept past it
         endsAt = nil
         pausedLeft = nil
         if phase == .focus {
-            if let r = saveStretch() { finishedStretch = r }
+            if let r = saveStretch(endedAt: min(plannedEnd, Date())) { finishedStretch = r }
             Notifier.now(title: "Focus time's up", body: "Nice work on “\(timerTitle)”. Time for a breather.", level: .normal, group: .focus)
             if pomodoro {
                 let long = round % max(1, roundsBeforeLong) == 0
@@ -174,13 +175,16 @@ final class PilotFocus {
     }
 
     /// Saves the focus time from this stretch and adds it to the to-do.
-    private func saveStretch() -> FocusRecord? {
+    /// (8.6) Never more than the stretch's planned length: if the Mac sleeps mid-stretch, the hours asleep
+    /// don't count as focus.
+    private func saveStretch(endedAt: Date = Date()) -> FocusRecord? {
         var secs = focusedSoFar
-        if let s = stretchStart { secs += Date().timeIntervalSince(s) }
+        if let s = stretchStart { secs += max(0, endedAt.timeIntervalSince(s)) }
+        secs = min(secs, length)
         stretchStart = nil
         focusedSoFar = 0
         guard secs >= 60 else { return nil }   // under a minute doesn't count
-        let r = FocusRecord(start: Date().addingTimeInterval(-secs), end: Date(), todoID: timerTodoID, title: timerTitle)
+        let r = FocusRecord(start: endedAt.addingTimeInterval(-secs), end: endedAt, todoID: timerTodoID, title: timerTitle)
         records.append(r)
         if let id = timerTodoID, let t = AppModel.shared.todos.first(where: { $0.id == id }) {
             t.focusSeconds += secs
@@ -206,7 +210,7 @@ final class PilotFocus {
         var total = records.filter { $0.end >= start }.reduce(0) { $0 + $1.end.timeIntervalSince(max($1.start, start)) }
         if phase == .focus && isActive {
             total += focusedSoFar
-            if let s = stretchStart { total += Date().timeIntervalSince(s) }
+            if let s = stretchStart { total += min(Date().timeIntervalSince(s), length) }
         }
         return total
     }
