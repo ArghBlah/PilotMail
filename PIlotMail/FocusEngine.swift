@@ -93,6 +93,7 @@ final class PilotFocus {
     }
 
     private func begin(_ seconds: TimeInterval) {
+        MenuClock.shared.wake()      // (8.5) the menu bar timer starts or stops ticking at once
         length = seconds
         pausedLeft = nil
         endsAt = Date().addingTimeInterval(seconds)
@@ -100,6 +101,7 @@ final class PilotFocus {
     }
 
     func pause() {
+        MenuClock.shared.wake()      // (8.5) the menu bar timer starts or stops ticking at once
         guard let endsAt else { return }
         if phase == .focus, let s = stretchStart { focusedSoFar += Date().timeIntervalSince(s) }
         stretchStart = nil
@@ -109,6 +111,7 @@ final class PilotFocus {
     }
 
     func resume() {
+        MenuClock.shared.wake()      // (8.5) the menu bar timer starts or stops ticking at once
         guard let left = pausedLeft else { return }
         pausedLeft = nil
         endsAt = Date().addingTimeInterval(left)
@@ -118,6 +121,7 @@ final class PilotFocus {
 
     /// Stops early. Focus time so far still counts.
     func stop(record: Bool = true) {
+        MenuClock.shared.wake()      // (8.5) the menu bar timer starts or stops ticking at once
         ticker?.cancel()
         if phase == .focus && record { _ = saveStretch() }
         endsAt = nil

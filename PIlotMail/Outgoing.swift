@@ -83,7 +83,7 @@ final class Outgoing {
         return dir
     }()
 
-    /// Loads the outbox and checks it every few seconds. Anything overdue (e.g. the Mac was off) goes out right away.
+    /// Loads the outbox and sends each email when it's due. Anything overdue (e.g. the Mac was off) goes out right away.
     func start(model: AppModel) {
         self.model = model
         guard !loopStarted else { return }
@@ -91,10 +91,16 @@ final class Outgoing {
         let files = (try? FileManager.default.contentsOfDirectory(at: Outgoing.folder, includingPropertiesForKeys: nil)) ?? []
         outbox = files.compactMap { try? JSONDecoder().decode(ScheduledSend.self, from: Data(contentsOf: $0)) }
             .sorted { $0.sendAt < $1.sendAt }
+        // (8.5) Sleeps until the next email is due (or a minute, if the Outbox is empty), instead of
+        // waking every 3 seconds all day. Queuing or Send Now wakes it straight away.
         Task {
             while true {
                 await sendDue()
-                try? await Task.sleep(for: .seconds(3))
+                let next = outbox.map(\.sendAt).min()
+                let wait = next.map { min(max($0.timeIntervalSinceNow, 0.5), 60) } ?? 60
+                let nap = Task { _ = try? await Task.sleep(for: .seconds(wait), tolerance: .seconds(next == nil ? 10 : 0.5)) }
+                napping = nap
+                await nap.value
             }
         }
     }
@@ -104,6 +110,7 @@ final class Outgoing {
         outbox.sort { $0.sendAt < $1.sendAt }
         persist(item)
         if showUndo { justQueued = item }
+        napping?.cancel()          // (8.5) wake the Outbox so it knows when this one is due
     }
 
     /// Takes a message out of the outbox (for Undo / Edit). Returns it so its draft can be reopened.
@@ -120,7 +127,7 @@ final class Outgoing {
     func sendNow(_ id: String) {
         guard let i = outbox.firstIndex(where: { $0.id == id }) else { return }
         outbox[i].sendAt = Date()
-        Task { await sendDue() }
+        napping?.cancel()          // (8.5) wakes the Outbox, which sends it now
     }
 
     private func sendDue() async {
@@ -158,6 +165,7 @@ final class Outgoing {
     }
 
     private var sendingRound = false      // (8.3)
+    private var napping: Task<Void, Never>?      // (8.5) the Outbox's sleep between rounds
 
     private func persist(_ item: ScheduledSend) {
         if let data = try? JSONEncoder().encode(item) {

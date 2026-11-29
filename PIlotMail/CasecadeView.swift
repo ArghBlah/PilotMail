@@ -544,28 +544,43 @@ struct CascadeRow: View {
 }
 
 /// The animated glow on whatever is happening right now.
-/// About 15 frames a second for just this one row. It rests (a still glow) when Pilot Mail is in the
-/// background or Reduce Motion is on, and stops when the row scrolls off screen.
+/// (8.5) Drawn by macOS's own animation system, which is smooth and much cheaper than redrawing the row
+/// 15 times a second as before. It rests (a still glow) when Pilot Mail is in the background or Reduce Motion is on.
 struct HappeningBand: View {
     let color: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var activity = AppActivity.shared
+    @State private var sweep = false
+
+    private var moving: Bool { !reduceMotion && activity.isActive }
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 15, paused: reduceMotion || !activity.isActive)) { tl in
-            GeometryReader { geo in
-                let w = geo.size.width
-                let t = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4) / 2.4
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(color, lineWidth: 2)
-                    .background(alignment: .leading) {
-                        LinearGradient(colors: [.clear, color.opacity(0.35), .clear], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: w / 3)
-                            .offset(x: -w / 3 + t * (w + w / 3))
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-            }
+        GeometryReader { geo in
+            let w = geo.size.width
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(color, lineWidth: 2)
+                .background(alignment: .leading) {
+                    LinearGradient(colors: [.clear, color.opacity(0.35), .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: w / 3)
+                        .offset(x: sweep ? w : -w / 3)
+                        .opacity(moving ? 1 : 0)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8))
         }
         .allowsHitTesting(false)
+        .onAppear(perform: restart)
+        .onChange(of: moving) { restart() }
+    }
+
+    /// Starts the sweep from the left, or stops it.
+    private func restart() {
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { sweep = false }
+        guard moving else { return }
+        DispatchQueue.main.async {
+            withAnimation(.linear(duration: 2.4).repeatForever(autoreverses: false)) { sweep = true }
+        }
     }
 }
 

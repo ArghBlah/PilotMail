@@ -196,14 +196,18 @@ final class AppModel {
                 Task { await TravelPlanner.shared.update(self) }   // (6.2) when to leave
                 if woke || self.tick % 10 == 0 { await self.refresh(quiet: true) }
                 else if self.tick % 2 == 0 { await self.checkMail(quiet: true) }
-                else { await self.quickGmailCheck() }              // (6.1) the odd minutes
+                else if !PowerState.lowPower { await self.quickGmailCheck() }      // (6.1) the odd minutes; (8.5) not in Low Power Mode
             }
         }
         // (6.1) And at the half-minutes: Gmail every 30 seconds in all.
         fastTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in await self?.quickGmailCheck() }
+            // (8.5) Only on the charger: on battery Gmail is checked once a minute, in Low Power Mode every 2.
+            Task { @MainActor [weak self] in if !PowerState.onBattery && !PowerState.lowPower { await self?.quickGmailCheck() } }
         }
         fastTimer?.fireDate = Date().addingTimeInterval(30)
+        // (8.5) A few seconds of give, so macOS can wake the Mac once for several apps instead of once each.
+        timer?.tolerance = 5
+        fastTimer?.tolerance = 5
     }
 
     private func saveAccounts() {
@@ -414,8 +418,24 @@ final class AppModel {
         guard !gmail.isEmpty else { return }
         isCheckingMail = true
         defer { isCheckingMail = false }
+        // (8.5) First one tiny question per account: has anything changed since last time? Only the accounts
+        // that say yes get their Inbox list downloaded. Most of the time the answer is no, and that's all.
+        var marks: [String: String] = [:]
+        await withTaskGroup(of: (String, String?).self) { group in
+            for a in gmail {
+                guard let api = mail(a.email) as? GmailAPI else { continue }
+                group.addTask { (a.email, try? await api.profile().historyId) }
+            }
+            for await (email, mark) in group { if let mark { marks[email] = mark } }
+        }
+        let changed = gmail.filter { a in
+            guard let mark = marks[a.email] else { return false }      // couldn't ask (offline): wait for the next check
+            return gmailMarks[a.email] != mark
+        }
+        guard !changed.isEmpty else { return }
         let before = Set(inboxThreads.map { "\($0.id)#\($0.messageCount)" })
-        _ = await loadInboxes(quiet: true, only: gmail)
+        let problems = await loadInboxes(quiet: true, only: changed)
+        for a in changed where !problems.contains(where: { $0.contains(a.email) }) { gmailMarks[a.email] = marks[a.email] }
         guard Set(inboxThreads.map { "\($0.id)#\($0.messageCount)" }) != before else { return }
         CalmMail.shared.mailArrived(self, before: before)
         BackgroundMode.shared.newMail(self, before: before)
@@ -423,6 +443,9 @@ final class AppModel {
         saveLaunchSnapshot()
         Task { await prefetchMessages() }
     }
+
+    /// (8.5) Each Gmail account's change marker when its Inbox was last downloaded by the quick check.
+    @ObservationIgnored private var gmailMarks: [String: String] = [:]
 
     /// From the start of last month (so the month view can show recent weeks) to a few months ahead.
     private var eventRange: (from: Date, to: Date) {

@@ -77,7 +77,11 @@ private struct Modify: Encodable, Sendable { let addLabelIds: [String]; let remo
 private struct SendBody: Encodable, Sendable { let raw: String; let threadId: String? }
 private struct AttachmentBody: Decodable, Sendable { let data: String? }
 private struct Sent: Decodable, Sendable { let id: String; let threadId: String }
-struct Profile: Decodable, Sendable { let emailAddress: String; let messagesTotal: Int?; let threadsTotal: Int? }
+struct Profile: Decodable, Sendable {
+    let emailAddress: String; let messagesTotal: Int?; let threadsTotal: Int?
+    /// (8.5) Gmail's change marker for the whole mailbox: the same as last time means nothing has changed.
+    let historyId: String?
+}
 struct LabelStats: Decodable, Sendable {
     let id: String
     let messagesTotal: Int?

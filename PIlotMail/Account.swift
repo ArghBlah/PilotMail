@@ -53,24 +53,29 @@ actor GoogleClient {
         if accessToken != nil { expiry = Date().addingTimeInterval(TimeInterval(expiresIn - 60)) }
     }
 
-    /// (8.3) A refresh already on its way: everything that asks meanwhile waits for the same one,
-    /// instead of each asking Google for a new sign-in at once (inbox, calendars and folders all start together).
-    private var refreshing: Task<(String, Int), Error>?
+    /// (8.3, simplified in 8.5.1) A refresh already on its way: everything that asks meanwhile waits for it to
+    /// finish and then uses the new sign-in, instead of each asking Google at once. 8.3 shared one Task between
+    /// all the askers, which crashed a search in Swift's own task code; a plain "wait and look again" can't.
+    private var isRefreshing = false
 
     private func token() async throws -> String {
         if let accessToken, Date() < expiry { return accessToken }
-        if let refreshing { return try await refreshing.value.0 }
-        guard let refresh = Keychain.load(email) else { throw APIError.notSignedIn(email) }
-        let task = Task { () async throws -> (String, Int) in
-            let t = try await GoogleAuth.refresh(refresh)
-            return (t.access_token, t.expires_in)
+        if isRefreshing {
+            // Up to 30 seconds, looking every tenth of a second. Google usually answers in well under one.
+            for _ in 0..<300 {
+                try await Task.sleep(for: .milliseconds(100))
+                if !isRefreshing { break }
+            }
+            if let accessToken, Date() < expiry { return accessToken }
+            // The other refresh failed or took too long: try once ourselves, below.
         }
-        refreshing = task
-        defer { refreshing = nil }
-        let (access, expiresIn) = try await task.value
-        accessToken = access
-        expiry = Date().addingTimeInterval(TimeInterval(expiresIn - 60))
-        return access
+        guard let refresh = Keychain.load(email) else { throw APIError.notSignedIn(email) }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        let t = try await GoogleAuth.refresh(refresh)
+        accessToken = t.access_token
+        expiry = Date().addingTimeInterval(TimeInterval(t.expires_in - 60))
+        return t.access_token
     }
 
     /// `query` is a list of pairs so a parameter can repeat (e.g. metadataHeaders).

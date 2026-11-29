@@ -132,6 +132,7 @@ final class SyncEngine {
         timer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { _ in
             Task { @MainActor in SyncEngine.shared.syncSoon(0) }
         }
+        timer?.tolerance = 15      // (8.5) give, so macOS can group it with other wake-ups
         let nc = NotificationCenter.default
         observers.append(nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in

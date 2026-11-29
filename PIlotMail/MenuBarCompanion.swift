@@ -3,20 +3,30 @@ import AppKit
 
 /// A clock for the menu bar label. It ticks every second only while a focus timer is showing;
 /// otherwise every 15 seconds is plenty for "Meeting in 5 min", and the app stays asleep in between.
+/// (8.5) It really sleeps for those 15 seconds now (before, it woke every second to check). Starting Focus wakes it.
 @MainActor @Observable
 final class MenuClock {
     static let shared = MenuClock()
     var now = Date()
+    @ObservationIgnored private var nap: Task<Void, Never>?
+
     private init() {
         Task { [weak self] in
             while true {
-                try? await Task.sleep(for: .seconds(1))
+                let ticking = PilotFocus.shared.isActive
+                let sleep = Task {
+                    _ = try? await Task.sleep(for: .seconds(ticking ? 1 : 15), tolerance: .seconds(ticking ? 0.1 : 3))
+                }
+                self?.nap = sleep
+                await sleep.value
                 guard let self else { return }
-                let t = Date()
-                if PilotFocus.shared.isActive || t.timeIntervalSince(self.now) >= 15 { self.now = t }
+                self.now = Date()
             }
         }
     }
+
+    /// Wakes the clock now (Focus started, paused or resumed), so the menu bar doesn't wait up to 15 seconds.
+    func wake() { nap?.cancel() }
 }
 
 /// What shows in the menu bar: the timer while it runs, a countdown when an event is close, otherwise the icon.

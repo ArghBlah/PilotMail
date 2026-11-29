@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 /// The shape of your day: morning and evening check-ins, today's picks, and heads-ups before meetings.
-/// Checks every 20 seconds while Pilot Mail is running.
+/// Checks once a minute while Pilot Mail is running. (8.5: was every 20 seconds.)
 @MainActor @Observable
 final class DayRhythm {
     static let shared = DayRhythm()
@@ -48,7 +48,7 @@ final class DayRhythm {
             try? await Task.sleep(for: .seconds(8))   // let mail and calendars load first
             while !Task.isCancelled {
                 self?.check()
-                try? await Task.sleep(for: .seconds(20))
+                try? await Task.sleep(for: .seconds(60), tolerance: .seconds(5))      // (8.5) once a minute (was every 20 s): plenty for check-ins and warnings
             }
         }
     }
