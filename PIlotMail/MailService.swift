@@ -60,3 +60,38 @@ extension GmailAPI: MailService {
         return c
     }
 }
+
+// MARK: - Doing several things at once, safely (8.5.2)
+//
+// Swift 6.4 has a bug in optimised (Release / archived) builds: a task-group job that returns a pair like
+// (email, result) from inside a do/catch can lose its answer, or crash the app with "Pure virtual function
+// called!" (github.com/swiftlang/swift/issues/93208). That's what crashed search in the archived app.
+// The workaround from the bug report: the jobs don't return anything; each one puts its own answer in a box.
+
+/// Collects answers from jobs running at the same time.
+actor AnswerBox<T: Sendable> {
+    private(set) var answers: [T] = []
+    func add(_ answer: T) { answers.append(answer) }
+}
+
+/// Runs `work` for every item at once and returns the answers (in the order they finished, not input order).
+func allAtOnce<Item: Sendable, Answer: Sendable>(_ items: [Item],
+                                                 _ work: @escaping @Sendable (Item) async -> Answer) async -> [Answer] {
+    let box = AnswerBox<Answer>()
+    await withTaskGroup(of: Void.self) { group in
+        for item in items {
+            group.addTask {
+                let answer = await work(item)
+                await box.add(answer)
+            }
+        }
+        await group.waitForAll()
+    }
+    return await box.answers
+}
+
+/// One account's answer: what it found, or why it couldn't. A struct, not a pair, which the bug doesn't affect.
+struct AccountAnswer<T: Sendable>: Sendable {
+    let email: String
+    let result: Result<T, Error>
+}

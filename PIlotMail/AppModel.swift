@@ -420,14 +420,15 @@ final class AppModel {
         defer { isCheckingMail = false }
         // (8.5) First one tiny question per account: has anything changed since last time? Only the accounts
         // that say yes get their Inbox list downloaded. Most of the time the answer is no, and that's all.
-        var marks: [String: String] = [:]
-        await withTaskGroup(of: (String, String?).self) { group in
-            for a in gmail {
-                guard let api = mail(a.email) as? GmailAPI else { continue }
-                group.addTask { (a.email, try? await api.profile().historyId) }
-            }
-            for await (email, mark) in group { if let mark { marks[email] = mark } }
+        // (8.5.2) Each account's job stores its own answer (see allAtOnce), to avoid a Swift bug in archived builds.
+        struct Mark: Sendable { let email: String; let mark: String? }
+        let apis: [(String, GmailAPI)] = gmail.compactMap { a in (mail(a.email) as? GmailAPI).map { (a.email, $0) } }
+        let answers: [Mark] = await allAtOnce(apis) { job in
+            let mark = try? await job.1.profile().historyId
+            return Mark(email: job.0, mark: mark)
         }
+        var marks: [String: String] = [:]
+        for a in answers { if let m = a.mark { marks[a.email] = m } }
         let changed = gmail.filter { a in
             guard let mark = marks[a.email] else { return false }      // couldn't ask (offline): wait for the next check
             return gmailMarks[a.email] != mark
@@ -530,33 +531,26 @@ final class AppModel {
 
     /// Google calendars (every account and every calendar at once), plus Apple Calendar.
     private func loadCalendars(from: Date, to: Date) async -> [String] {
-        typealias Loaded = (email: String, cals: [CalListEntry], events: [CalEvent], problem: String?)
+        // (8.5.2) A struct, and each account's job stores its own answer (see allAtOnce): returning a
+        // (email, …) tuple from a do/catch is what a Swift bug breaks in archived builds.
+        struct Loaded: Sendable { let email: String; let cals: [CalListEntry]; let events: [CalEvent]; let problem: String? }
         let hidden = hiddenCalendars
         let google = accounts.compactMap { a in clients[a.email].map { (a.email, $0) } }
-        let results = await withTaskGroup(of: Loaded.self) { group in
-            for (email, client) in google {
-                group.addTask {
-                    let api = CalendarAPI(client: client)
-                    do {
-                        let cals = try await api.calendars()
-                        let shown = cals.filter { !hidden.contains("\(email)|\($0.id)") }
-                        let events = await withTaskGroup(of: [CalEvent].self) { inner in
-                            for entry in shown {
-                                inner.addTask { (try? await api.events(in: entry, from: from, to: to)) ?? [] }
-                            }
-                            var all: [CalEvent] = []
-                            for await list in inner { all += list }
-                            return all
-                        }
-                        return (email, cals, events, nil)
-                    } catch {
-                        return (email, [], [], "\(email) calendar: \(error.localizedDescription)")
-                    }
+        let results: [Loaded] = await allAtOnce(google) { job in
+            let (email, client) = job
+            let api = CalendarAPI(client: client)
+            let loaded: Loaded
+            do {
+                let cals = try await api.calendars()
+                let shown = cals.filter { !hidden.contains("\(email)|\($0.id)") }
+                let lists: [[CalEvent]] = await allAtOnce(shown) { entry in
+                    (try? await api.events(in: entry, from: from, to: to)) ?? []
                 }
+                loaded = Loaded(email: email, cals: cals, events: lists.flatMap { $0 }, problem: nil)
+            } catch {
+                loaded = Loaded(email: email, cals: [], events: [], problem: "\(email) calendar: \(error.localizedDescription)")
             }
-            var out: [Loaded] = []
-            for await r in group { out.append(r) }
-            return out
+            return loaded
         }
         var problems: [String] = []
         var fresh: [CalEvent] = []
@@ -774,24 +768,20 @@ final class AppModel {
         let span = PilotPerf.begin("Search"); defer { PilotPerf.end(span) }
         // Every account at once.
         let services = includedAccounts.compactMap { a in mail(a.email).map { (a.email, $0) } }
-        let results = await withTaskGroup(of: (String, Result<[MailThread], Error>).self) { group in
-            for (email, svc) in services {
-                group.addTask {
-                    do { return (email, .success(try await svc.search(expr, max: 50))) }
-                    catch { return (email, .failure(error)) }
-                }
-            }
-            var all: [(String, Result<[MailThread], Error>)] = []
-            for await r in group { all.append(r) }
-            return all
+        // (8.5.2) Each account's job stores its own answer (see allAtOnce): the archived app crashed here.
+        let results: [AccountAnswer<[MailThread]>] = await allAtOnce(services) { job in
+            let (email, svc) = job
+            let result: Result<[MailThread], Error>
+            do { result = .success(try await svc.search(expr, max: 50)) } catch { result = .failure(error) }
+            return AccountAnswer(email: email, result: result)
         }
         // A newer search started while this one ran: let that one show its results.
         guard !Task.isCancelled, text == searchText.trimmingCharacters(in: .whitespaces) else { return }
         var out: [MailThread] = []
-        for (email, r) in results {
-            switch r {
+        for answer in results {
+            switch answer.result {
             case .success(let list): out += list
-            case .failure(let error): errorMessage = "Search in \(email): \(error.localizedDescription)"
+            case .failure(let error): errorMessage = "Search in \(answer.email): \(error.localizedDescription)"
             }
         }
         searchResults = out.sorted { $0.date > $1.date }

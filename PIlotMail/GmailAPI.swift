@@ -134,15 +134,12 @@ struct GmailAPI {
         for start in stride(from: 0, to: toFetch.count, by: 10) {
             try Task.checkCancellation()
             let chunk = Array(toFetch[start..<min(start + 10, toFetch.count)])
-            let results = await withTaskGroup(of: Result<MailThread?, Error>.self) { group in
-                for id in chunk {
-                    group.addTask {
-                        do { return .success(try await self.summary(id)) } catch { return .failure(error) }
-                    }
-                }
-                var part: [Result<MailThread?, Error>] = []
-                for await r in group { part.append(r) }
-                return part
+            // (8.5.2) Each job stores its own answer (see allAtOnce), to avoid a Swift bug in archived builds.
+            let api = self
+            let results: [Result<MailThread?, Error>] = await allAtOnce(chunk) { id in
+                let result: Result<MailThread?, Error>
+                do { result = .success(try await api.summary(id)) } catch { result = .failure(error) }
+                return result
             }
             var got: [MailThread] = []
             var firstError: Error?

@@ -214,21 +214,18 @@ final class PhoneModel {
         for a in accounts { if let s = mail(a.email) { jobs.append((a.email, s)) } }
         guard !jobs.isEmpty else { inbox = []; return }
 
-        let results = await withTaskGroup(of: (String, Result<[MailThread], Error>).self) { group -> [(String, Result<[MailThread], Error>)] in
-            for (email, svc) in jobs {
-                group.addTask {
-                    do { return (email, .success(try await svc.threads(labelID: "INBOX", query: nil, max: 50))) }
-                    catch { return (email, .failure(error)) }
-                }
-            }
-            var out: [(String, Result<[MailThread], Error>)] = []
-            for await r in group { out.append(r) }
-            return out
+        // (8.5.2) Each account's job stores its own answer (see allAtOnce), to avoid a Swift bug in archived builds.
+        let results: [AccountAnswer<[MailThread]>] = await allAtOnce(jobs) { job in
+            let (email, svc) = job
+            let result: Result<[MailThread], Error>
+            do { result = .success(try await svc.threads(labelID: "INBOX", query: nil, max: 50)) } catch { result = .failure(error) }
+            return AccountAnswer(email: email, result: result)
         }
 
         var fresh: [MailThread] = []
         var seen: Set<String> = []
-        for (email, result) in results {
+        for answer in results {
+            let email = answer.email, result = answer.result
             switch result {
             case .success(let threads):
                 accountProblems[email] = nil
@@ -405,19 +402,16 @@ final class PhoneModel {
         let expr = SearchExpr.parse(q) ?? .word(q)
         var jobs: [(String, MailService)] = []
         for a in accounts { if let s = mail(a.email) { jobs.append((a.email, s)) } }
-        let results = await withTaskGroup(of: (String, Result<[MailThread], Error>).self) { group -> [(String, Result<[MailThread], Error>)] in
-            for (email, svc) in jobs {
-                group.addTask {
-                    do { return (email, .success(try await svc.search(expr, max: 40))) }
-                    catch { return (email, .failure(error)) }
-                }
-            }
-            var out: [(String, Result<[MailThread], Error>)] = []
-            for await r in group { out.append(r) }
-            return out
+        // (8.5.2) Each account's job stores its own answer (see allAtOnce), to avoid a Swift bug in archived builds.
+        let results: [AccountAnswer<[MailThread]>] = await allAtOnce(jobs) { job in
+            let (email, svc) = job
+            let result: Result<[MailThread], Error>
+            do { result = .success(try await svc.search(expr, max: 40)) } catch { result = .failure(error) }
+            return AccountAnswer(email: email, result: result)
         }
         var found: [MailThread] = [], problems: [String] = []
-        for (email, r) in results {
+        for answer in results {
+            let email = answer.email, r = answer.result
             switch r {
             case .success(let list): found += list
             case .failure(let e): problems.append("\(email): \(e.localizedDescription)")

@@ -530,15 +530,14 @@ final class LinkGuard {
         let now = Date()
         let unknown = quick ? Set<String>() : Set(names.values.flatMap { $0 }).filter { (shCache[$0]?.expires ?? .distantPast) <= now }
         let zone = "\(key).dbl.dq.spamhaus.net"
-        let answers = await withTaskGroup(of: (String, [UInt32]?).self) { group -> [(String, [UInt32]?)] in
-            for n in unknown.prefix(40) {
-                group.addTask { (n, await Task.detached { Self.lookUp("\(n).\(zone)") }.value) }
-            }
-            var all: [(String, [UInt32]?)] = []
-            for await a in group { all.append(a) }
-            return all
+        // (8.5.2) Each job stores its own answer (see allAtOnce), to avoid a Swift bug in archived builds.
+        struct Answer: Sendable { let name: String; let codes: [UInt32]? }
+        let answers: [Answer] = await allAtOnce(Array(unknown.prefix(40))) { n in
+            let codes = await Task.detached { Self.lookUp("\(n).\(zone)") }.value
+            return Answer(name: n, codes: codes)
         }
-        for (n, ips) in answers {
+        for answer in answers {
+            let n = answer.name, ips = answer.codes
             var code: Int?
             for ip in ips ?? [] {
                 let a = ip >> 24, b = (ip >> 16) & 0xFF, c = (ip >> 8) & 0xFF, last = Int(ip & 0xFF)
