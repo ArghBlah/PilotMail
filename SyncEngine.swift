@@ -155,7 +155,7 @@ final class SyncEngine {
         guard service != .off, connected else { return }
         soon?.cancel()
         soon = Task { @MainActor in
-            if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
+            if seconds > 0 { try? await Task.sleep(for: .seconds(seconds), tolerance: .seconds(max(1, seconds * 0.1))) }
             guard !Task.isCancelled else { return }
             // Its own task, so a later "sync soon" can't cut a sync off halfway.
             Task { @MainActor in await SyncEngine.shared.syncNow() }

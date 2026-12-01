@@ -123,7 +123,7 @@ final class DraftStore {
     private func scheduleGmailSync(_ id: UUID) {
         pendingSync[id]?.cancel()
         pendingSync[id] = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(4))
+            try? await Task.sleep(for: .seconds(4), tolerance: .seconds(1))
             guard !Task.isCancelled else { return }
             await self?.syncToServer(id)
         }
@@ -223,7 +223,7 @@ final class DraftStore {
         if Self.gmailOn {
             for d in drafts { scheduleGmailSync(d.id) }
             lastPull = .distantPast
-            Task { try? await Task.sleep(for: .seconds(6)); await pullFromServers() }
+            Task { try? await Task.sleep(for: .seconds(6), tolerance: .seconds(2)); await pullFromServers() }
         } else {
             for (_, t) in pendingSync { t.cancel() }
             pendingSync = [:]

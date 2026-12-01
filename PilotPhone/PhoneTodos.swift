@@ -392,7 +392,7 @@ final class PhoneSync {
         }
         loop = Task { @MainActor in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(120))
+                try? await Task.sleep(for: .seconds(120), tolerance: .seconds(15))
                 PhoneSync.shared.syncSoon(0)
             }
         }
@@ -419,7 +419,7 @@ final class PhoneSync {
         guard service != .off, connected else { return }
         soon?.cancel()
         soon = Task { @MainActor in
-            if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
+            if seconds > 0 { try? await Task.sleep(for: .seconds(seconds), tolerance: .seconds(max(1, seconds * 0.1))) }
             guard !Task.isCancelled else { return }
             Task { @MainActor in await PhoneSync.shared.syncNow() }
         }

@@ -116,9 +116,9 @@ final class MailDownloader {
             } catch {
                 // One bad conversation shouldn't stop the rest; count it, slow down a little and carry on.
                 progress[email]?.failed += 1
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .seconds(2), tolerance: .seconds(0.5))
             }
-            try? await Task.sleep(for: .milliseconds(120))
+            try? await Task.sleep(for: .milliseconds(120), tolerance: .milliseconds(50))
         }
         progress[email]?.finished = true
     }

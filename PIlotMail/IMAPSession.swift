@@ -25,7 +25,8 @@ final class IMAPSession {
             if let at = base.firstIndex(of: "@") { names.append(String(base[..<at])) }
             names.append(base)
         }
-        names = NSOrderedSet(array: names).array as! [String]
+        // NSOrderedSet preserves order while removing duplicates; all elements are Strings.
+        names = (NSOrderedSet(array: names).array as? [String]) ?? names
         // App-specific passwords are shown as abcd-efgh-ijkl-mnop; try it as typed, then without dashes.
         let typed = password.filter { !$0.isWhitespace }
         var passwords = [typed]
@@ -169,7 +170,11 @@ final class IMAPSession {
         selected = mailbox
         for l in lines {
             let parts = l.text.split(separator: " ")
-            if parts.count >= 3, parts[2].uppercased() == "EXISTS" { return Int(parts[1]) ?? 0 }
+            if parts.count >= 3,
+               parts[2].uppercased() == "EXISTS",
+               let count = Int(parts[1]) {
+                return count
+            }
         }
         return 0
     }

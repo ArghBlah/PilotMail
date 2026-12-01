@@ -106,7 +106,8 @@ struct PhoneThreadView: View {
     /// Gmail's own page for this conversation, or iCloud Mail on the web.
     private var webURL: URL {
         let a = model.accounts.first { $0.email == thread.account }
-        return a?.isIMAP == true ? a!.webMailURL : thread.webURL
+        if let a, a.isIMAP { return a.webMailURL }
+        return thread.webURL
     }
 
     private func load(again: Bool = false) async {

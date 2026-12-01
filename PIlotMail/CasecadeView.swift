@@ -94,7 +94,7 @@ struct CascadeView: View {
         // Update countdowns every 30 seconds. Stops by itself when you leave this view.
         .task {
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
+                try? await Task.sleep(for: .seconds(30), tolerance: .seconds(5))
                 now = Date()
             }
         }

@@ -53,6 +53,7 @@ final class LinkGuard {
     @ObservationIgnored private var sbCache: [Data: (expires: Date, hits: [Data: String])] = [:]
     @ObservationIgnored private var shCache: [String: (expires: Date, code: Int?)] = [:]
     @ObservationIgnored private var scanning: Set<String> = []
+    private static let maxShCacheEntries = 10_000
 
     private init() {
         enabled = d.object(forKey: "linkGuardOn") as? Bool ?? true
@@ -174,10 +175,16 @@ final class LinkGuard {
 
     // MARK: Finding the links
 
-    private static let anchor = try! NSRegularExpression(
-        pattern: "<a\\b[^>]*?\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))[^>]*>(.*?)</a\\s*>",
-        options: [.caseInsensitive, .dotMatchesLineSeparators])
-    private static let tag = try! NSRegularExpression(pattern: "<[^>]+>")
+    private static let anchor: NSRegularExpression = {
+        do { return try NSRegularExpression(
+            pattern: "<a\\b[^>]*?\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))[^>]*>(.*?)</a\\s*>",
+            options: [.caseInsensitive, .dotMatchesLineSeparators])
+        } catch { fatalError("Invalid anchor regex: \(error)") }
+    }()
+    private static let tag: NSRegularExpression = {
+        do { return try NSRegularExpression(pattern: "<[^>]+>") }
+        catch { fatalError("Invalid tag regex: \(error)") }
+    }()
 
     /// The web links in an email, with the words shown for each (first 300).
     static func links(in html: String) -> [EmailLink] {
@@ -568,6 +575,12 @@ final class LinkGuard {
                 }
             }
             shCache[n] = (now.addingTimeInterval(3_600), code)
+            // Prune if cache grows too large (keep most recent).
+            if shCache.count > Self.maxShCacheEntries {
+                let toRemove = shCache.count - Self.maxShCacheEntries
+                let oldest = shCache.sorted { $0.value.expires < $1.value.expires }.prefix(toRemove)
+                for (key, _) in oldest { shCache[key] = nil }
+            }
         }
         var out: [LinkFinding] = []
         for (u, ns) in names {

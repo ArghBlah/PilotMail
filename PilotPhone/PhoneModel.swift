@@ -144,9 +144,10 @@ final class PhoneModel {
     func addGoogle() async -> String? {
         do {
             let tokens = try await GoogleAuth.shared.signIn()
-            let temp = GoogleClient(email: "", accessToken: tokens.access_token, expiresIn: tokens.expires_in)
+            // Temporary client with empty email just to fetch profile; email comes from the token response.
+            let temp = GoogleClient(email: "temp", accessToken: tokens.access_token, expiresIn: tokens.expires_in)
             let email = try await GmailAPI(client: temp).profile().emailAddress
-            Keychain.save(tokens.refresh_token!, for: email)
+            if let refresh = tokens.refresh_token { Keychain.save(refresh, for: email) }
             add(Account(email: email, colorHex: nextColor, includeInUnified: true))
             clients[email] = GoogleClient(email: email, accessToken: tokens.access_token, expiresIn: tokens.expires_in)
             await refresh()
@@ -280,7 +281,7 @@ final class PhoneModel {
         saveInbox()
         updateBadge()
         commitTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(for: .seconds(5), tolerance: .seconds(0.5))
             guard !Task.isCancelled else { return }
             self?.flushPending()
         }
@@ -557,11 +558,11 @@ final class PhoneModel {
     /// Sends after the Undo Send seconds (straight away if that's off).
     func send(_ d: PhoneDraft) {
         flushSend()
-        let wait = undoSendSeconds
+        let wait = Double(undoSendSeconds)
         guard wait > 0 else { deliverNow(d); return }
         withAnimation { pendingSend = d }
         sendTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(wait))
+            try? await Task.sleep(for: .seconds(wait), tolerance: .seconds(wait * 0.1))
             guard !Task.isCancelled else { return }
             self?.flushSend()
         }
@@ -607,7 +608,7 @@ final class PhoneModel {
                 await deleteServerDraft(sid, account: d.from)
             }
             sentCount += 1
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(2), tolerance: .seconds(0.5))
             await refresh()
         } catch {
             keepUnsent(d, because: error.localizedDescription)

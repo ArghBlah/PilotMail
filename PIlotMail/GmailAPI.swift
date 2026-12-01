@@ -21,7 +21,11 @@ struct MailThread: Identifiable, Hashable, Sendable, Codable {
     var historyID = ""                   // Gmail's change marker: a new one means the conversation changed
 
     var webURL: URL {
-        URL(string: "https://mail.google.com/mail/?authuser=\(account)#all/\(threadID)")!
+        // Static URL pattern for Gmail web interface; force-unwrap is safe but made explicit.
+        guard let url = URL(string: "https://mail.google.com/mail/?authuser=\(account)#all/\(threadID)") else {
+            fatalError("Invalid Gmail web URL for account \(account), thread \(threadID)")
+        }
+        return url
     }
 }
 
@@ -137,7 +141,7 @@ struct GmailAPI {
         // (8.6) A few that failed get one more try a moment later, and any still failing show the copy
         // from last time, instead of quietly dropping out of the list until a later check.
         if !missing.isEmpty, !out.isEmpty {
-            try await Task.sleep(for: .seconds(1))
+            try await Task.sleep(for: .seconds(1), tolerance: .seconds(0.3))
             let again = try await summaries(missing)
             out += again.got
             missing = again.failed

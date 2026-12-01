@@ -173,7 +173,7 @@ struct PhoneInbox: View {
             .task {
                 // While the Inbox is on screen, check every 2 minutes (iOS pauses this in the background).
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(120))
+                    try? await Task.sleep(for: .seconds(120), tolerance: .seconds(15))
                     if Task.isCancelled { break }
                     await model.refresh()
                 }

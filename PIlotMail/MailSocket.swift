@@ -229,7 +229,9 @@ enum SMTP {
     /// Every address in the To/Cc/Bcc headers.
     static func addresses(in raw: Data, headers names: Set<String>) -> [String] {
         let part = RawMIME.parse(raw)
-        let regex = try! NSRegularExpression(pattern: "[^\\s<>,;:\"()]+@[^\\s<>,;:\"()]+")
+        let regex: NSRegularExpression
+        do { regex = try NSRegularExpression(pattern: "[^\\s<>,;:\"()]+@[^\\s<>,;:\"()]+") }
+        catch { fatalError("Invalid email regex: \(error)") }
         var out: [String] = []
         for h in part.headers where names.contains(h.name.lowercased()) {
             for m in regex.matches(in: h.value, range: NSRange(h.value.startIndex..., in: h.value)) {

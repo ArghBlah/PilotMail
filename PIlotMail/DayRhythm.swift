@@ -45,7 +45,7 @@ final class DayRhythm {
     func start() {
         guard loop == nil else { return }
         loop = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(8))   // let mail and calendars load first
+            try? await Task.sleep(for: .seconds(8), tolerance: .seconds(2))   // let mail and calendars load first
             while !Task.isCancelled {
                 self?.check()
                 try? await Task.sleep(for: .seconds(60), tolerance: .seconds(5))      // (8.5) once a minute (was every 20 s): plenty for check-ins and warnings

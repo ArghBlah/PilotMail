@@ -167,9 +167,9 @@ final class AppModel {
         Task { await refresh() }
         // 3. Housekeeping that can wait until you're settled in.
         Task {
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(3), tolerance: .seconds(1))
             Notifier.requestPermission()
-            try? await Task.sleep(for: .seconds(25))
+            try? await Task.sleep(for: .seconds(25), tolerance: .seconds(5))
             Task.detached(priority: .background) { MessageCache.prune(keepDownloads: true) }
             ContactBook.shared.harvest(self)
             Backup.shared.autoBackupIfDue(context: self.context)      // (8.1) once a week
@@ -178,7 +178,7 @@ final class AppModel {
         // After the Mac wakes, check straight away instead of waiting for the next timer.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in
-                try? await Task.sleep(for: .seconds(5))     // give Wi-Fi a moment to reconnect
+                try? await Task.sleep(for: .seconds(5), tolerance: .seconds(1))     // give Wi-Fi a moment to reconnect
                 await AppModel.shared.refresh(quiet: true)
             }
         }
@@ -305,11 +305,11 @@ final class AppModel {
     func inboxChangedOnServer() {
         guard serverCheck == nil else { return }
         serverCheck = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(2), tolerance: .seconds(0.5))
             guard let self else { return }
             var waited = 0
             while (self.isCheckingMail || self.isLoading) && waited < 60 {
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: .seconds(1), tolerance: .seconds(0.2))
                 waited += 1
             }
             self.serverCheck = nil
@@ -370,7 +370,7 @@ final class AppModel {
         isLoading = true
         defer { isLoading = false }
         // (4.8.4) A mail check already under way finishes first, so the inboxes aren't fetched twice at once.
-        while isCheckingMail { try? await Task.sleep(for: .milliseconds(200)) }
+        while isCheckingMail { try? await Task.sleep(for: .milliseconds(200), tolerance: .milliseconds(50)) }
         let span = PilotPerf.begin("Refresh everything"); defer { PilotPerf.end(span) }
         let first = lastChecked == nil          // the first load since launch
         await wakeReminders()
@@ -480,7 +480,7 @@ final class AppModel {
     private func waitWhile(_ busy: () -> Bool) async {
         var waited = 0
         while busy() && waited < 600 {
-            try? await Task.sleep(for: .milliseconds(200))
+            try? await Task.sleep(for: .milliseconds(200), tolerance: .milliseconds(50))
             waited += 1
         }
     }
@@ -623,7 +623,7 @@ final class AppModel {
     /// The less-used parts, after mail and calendars are on screen. Spaced out at launch so they
     /// never compete with what you're looking at.
     private func backgroundRefresh(first: Bool) async {
-        if first { try? await Task.sleep(for: .seconds(2)) }
+        if first { try? await Task.sleep(for: .seconds(2), tolerance: .seconds(0.5)) }
         // Folders and labels rarely change: at launch, for new accounts, then about once an hour.
         let stale = foldersLoadedAt.map { Date().timeIntervalSince($0) > 3600 } ?? true
         let emails = accounts.map(\.email).filter { stale || labels[$0] == nil }
@@ -636,11 +636,11 @@ final class AppModel {
             for e in accounts.map(\.email) { group.addTask { await self.loadSent(e) } }
         }
         CalmMail.shared.checkWaiting(self)
-        if first { try? await Task.sleep(for: .seconds(3)) }
+        if first { try? await Task.sleep(for: .seconds(3), tolerance: .seconds(0.5)) }
         // Spot repeating events that are routines, and learn the rules behind the ones already moved.
         await RoutineStore.shared.loadAllRules(model: self)
         await RoutineStore.shared.detect(model: self)
-        if first { try? await Task.sleep(for: .seconds(3)) }
+        if first { try? await Task.sleep(for: .seconds(3), tolerance: .seconds(0.5)) }
         await prefetchMessages()
         saveLaunchSnapshot()
     }
@@ -1073,7 +1073,7 @@ final class AppModel {
         keepUnread.remove(conversation.id)
         let unread = conversation.threads.filter(\.unread)
         guard !unread.isEmpty else { return }
-        try? await Task.sleep(for: .seconds(5))
+        try? await Task.sleep(for: .seconds(5), tolerance: .seconds(1))
         // Cancelled = you clicked away. keepUnread = you marked a message unread while reading.
         guard !Task.isCancelled, !keepUnread.contains(conversation.id) else { return }
         setUnreadLocally(conversation, unread: false)
@@ -1168,7 +1168,7 @@ final class AppModel {
         for (i, id) in need.enumerated() {
             await downloadMessages(id, keepInMemory: false)
             progress.downloading(done: i + 1, of: need.count)
-            try? await Task.sleep(for: .milliseconds(150))   // gentle on Gmail's rate limits
+            try? await Task.sleep(for: .milliseconds(150), tolerance: .milliseconds(50))   // gentle on Gmail's rate limits
         }
     }
 

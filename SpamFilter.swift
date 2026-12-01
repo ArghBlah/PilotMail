@@ -217,7 +217,7 @@ final class SpamFilter {
         guard !savePending else { return }
         savePending = true
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(2), tolerance: .seconds(0.5))
             savePending = false
             let s = store
             let url = Self.file

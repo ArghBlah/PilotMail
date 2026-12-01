@@ -695,7 +695,7 @@ final class IMAPService: MailService, @unchecked Sendable {
         var found = false
         if saves != false {
             for pause in [1.5, 1.5, 3.0] {
-                try? await Task.sleep(for: .seconds(pause))
+                try? await Task.sleep(for: .seconds(pause), tolerance: .seconds(pause * 0.2))
                 waited += pause
                 found = (try? await run { () throws -> Bool in
                     let s = try self.sess()
