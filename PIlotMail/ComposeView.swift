@@ -23,6 +23,14 @@ struct ComposeDraft: Codable, Hashable {
     var plainText: Bool?         // (5.4) send as plain text only; nil = your setting (optional so older drafts still open)
     var quoteHTML: String?        // (8.2) the same earlier email with its formatting, sent as HTML; nil = use `quote` as text
     var leaveOutQuote: Bool?      // (8.2) true = don't send the earlier email (it's kept, so you can change your mind)
+    // PGP options
+    var pgpSign: Bool = false
+    var pgpEncrypt: Bool = false
+    var pgpSignKeyFingerprint: String?    // which private key to sign with
+    var pgpEncryptKeyFingerprints: [String] = []  // recipient public keys
+
+    // Markdown composition (stored as plain text in body, rendered to HTML for sending)
+    var useMarkdown: Bool = false
 
     /// Plain text, or formatted (sent as HTML)?
     var isPlain: Bool { plainText ?? UserDefaults.standard.bool(forKey: "composePlain") }
@@ -91,7 +99,11 @@ struct ComposeDraft: Codable, Hashable {
         guard !isPlain else { return nil }
         let formattedQuote = includesQuote ? quoteHTML : nil
         var out: String
-        if let richBody, let a = NSAttributedString(rtf: richBody, documentAttributes: nil),
+
+        // Markdown composition: render Markdown to HTML
+        if useMarkdown {
+            out = MarkdownRenderer.html(from: body.trimmingCharacters(in: .newlines))
+        } else if let richBody, let a = NSAttributedString(rtf: richBody, documentAttributes: nil),
            a.string == body, RichText.hasFormatting(a) {
             // Leading and trailing blank lines, as in the plain version.
             let ns = a.string as NSString
@@ -132,6 +144,9 @@ struct ComposeView: View {
     @State private var richText = RichTextController()
     @State private var dropping = false                // (7.0) files being dragged over the window
     @State private var templateSaved = false           // (7.8)
+    @State private var pgpPassphrase = ""            // for PGP sign/encrypt passphrase prompt
+    @State private var showPGPPassphrase = false     // show passphrase prompt
+    @State private var pgpPassphraseForSign = true   // true = sign, false = encrypt
     @AppStorage(Outgoing.sendArchiveKey) private var sendArchiveDefault = false     // (7.8)
     let outgoing = Outgoing.shared
     let drafts = DraftStore.shared
@@ -169,21 +184,31 @@ struct ComposeView: View {
                 Divider()
             }
 
-            // (5.4) Rich text (sent as HTML) or plain text, for this message.
+            // (5.4) Rich text, Markdown, or plain text, for this message.
             HStack(spacing: 8) {
                 if draft.isPlain {
                     Label("Plain text: just the words, reads the same everywhere", systemImage: "doc.plaintext")
                         .font(.caption).foregroundStyle(.secondary)
                         .padding(.horizontal, 10).padding(.vertical, 6)
                     Spacer()
+                } else if draft.useMarkdown {
+                    Label("Markdown: write with Markdown syntax, sent as HTML", systemImage: "text.alignleft")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                    Spacer()
                 } else {
                     FormattingBar(controller: richText)
                 }
-                PilotSegments(selection: Binding(get: { draft.isPlain }, set: { setPlain($0) }),
-                              options: [(false, "Rich Text"), (true, "Plain Text")])
+                PilotSegments(selection: Binding(
+                    get: { draft.isPlain ? 2 : (draft.useMarkdown ? 1 : 0) },
+                    set: { newValue in
+                        if newValue == 2 { setPlain(true) }
+                        else { setPlain(false); draft.useMarkdown = (newValue == 1) }
+                    }),
+                              options: [(0, "Rich Text"), (1, "Markdown"), (2, "Plain Text")])
                     .fixedSize()
                     .controlSize(.small)
-                    .pilotTip("Rich text keeps bold, lists and links (sent as HTML, like every mail app). Plain text is just the words")
+                    .pilotTip("Rich text: bold, lists, links (sent as HTML). Markdown: write with Markdown syntax, sent as HTML. Plain text: just the words.")
                     .padding(.trailing, 8)
             }
             Divider()
@@ -261,6 +286,63 @@ struct ComposeView: View {
                     .disabled(cannotSend)
                     .popover(isPresented: $showLater) { sendLaterPicker }
             }
+            // PGP Sign/Encrypt
+            ToolbarItem {
+                Menu {
+                    Toggle("Sign", isOn: $draft.pgpSign)
+                    Toggle("Encrypt", isOn: $draft.pgpEncrypt)
+                    if draft.pgpSign {
+                        Menu("Sign with…") {
+                            ForEach(PGPManager.shared.privateKeys) { key in
+                                Button {
+                                    draft.pgpSignKeyFingerprint = key.fingerprint
+                                } label: {
+                                    if key.fingerprint == draft.pgpSignKeyFingerprint {
+                                        Label(key.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(key.displayName)
+                                    }
+                                }
+                            }
+                            if PGPManager.shared.privateKeys.isEmpty {
+                                Text("No private keys (Settings → Writing → Encryption)").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if draft.pgpEncrypt {
+                        Menu("Encrypt for…") {
+                            let recipients = draft.to + (draft.cc.isEmpty ? "" : ", " + draft.cc) + (draft.bcc.isEmpty ? "" : ", " + draft.bcc)
+                            let emails = MIME.splitAddressList(recipients).map { MIME.address($0).lowercased() }
+                            ForEach(PGPManager.shared.publicKeys.filter { emails.contains($0.primaryEmail?.lowercased() ?? "") }) { key in
+                                Button {
+                                    if !draft.pgpEncryptKeyFingerprints.contains(key.fingerprint) {
+                                        draft.pgpEncryptKeyFingerprints.append(key.fingerprint)
+                                    } else {
+                                        draft.pgpEncryptKeyFingerprints.removeAll { $0 == key.fingerprint }
+                                    }
+                                } label: {
+                                    if draft.pgpEncryptKeyFingerprints.contains(key.fingerprint) {
+                                        Label(key.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(key.displayName)
+                                    }
+                                }
+                            }
+                            if PGPManager.shared.publicKeys.isEmpty {
+                                Text("No public keys (Settings → Writing → Encryption)").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } label: {
+                    Label {
+                        Text(pgpToolbarLabel)
+                    } icon: {
+                        Image(systemName: pgpToolbarIcon)
+                    }
+                }
+                .labelStyle(.titleAndIcon)
+                .help("PGP sign and/or encrypt this message")
+            }
             // (7.8) Replies get Send & Archive next to Send. Settings → Writing decides which one ⌘Return does.
             if isReply {
                 ToolbarItem {
@@ -316,6 +398,18 @@ struct ComposeView: View {
             drafts.closed(draft.id)
             saveDraft()                              // closing the window keeps what you wrote
         }
+        .alert(pgpPassphraseForSign ? "PGP Sign Passphrase" : "PGP Encrypt Passphrase", isPresented: $showPGPPassphrase) {
+            SecureField("Passphrase for private key", text: $pgpPassphrase)
+            Button("Cancel") {
+                pgpPassphrase = ""
+                showPGPPassphrase = false
+            }
+            Button("OK") {
+                showPGPPassphrase = false
+            }
+        } message: {
+            Text("Enter the passphrase for your PGP private key to \(pgpPassphraseForSign ? "sign" : "encrypt") this message.")
+        }
         // Saved a second after you stop typing (and whenever attachments change).
         .task(id: draft) {
             try? await Task.sleep(for: .seconds(1))
@@ -338,9 +432,14 @@ struct ComposeView: View {
     /// (8.2) Where you type, with your signature under it.
     private var writingArea: some View {
         VStack(spacing: 0) {
-            RichTextEditor(text: $draft.body, rich: $draft.richBody, controller: richText, plain: draft.isPlain,
-                           onFiles: { addFiles($0) }, onPicture: { addPicture($0) })
-                .frame(minHeight: 120)
+            if draft.useMarkdown {
+                MarkdownEditor(text: $draft.body, onFiles: { addFiles($0) }, onPicture: { addPicture($0) })
+                    .frame(minHeight: 120)
+            } else {
+                RichTextEditor(text: $draft.body, rich: $draft.richBody, controller: richText, plain: draft.isPlain,
+                               onFiles: { addFiles($0) }, onPicture: { addPicture($0) })
+                    .frame(minHeight: 120)
+            }
             signatureArea
         }
     }
@@ -385,6 +484,21 @@ struct ComposeView: View {
         return first == "there" || kind == "Forward" ? kind : "\(kind) to \(first)"
     }
 
+    // PGP toolbar state
+    private var pgpToolbarLabel: String {
+        var parts: [String] = []
+        if draft.pgpSign { parts.append("Sign") }
+        if draft.pgpEncrypt { parts.append("Encrypt") }
+        return parts.isEmpty ? "PGP" : parts.joined(separator: " + ")
+    }
+
+    private var pgpToolbarIcon: String {
+        if draft.pgpSign && draft.pgpEncrypt { return "lock.fill" }
+        if draft.pgpSign { return "signature" }
+        if draft.pgpEncrypt { return "lock" }
+        return "lock.slash"
+    }
+
     /// An empty message gets the whole template (and its subject, if the subject is still empty).
     /// Otherwise it goes in where the cursor is.
     private func useTemplate(_ t: MailTemplate) {
@@ -404,15 +518,11 @@ struct ComposeView: View {
     private func saveAsTemplate() {
         var body = draft.body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
-        let first = Templates.firstName(Templates.recipientName(draft.to))
-        if first != "there", first.count > 1,
-           let re = try? NSRegularExpression(pattern: "\\b\(NSRegularExpression.escapedPattern(for: first))\\b") {
-            body = re.stringByReplacingMatches(in: body, range: NSRange(body.startIndex..., in: body), withTemplate: "{first name}")
-        }
+        body = Templates.shared.extractFirstNamePlaceholder(body, to: draft.to)
         let subject = isReply ? "" : draft.subject
         let firstLine = body.split(separator: "\n").first { !$0.lowercased().hasPrefix("hi") && !$0.lowercased().hasPrefix("dear") }
         let name = subject.isEmpty ? String((firstLine ?? Substring(body)).prefix(40)) : subject
-        Templates.shared.all.append(MailTemplate(name: name, subject: subject, body: body))
+        Templates.shared.add(MailTemplate(name: name, subject: subject, body: body))
         templateSaved = true
     }
 
@@ -427,15 +537,16 @@ struct ComposeView: View {
         return typed || changed || !attachments.isEmpty
     }
 
-    /// (5.4) Switches between formatted and plain text. Going plain asks first if there's formatting to lose.
+    /// (5.4) Switches between rich text, Markdown, and plain text. Going plain asks first if there's formatting to lose.
     private func setPlain(_ on: Bool) {
         guard on != draft.isPlain else { return }
-        guard on else { draft.plainText = false; return }
+        guard on else { draft.plainText = false; draft.useMarkdown = false; return }
         let formatted = draft.richBody.flatMap { NSAttributedString(rtf: $0, documentAttributes: nil) }
             .map { RichText.hasFormatting($0) } ?? false
         guard formatted else {
             richText.clearAllFormatting()
             draft.plainText = true
+            draft.useMarkdown = false
             return
         }
         Task { @MainActor in
@@ -448,7 +559,20 @@ struct ComposeView: View {
             if alert.runModal() == .alertFirstButtonReturn {
                 richText.clearAllFormatting()
                 draft.plainText = true
+                draft.useMarkdown = false
             }
+        }
+    }
+
+    /// Switches to/from Markdown mode
+    private func setMarkdown(_ on: Bool) {
+        guard on != draft.useMarkdown else { return }
+        if on {
+            draft.useMarkdown = true
+            draft.plainText = false
+            draft.richBody = nil  // Markdown uses plain text, not RTF
+        } else {
+            draft.useMarkdown = false
         }
     }
 
@@ -572,18 +696,128 @@ struct ComposeView: View {
         let sameAccount = draft.from == draft.threadAccount
         let threadID = sameAccount ? draft.threadID : nil
         let archiveKey: String? = archive ? draft.threadAccount.flatMap { a in draft.threadID.map { "\(a)|\($0)" } } : nil
-        let body = draft.finalBody(signature: outgoing.signature(draft.signatureID)?.text)
-        let html = draft.finalHTML(signature: outgoing.signature(draft.signatureID)?.text)
+
+        // Build the message body
+        let plainBody = draft.finalBody(signature: outgoing.signature(draft.signatureID)?.text)
+        let htmlBody = draft.finalHTML(signature: outgoing.signature(draft.signatureID)?.text)
         let delay = outgoing.delaySeconds
+
+        // Apply PGP if requested
+        var finalBody = plainBody
+        var finalHTML = htmlBody
+        if draft.pgpSign || draft.pgpEncrypt {
+            let pgpManager = PGPManager.shared
+
+            // Collect recipients for encryption
+            var recipientEmails: [String] = []
+            if draft.pgpEncrypt {
+                let allRecipients = draft.to + (draft.cc.isEmpty ? "" : ", " + draft.cc) + (draft.bcc.isEmpty ? "" : ", " + draft.bcc)
+                recipientEmails = MIME.splitAddressList(allRecipients).map { MIME.address($0).lowercased() }
+            }
+
+            // Build MIME message first
+            let mimeMessage = MIME.build(from: draft.from, to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject, body: plainBody,
+                                         html: htmlBody,
+                                         inReplyTo: sameAccount ? draft.inReplyTo : nil, references: sameAccount ? draft.references : nil,
+                                         attachments: attachments)
+
+            // Apply PGP with passphrase handling
+            do {
+                let signKeyFP = draft.pgpSign ? (draft.pgpSignKeyFingerprint ?? pgpManager.findPrivateKey(for: draft.from)?.fingerprint) : nil
+                let encryptKeyFPs = draft.pgpEncrypt ? draft.pgpEncryptKeyFingerprints : []
+
+                var dataForNextStep = Data(mimeMessage.utf8)
+                var passphrase: String? = nil
+
+                if draft.pgpSign && signKeyFP != nil {
+                    // Try signing without passphrase first; if it fails with bad passphrase, prompt user
+                    var signResult = try await pgpManager.sign(data: dataForNextStep, keyFingerprint: signKeyFP!, armor: true, detach: false, passphrase: nil)
+                    if !signResult.success, let err = signResult.error?.lowercased(),
+                       err.contains("bad passphrase") || err.contains("no passphrase") || err.contains("passphrase") {
+                        // Prompt for passphrase
+                        pgpPassphraseForSign = true
+                        showPGPPassphrase = true
+                        // Wait for user to enter passphrase
+                        while showPGPPassphrase {
+                            try? await Task.sleep(for: .milliseconds(100))
+                        }
+                        if pgpPassphrase.isEmpty {
+                            sending = false
+                            model.errorMessage = "PGP sign cancelled: passphrase required"
+                            return
+                        }
+                        passphrase = pgpPassphrase
+                        pgpPassphrase = ""
+                        signResult = try await pgpManager.sign(data: dataForNextStep, keyFingerprint: signKeyFP!, armor: true, detach: false, passphrase: passphrase)
+                    }
+                    if signResult.success, let signedData = signResult.data {
+                        // Use the raw signed data for the next step (encrypt), not the armored string
+                        dataForNextStep = signedData
+                        // For display/storage, use armored version
+                        finalBody = String(data: signedData, encoding: .utf8) ?? mimeMessage
+                        finalHTML = nil  // Signed message is one blob
+                    } else {
+                        throw NSError(domain: "PGP", code: -1, userInfo: [NSLocalizedDescriptionKey: signResult.error ?? "Signing failed"])
+                    }
+                }
+
+                if draft.pgpEncrypt && !encryptKeyFPs.isEmpty {
+                    // For encrypt with sign, we might need passphrase for the signing key
+                    var encryptPassphrase: String? = nil
+                    if draft.pgpSign, let signFP = signKeyFP {
+                        // Check if the signing key needs a passphrase by trying a quick operation
+                        // (We already handled it above, so just use the same passphrase if needed)
+                        encryptPassphrase = passphrase
+                    }
+                    // Use the raw data from signing (or original MIME) for encryption
+                    let result = try await pgpManager.encrypt(data: dataForNextStep, recipientFingerprints: encryptKeyFPs, armor: true, sign: false, passphrase: encryptPassphrase)
+                    if result.success, let encryptedData = result.data {
+                        finalBody = String(data: encryptedData, encoding: .utf8) ?? ""
+                        finalHTML = nil  // Encrypted message is one blob
+                    } else {
+                        // If encryption fails due to passphrase, prompt
+                        if let err = result.error?.lowercased(),
+                           err.contains("bad passphrase") || err.contains("no passphrase") || err.contains("passphrase") {
+                            pgpPassphraseForSign = false
+                            showPGPPassphrase = true
+                            while showPGPPassphrase {
+                                try? await Task.sleep(for: .milliseconds(100))
+                            }
+                            if pgpPassphrase.isEmpty {
+                                sending = false
+                                model.errorMessage = "PGP encrypt cancelled: passphrase required"
+                                return
+                            }
+                            let retryResult = try await pgpManager.encrypt(data: dataForNextStep, recipientFingerprints: encryptKeyFPs, armor: true, sign: false, passphrase: pgpPassphrase)
+                            pgpPassphrase = ""
+                            if retryResult.success, let encryptedData = retryResult.data {
+                                finalBody = String(data: encryptedData, encoding: .utf8) ?? ""
+                                finalHTML = nil
+                            } else {
+                                throw NSError(domain: "PGP", code: -1, userInfo: [NSLocalizedDescriptionKey: retryResult.error ?? "Encryption failed"])
+                            }
+                        } else {
+                            throw NSError(domain: "PGP", code: -1, userInfo: [NSLocalizedDescriptionKey: result.error ?? "Encryption failed"])
+                        }
+                    }
+                }
+            } catch {
+                sending = false
+                model.errorMessage = "PGP error: \(error.localizedDescription)"
+                return
+            }
+        }
+
         if at != nil || delay > 0 {
-            let raw = MIME.build(from: draft.from, to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject, body: body,
-                                 html: html,
-                                 inReplyTo: sameAccount ? draft.inReplyTo : nil, references: sameAccount ? draft.references : nil,
-                                 attachments: attachments)
-            var item = ScheduledSend(account: draft.from, raw: raw, threadID: threadID,
-                                     sendAt: at ?? Date().addingTimeInterval(TimeInterval(delay)),
-                                     subject: draft.subject, to: draft.to, draft: draft, attachments: attachments)
-            item.archiveThread = archiveKey
+            let raw = finalHTML != nil ? MIME.build(from: draft.from, to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject, body: finalBody,
+                                         html: finalHTML,
+                                         inReplyTo: sameAccount ? draft.inReplyTo : nil, references: sameAccount ? draft.references : nil,
+                                         attachments: attachments) : finalBody
+            let scheduled = ScheduledSend(account: draft.from, raw: raw, threadID: threadID,
+                                         sendAt: at ?? Date().addingTimeInterval(TimeInterval(delay)),
+                                         subject: draft.subject, to: draft.to, draft: draft, attachments: attachments,
+                                         archiveThread: archiveKey)
+            let item = try! AnyScheduledSend(scheduled)
             outgoing.queue(item, showUndo: at == nil)
             // The outbox holds it now (Undo brings the window back, and the draft with it).
             finished = true
@@ -599,7 +833,7 @@ struct ComposeView: View {
                         html: "", attachments: [], inline: [:])
         }
         let ok = await model.send(from: draft.from, to: draft.to, cc: draft.cc, bcc: draft.bcc,
-                                  subject: draft.subject, body: body, html: html, replyingTo: replying, attachments: attachments)
+                                  subject: draft.subject, body: finalBody, html: finalHTML, replyingTo: replying, attachments: attachments)
         sending = false
         if ok {
             model.noteSent(draft, threadID: threadID)      // (8.3) contacts and Waiting On only once it has really gone

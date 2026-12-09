@@ -43,6 +43,36 @@
     { "path": "AppleCalendar.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     { "path": "ArchiveView.swift", "target-membership": [ "PIlotMail/compile-sources" ] },
     {
+      "path": "OutgoingCore.swift",
+      "target-membership": [
+        "PIlotMail/compile-sources",
+        "PilotPhone/compile-sources",
+      ],
+    }, {
+      "path": "LinkGuardCore.swift",
+      "target-membership": [
+        "PIlotMail/compile-sources",
+        "PilotPhone/compile-sources",
+      ],
+    }, {
+      "path": "SpamFilterCore.swift",
+      "target-membership": [
+        "PIlotMail/compile-sources",
+        "PilotPhone/compile-sources",
+      ],
+    }, {
+      "path": "InvitationsCore.swift",
+      "target-membership": [
+        "PIlotMail/compile-sources",
+        "PilotPhone/compile-sources",
+      ],
+    }, {
+      "path": "QuietTimesCore.swift",
+      "target-membership": [
+        "PIlotMail/compile-sources",
+        "PilotPhone/compile-sources",
+      ],
+    }, {
       "kind": "folder",
       "path": "PIlotMail",
       "target-membership": [

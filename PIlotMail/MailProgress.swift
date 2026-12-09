@@ -316,7 +316,10 @@ final class PilotAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
             let b = BackgroundMode.shared
-            guard b.enabled, !b.reallyQuit else { return .terminateNow }
+            guard b.enabled, !b.reallyQuit else {
+                Outgoing.shared.stop()
+                return .terminateNow
+            }
             b.tuckAway()
             return .terminateCancel
         }

@@ -8,68 +8,39 @@ import AppKit
 // all in, the subject too; anywhere else it goes in where the cursor is, like a snippet.
 // Placeholders like {first name} and {date} are filled in as it goes in.
 
-struct MailTemplate: Codable, Identifiable, Hashable {
-    var id = UUID().uuidString
-    var name: String
-    var subject = ""
-    var body = ""
-}
-
+/// Mac-specific Templates class that wraps the shared TemplatesStore
 @MainActor
 @Observable
 final class Templates {
     static let shared = Templates()
+    private let store = TemplatesStore.shared
+
+    var all: [MailTemplate] { store.all }
+
     static let key = "mailTemplates"
     static let myNameKey = "templatesMyName"
 
-    var all: [MailTemplate] = Templates.load() {
-        didSet {
-            if let data = try? JSONEncoder().encode(all) { UserDefaults.standard.set(data, forKey: Templates.key) }
-        }
-    }
-
-    private static func load() -> [MailTemplate] {
-        if let data = UserDefaults.standard.data(forKey: key),
-           let list = try? JSONDecoder().decode([MailTemplate].self, from: data) { return list }
-        // Two to start you off. Change or delete them in Settings → Writing → Templates.
-        return [
-            MailTemplate(name: "Thanks, I'll get back to you",
-                         body: "Hi {first name},\n\nThanks for this. I'll get back to you by the end of the week.\n\nBest,\n{my name}"),
-            MailTemplate(name: "Sorry for the slow reply",
-                         body: "Hi {first name},\n\nSorry for the slow reply! ")
-        ]
-    }
-
     /// What you can put in a template, for the help in Settings.
-    static let placeholders: [(token: String, meaning: String)] = [
-        ("{first name}", "First name of the person you're writing to"),
-        ("{name}", "Their full name"),
-        ("{my name}", "Your name, from below"),
-        ("{date}", "Today's date"),
-        ("{day}", "Today's weekday"),
-        ("{tomorrow}", "Tomorrow's date")
-    ]
+    static let placeholders: [(token: String, meaning: String)] = TemplatePlaceholder.allCases.map { ($0.rawValue, $0.meaning) }
 
     /// Fills in the placeholders. `to` is the To field; the first person in it is who {first name} means.
     func fill(_ text: String, to: String) -> String {
-        let person = Templates.recipientName(to)
-        let first = Templates.firstName(person)
-        let myName = UserDefaults.standard.string(forKey: Templates.myNameKey) ?? ""
-        let cal = Calendar.current
-        let tomorrow = cal.date(byAdding: .day, value: 1, to: Date()) ?? Date()
-        let values: [(String, String)] = [
-            ("{first name}", first), ("{firstname}", first), ("{first_name}", first),
-            ("{name}", person.isEmpty ? first : person),
-            ("{my name}", myName), ("{myname}", myName),
-            ("{date}", Date().formatted(.dateTime.day().month(.wide).year())),
-            ("{day}", Date().formatted(.dateTime.weekday(.wide))),
-            ("{tomorrow}", tomorrow.formatted(.dateTime.weekday(.wide).day().month(.wide)))
-        ]
-        var out = text
-        for (token, value) in values {
-            out = out.replacingOccurrences(of: token, with: value, options: .caseInsensitive)
-        }
-        return out
+        store.fill(text, to: to)
+    }
+
+    /// Add a new template.
+    func add(_ template: MailTemplate) {
+        store.add(template)
+    }
+
+    /// Remove a template by ID.
+    func remove(id: String) {
+        store.remove(id: id)
+    }
+
+    /// Move templates (for reordering).
+    func move(fromOffsets: IndexSet, toOffset: Int) {
+        store.move(fromOffsets: fromOffsets, toOffset: toOffset)
     }
 
     /// The first person's name: as written in the To field, or as Pilot Mail knows them, or from their address.
@@ -103,6 +74,11 @@ final class Templates {
         guard let f = words.first, !shared.contains(f), words.count <= 3,
               words.allSatisfy({ $0.count >= 2 && $0.allSatisfy(\.isLetter) }) else { return "" }
         return words.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+    }
+
+    /// Extract first name placeholder when saving current message as template.
+    func extractFirstNamePlaceholder(_ text: String, to: String) -> String {
+        store.extractFirstNamePlaceholder(text, to: to)
     }
 }
 
@@ -167,18 +143,18 @@ struct TemplatesSettings: View {
                     VStack(alignment: .leading) {
                         List(selection: $selected) {
                             ForEach(templates.all) { t in Text(t.name.isEmpty ? "Untitled" : t.name).tag(t.id) }
-                                .onMove { templates.all.move(fromOffsets: $0, toOffset: $1) }
+                                .onMove { templates.move(fromOffsets: $0, toOffset: $1) }
                         }
                         .frame(width: 190, height: 230)
                         HStack {
                             Button {
-                                let t = MailTemplate(name: "New template")
-                                templates.all.append(t)
+                                let t = MailTemplate(name: "New template", body: "")
+                                templates.add(t)
                                 selected = t.id
                             } label: { Image(systemName: "plus") }
                             Button {
                                 if let id = selected {
-                                    templates.all.removeAll { $0.id == id }
+                                    templates.remove(id: id)
                                     selected = nil
                                 }
                             } label: { Image(systemName: "minus") }
@@ -186,14 +162,41 @@ struct TemplatesSettings: View {
                         }
                         .buttonStyle(.borderless)
                     }
-                    if let i = templates.all.firstIndex(where: { $0.id == selected }) {
+                    if let template = templates.all.first(where: { $0.id == selected }) {
+                        @State var name = template.name
+                        @State var subject = template.subject
+                        @State var body = template.body
                         VStack(alignment: .leading, spacing: 6) {
-                            TextField("Name (what the menu shows)", text: $templates.all[i].name)
-                            TextField("Subject (optional, for new messages)", text: $templates.all[i].subject)
-                            TextEditor(text: $templates.all[i].body)
+                            TextField("Name (what the menu shows)", text: $name)
+                            TextField("Subject (optional, for new messages)", text: $subject)
+                            TextEditor(text: $body)
                                 .font(.body)
                                 .frame(height: 170)
                                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(.quaternary))
+                        }
+                        .onChange(of: name) { _, new in
+                            if let i = templates.all.firstIndex(where: { $0.id == selected }) {
+                                var t = templates.all[i]
+                                t.name = new
+                                templates.remove(id: t.id)
+                                templates.add(t)
+                            }
+                        }
+                        .onChange(of: subject) { _, new in
+                            if let i = templates.all.firstIndex(where: { $0.id == selected }) {
+                                var t = templates.all[i]
+                                t.subject = new
+                                templates.remove(id: t.id)
+                                templates.add(t)
+                            }
+                        }
+                        .onChange(of: body) { _, new in
+                            if let i = templates.all.firstIndex(where: { $0.id == selected }) {
+                                var t = templates.all[i]
+                                t.body = new
+                                templates.remove(id: t.id)
+                                templates.add(t)
+                            }
                         }
                     } else {
                         Text(templates.all.isEmpty ? "Click + to write your first template." : "Select a template to edit it. Drag to change the order.")
@@ -206,11 +209,11 @@ struct TemplatesSettings: View {
             }
 
             Section("Filled in for you") {
-                ForEach(Templates.placeholders, id: \.token) { p in
+                ForEach(TemplatePlaceholder.allCases, id: \.self) { p in
                     LabeledContent {
                         Text(p.meaning).foregroundStyle(.secondary)
                     } label: {
-                        Text(p.token).font(.body.monospaced())
+                        Text(p.rawValue).font(.body.monospaced())
                     }
                 }
                 Text("{first name} comes from the first person in To: the name written there, the name Pilot Mail knows for them, or their address (anna.lee@… becomes Anna). If there's no name to use, \"Hi {first name}\" becomes \"Hi there\". Fill in To before choosing a template, or it's always \"there\".")

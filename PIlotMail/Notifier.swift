@@ -35,6 +35,21 @@ enum Notifier {
         case mail, todos, calendar, focus, day
     }
 
+    /// Batching configuration for notification summaries (helps reduce interruption for ADHD/autism users).
+    struct BatchConfig {
+        static var enabled: Bool {
+            UserDefaults.standard.bool(forKey: "notificationBatching")
+        }
+        static var interval: TimeInterval {
+            let v = UserDefaults.standard.double(forKey: "notificationBatchInterval")
+            return v > 0 ? v : 300.0
+        }
+        static var maxSummary: Int {
+            let v = UserDefaults.standard.integer(forKey: "notificationBatchMaxSummary")
+            return v > 0 ? v : 3
+        }
+    }
+
     static func requestPermission() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
@@ -54,9 +69,68 @@ enum Notifier {
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
     }
 
+    /// Sends a notification immediately, with optional batching for non-urgent notifications.
+    /// If batching is enabled and the notification is quiet/normal, it may be grouped with others.
     static func now(title: String, body: String, level: Level = .normal, group: Group? = nil) {
-        let content = make(title: title, body: body, level: level, group: group)
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        if level == .urgent || !BatchConfig.enabled {
+            let content = make(title: title, body: body, level: level, group: group)
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            return
+        }
+
+        let batchKey = group?.rawValue ?? "default"
+        Task { @MainActor in
+            addToBatch(title: title, body: body, level: level, group: group, batchKey: batchKey)
+        }
+    }
+
+    @MainActor private static var batchBuffers: [String: [(title: String, body: String, level: Level, group: Group?)]] = [:]
+    @MainActor private static var batchTimers: [String: Task<Void, Never>] = [:]
+
+    @MainActor
+    private static func addToBatch(title: String, body: String, level: Level, group: Group?, batchKey: String) {
+        var buffer = batchBuffers[batchKey] ?? []
+        buffer.append((title, body, level, group))
+        batchBuffers[batchKey] = buffer
+
+        let maxSummary = max(1, BatchConfig.maxSummary)
+        let interval = max(1, BatchConfig.interval)
+
+        if buffer.count >= maxSummary {
+            sendBatch(for: batchKey)
+            return
+        }
+
+        if batchTimers[batchKey] == nil {
+            batchTimers[batchKey] = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(interval), tolerance: .seconds(min(15, interval * 0.1)))
+                guard !Task.isCancelled else { return }
+                sendBatch(for: batchKey)
+            }
+        }
+    }
+
+    @MainActor
+    private static func sendBatch(for batchKey: String) {
+        batchTimers.removeValue(forKey: batchKey)?.cancel()
+        guard let buffer = batchBuffers.removeValue(forKey: batchKey), !buffer.isEmpty else { return }
+
+        if buffer.count == 1 {
+            // Single notification, send normally
+            let n = buffer[0]
+            let content = make(title: n.title, body: n.body, level: n.level, group: n.group)
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        } else {
+            // Multiple notifications - send as a summary
+            let groupName = buffer.first?.group?.rawValue.capitalized ?? "Pilot Mail"
+            let title = "\(buffer.count) \(groupName) updates"
+            let body = buffer.prefix(3).map { "• \($0.body)" }.joined(separator: "\n")
+                + (buffer.count > 3 ? "\n…and \(buffer.count - 3) more" : "")
+
+            let content = make(title: title, body: body, level: .normal, group: buffer.first?.group)
+            content.categoryIdentifier = "BATCH_SUMMARY"
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        }
     }
 
     private static func make(title: String, body: String, level: Level, group: Group?) -> UNMutableNotificationContent {

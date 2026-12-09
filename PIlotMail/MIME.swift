@@ -63,7 +63,7 @@ struct MailMessage: Identifiable, Hashable, Sendable, Codable {
     var calendarPart: AttachmentInfo? = nil
 }
 
-enum MIME {
+public enum MIME {
     static func decode(_ m: GFullMessage, account: String) -> MailMessage {
         let p = m.payload
         var html: String?
@@ -129,7 +129,7 @@ enum MIME {
 
     // MARK: Building outgoing mail
 
-    struct OutgoingAttachment: Sendable, Codable, Hashable { let filename: String; let data: Data }
+    public struct OutgoingAttachment: Sendable, Codable, Hashable { public let filename: String; public let data: Data; public init(filename: String, data: Data) { self.filename = filename; self.data = data } }
 
     /// Builds a raw RFC 2822 message, base64url-encoded the way Gmail's send API wants it.
     /// With `html`, the message carries both a plain-text and a formatted version (4.7).

@@ -74,6 +74,12 @@ enum PhoneExpiry {
         return date.timeIntervalSinceNow < 2 * 24 * 3600
     }
 
+    /// Final two hours before expiration (banner re-appears even if dismissed earlier).
+    static var isFinalHours: Bool {
+        guard let date else { return false }
+        return date.timeIntervalSinceNow < 2 * 3600
+    }
+
     /// "Renew Pilot Mail tomorrow", "… in 2 days".
     static var soonTitle: String {
         guard let date else { return "" }
@@ -111,6 +117,36 @@ enum PhoneExpiry {
             let request = UNNotificationRequest(identifier: id, content: content,
                                                 trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false))
             try? await center.add(request)
+        }
+    }
+}
+
+/// Tracks whether the user dismissed the in-app renewal banner for the current 7-day install.
+/// Dismissal persists across launches until the final 2 hours before expiration, and resets automatically
+/// on the next Xcode install (which carries a new provisioning ExpirationDate).
+@MainActor @Observable
+final class PhoneExpiryBannerState {
+    static let shared = PhoneExpiryBannerState()
+    private static let key = "phoneRenewDismissedFor"
+
+    private var dismissedExpiry: Int = UserDefaults.standard.integer(forKey: PhoneExpiryBannerState.key)
+    private var dismissedFinalHours = false
+
+    private init() {}
+
+    var shouldShow: Bool {
+        guard PhoneExpiry.isSoon, let exp = PhoneExpiry.date else { return false }
+        if PhoneExpiry.isFinalHours { return !dismissedFinalHours }
+        return dismissedExpiry != Int(exp.timeIntervalSince1970)
+    }
+
+    func dismiss() {
+        if PhoneExpiry.isFinalHours {
+            dismissedFinalHours = true
+        } else if let exp = PhoneExpiry.date {
+            let stamp = Int(exp.timeIntervalSince1970)
+            dismissedExpiry = stamp
+            UserDefaults.standard.set(stamp, forKey: Self.key)
         }
     }
 }

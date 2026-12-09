@@ -36,6 +36,37 @@ struct PhoneDraft: Codable, Identifiable, Hashable {
     var serverDraftID: String?
     /// Why it couldn't be sent, if it couldn't.
     var failed: String?
+    /// Markdown composition (stored as plain text in body, rendered to HTML for sending)
+    var useMarkdown: Bool = false
+    /// Chosen signature ID (nil = account's default signature).
+    var signatureID: String? = nil
+    /// Track this message in Waiting On once sent.
+    var trackReply: Bool = false
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        from = try c.decode(String.self, forKey: .from)
+        to = try c.decodeIfPresent(String.self, forKey: .to) ?? ""
+        cc = try c.decodeIfPresent(String.self, forKey: .cc) ?? ""
+        bcc = try c.decodeIfPresent(String.self, forKey: .bcc) ?? ""
+        subject = try c.decodeIfPresent(String.self, forKey: .subject) ?? ""
+        body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+        quote = try c.decodeIfPresent(String.self, forKey: .quote) ?? ""
+        includeQuote = try c.decodeIfPresent(Bool.self, forKey: .includeQuote) ?? true
+        quoteHTML = try c.decodeIfPresent(String.self, forKey: .quoteHTML)
+        inReplyTo = try c.decodeIfPresent(String.self, forKey: .inReplyTo)
+        references = try c.decodeIfPresent(String.self, forKey: .references)
+        threadID = try c.decodeIfPresent(String.self, forKey: .threadID)
+        threadAccount = try c.decodeIfPresent(String.self, forKey: .threadAccount)
+        attachments = try c.decodeIfPresent([MIME.OutgoingAttachment].self, forKey: .attachments) ?? []
+        savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt) ?? Date()
+        serverDraftID = try c.decodeIfPresent(String.self, forKey: .serverDraftID)
+        failed = try c.decodeIfPresent(String.self, forKey: .failed)
+        useMarkdown = try c.decodeIfPresent(Bool.self, forKey: .useMarkdown) ?? false
+        signatureID = try c.decodeIfPresent(String.self, forKey: .signatureID)
+        trackReply = try c.decodeIfPresent(Bool.self, forKey: .trackReply) ?? false
+    }
 
     init(from: String) { self.from = from }
 
@@ -108,12 +139,24 @@ struct PhoneDraft: Codable, Identifiable, Hashable {
         return out
     }
 
-    /// (4.5) The formatted version that goes out alongside the plain one, when the earlier email is included:
-    /// your writing, the signature, then the earlier email as it arrived. nil = plain text only.
+    /// (4.5) The formatted version that goes out alongside the plain one, when Markdown or a formatted quote is included.
     func finalHTML(signature: String?) -> String? {
+        let sig = signature?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if useMarkdown {
+            var out = MarkdownRenderer.html(from: body.trimmingCharacters(in: .newlines))
+            var suffix = ""
+            if !sig.isEmpty { suffix += "<br><br>" + PhoneQuote.text(sig) }
+            if includeQuote, let q = quoteHTML, !q.isEmpty { suffix += "<br><br>" + q }
+            if !suffix.isEmpty, let close = out.range(of: "</div>", options: .backwards) {
+                out.insert(contentsOf: suffix, at: close.lowerBound)
+            } else if !suffix.isEmpty {
+                out += suffix
+            }
+            return out
+        }
         guard includeQuote, let quoteHTML, !quoteHTML.isEmpty else { return nil }
         var out = PhoneQuote.text(body.trimmingCharacters(in: .newlines))
-        if let s = signature?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { out += "<br><br>" + PhoneQuote.text(s) }
+        if !sig.isEmpty { out += "<br><br>" + PhoneQuote.text(sig) }
         out += "<br><br>" + quoteHTML
         return "<div style=\"font-family:-apple-system,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.4\">\(out)</div>"
     }
@@ -162,6 +205,15 @@ struct PhoneCompose: View {
     @State private var quoteHeight: CGFloat = 120        // (4.5) the formatted earlier email's height
     @State private var problem: String?
     @FocusState private var focus: Field?
+    @State private var sendLaterDate = Date().addingTimeInterval(3600)
+    @State private var showSendLater = false
+    @State private var showTemplates = false
+    @State private var pendingArchiveOnNoSubject = false
+    @AppStorage(PhoneOutgoing.sendArchiveKey) private var sendArchiveDefault = false
+
+    private var canArchiveReply: Bool {
+        draft.threadID != nil && draft.threadAccount == draft.from
+    }
 
     enum Field: Hashable { case to, cc, bcc, subject, body }
 
@@ -210,7 +262,16 @@ struct PhoneCompose: View {
                         .focused($focus, equals: .body)
                         .padding(.horizontal).padding(.vertical, 10)
                     if let s = signature {
-                        Text(s).font(.subheadline).foregroundStyle(.secondary)
+                        HStack(alignment: .top) {
+                            Text(s).font(.subheadline).foregroundStyle(.secondary)
+                            Spacer(minLength: 4)
+                            if PhoneOutgoing.shared.signatures.count > 1 {
+                                signatureMenu
+                            }
+                        }
+                        .padding(.horizontal).padding(.bottom, 8)
+                    } else if !PhoneOutgoing.shared.signatures.isEmpty {
+                        signatureMenu
                             .padding(.horizontal).padding(.bottom, 8)
                     }
                     if !draft.attachments.isEmpty || adding { attachmentList }
@@ -225,9 +286,35 @@ struct PhoneCompose: View {
                     Button("Cancel") { cancel() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button { send() } label: { Image(systemName: "paperplane.fill") }
+                    if canArchiveReply {
+                        Menu {
+                            Button { send(archive: false) } label: { Label("Send", systemImage: "paperplane.fill") }
+                            Button { send(archive: true) } label: { Label("Send & Archive", systemImage: "archivebox.fill") }
+                            Divider()
+                            Button {
+                                sendLaterDate = Date().addingTimeInterval(3600)
+                                showSendLater = true
+                            } label: { Label("Send Later…", systemImage: "clock.arrow.circlepath") }
+                        } label: {
+                            Image(systemName: sendArchiveDefault ? "archivebox.fill" : "paperplane.fill")
+                        } primaryAction: {
+                            send(archive: sendArchiveDefault)
+                        }
                         .disabled(!draft.hasRecipients || adding)
-                        .accessibilityLabel("Send")
+                        .accessibilityLabel(sendArchiveDefault ? "Send and Archive" : "Send")
+                    } else {
+                        Button { send(archive: false) } label: { Image(systemName: "paperplane.fill") }
+                            .disabled(!draft.hasRecipients || adding)
+                            .accessibilityLabel("Send")
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        sendLaterDate = Date().addingTimeInterval(3600)
+                        showSendLater = true
+                    } label: { Image(systemName: "clock.arrow.circlepath") }
+                        .disabled(!draft.hasRecipients || adding)
+                        .accessibilityLabel("Send Later")
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     attachButtons
@@ -239,6 +326,27 @@ struct PhoneCompose: View {
                     if focus == nil {
                         attachButtons
                         Spacer()
+                        Button {
+                            draft.trackReply.toggle()
+                        } label: {
+                            Image(systemName: draft.trackReply ? "hourglass.circle.fill" : "hourglass")
+                        }
+                        .tint(draft.trackReply ? .orange : .secondary)
+                        .accessibilityLabel(draft.trackReply ? "Waiting for reply (on)" : "Wait for reply")
+                        Button {
+                            showTemplates = true
+                        } label: {
+                            Label("Templates", systemImage: "text.badge.plus")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Button {
+                            draft.useMarkdown.toggle()
+                        } label: {
+                            Label(draft.useMarkdown ? "Markdown" : "Plain", systemImage: draft.useMarkdown ? "text.alignleft" : "doc.plaintext")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
                 }
             }
@@ -246,7 +354,7 @@ struct PhoneCompose: View {
                 Button("OK", role: .cancel) {}
             } message: { Text(problem ?? "") }
             .confirmationDialog("Send without a subject?", isPresented: $confirmNoSubject, titleVisibility: .visible) {
-                Button("Send Anyway") { finishSend() }
+                Button("Send Anyway") { finishSend(archive: pendingArchiveOnNoSubject) }
                 Button("Add a Subject", role: .cancel) { focus = .subject }
             }
             .confirmationDialog("Keep this message?", isPresented: $confirmCancel, titleVisibility: .visible) {
@@ -266,6 +374,82 @@ struct PhoneCompose: View {
                 guard !items.isEmpty else { return }
                 Task { await addPhotos(items) }
             }
+            .sheet(isPresented: $showSendLater) {
+                NavigationStack {
+                    Form {
+                        Section {
+                            DatePicker("Send at", selection: $sendLaterDate, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+                                .datePickerStyle(.wheel)
+                        }
+                        Section {
+                            Button("Schedule") { sendLater() }
+                                .disabled(sendLaterDate <= Date())
+                            Text("The message will wait in the Outbox until that time. Pilot Mail must be open for it to send; missed sends go out next time you open the app.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .navigationTitle("Send Later")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showSendLater = false } }
+                    }
+                }
+                .presentationDetents([.medium])
+            }
+            .sheet(isPresented: $showTemplates) {
+                NavigationStack {
+                    List {
+                        if TemplatesStore.shared.all.isEmpty {
+                            Text("No templates yet. Save this message as a template to get started.")
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .listRowBackground(Color.clear)
+                        } else {
+                            ForEach(TemplatesStore.shared.all) { t in
+                                Button {
+                                    useTemplate(t)
+                                    showTemplates = false
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(t.name.isEmpty ? "Untitled template" : t.name)
+                                            .font(.headline)
+                                            .foregroundStyle(.primary)
+                                        if !t.subject.isEmpty {
+                                            Text(t.subject)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Text(t.body.prefix(100))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                    }
+                                    .padding(.vertical, 4)
+                                }
+                            }
+                            .onDelete { indexSet in
+                                for i in indexSet {
+                                    let t = TemplatesStore.shared.all[i]
+                                    TemplatesStore.shared.remove(id: t.id)
+                                }
+                            }
+                        }
+                        Section {
+                            Button("Save This Message as Template") {
+                                saveAsTemplate()
+                                showTemplates = false
+                            }
+                            .disabled(draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+                    .navigationTitle("Templates")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Done") { showTemplates = false } }
+                    }
+                }
+                .presentationDetents([.medium, .large])
+            }
         }
         .interactiveDismissDisabled(draft != original)
         .task { await loadForwardedAttachments() }
@@ -281,8 +465,27 @@ struct PhoneCompose: View {
     }
 
     private var signature: String? {
-        let s = UserDefaults.standard.string(forKey: PhoneModel.signatureKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return s.isEmpty ? nil : s
+        model.signatureText(for: draft)
+    }
+
+    private var signatureMenu: some View {
+        Menu {
+            Button("No signature") { draft.signatureID = "" }
+            ForEach(PhoneOutgoing.shared.signatures) { s in
+                Button {
+                    draft.signatureID = s.id
+                } label: {
+                    if (draft.signatureID ?? PhoneOutgoing.shared.defaultSignatureID(for: draft.from)) == s.id {
+                        Label(s.name.isEmpty ? "Untitled" : s.name, systemImage: "checkmark")
+                    } else {
+                        Text(s.name.isEmpty ? "Untitled" : s.name)
+                    }
+                }
+            }
+        } label: {
+            Label("Signature", systemImage: "signature")
+                .font(.caption)
+        }
     }
 
     // MARK: Rows
@@ -487,31 +690,88 @@ struct PhoneCompose: View {
 
     // MARK: Send and cancel
 
-    private func send() {
-        let everyone = PhoneDraft.splitAddresses([draft.to, draft.cc, draft.bcc].joined(separator: ","))
-        if let bad = everyone.first(where: { !Self.looksLikeAddress(MIME.address($0)) }) {
-            problem = "“\(bad)” doesn't look like an email address. Check for a typo, or a missing comma between two people."
-            return
-        }
-        if draft.attachmentBytes > Self.maxBytes {
-            problem = "The attachments are more than mail can carry (about 18 MB). Remove something, or share a link instead."
-            return
-        }
-        if draft.subject.trimmingCharacters(in: .whitespaces).isEmpty { confirmNoSubject = true; return }
-        finishSend()
-    }
-
-    private func finishSend() {
-        var d = draft
-        d.failed = nil
-        model.send(d)
-        dismiss()
+    private func send(archive: Bool = false) {
+        pendingArchiveOnNoSubject = archive
+        if !validateDraft() { return }
+        finishSend(archive: archive)
     }
 
     private func cancel() {
         if draft == original { dismiss(); return }
         focus = nil
         confirmCancel = true
+    }
+
+    private func sendLater() {
+        pendingArchiveOnNoSubject = false
+        guard sendLaterDate > Date() else { return }
+        if !validateDraft() { showSendLater = false; return }
+        showSendLater = false
+        finishSend(at: sendLaterDate, archive: false)
+    }
+
+    /// Validates the draft and sets `problem` if there's an issue. Returns true if valid.
+    private func validateDraft() -> Bool {
+        let everyone = PhoneDraft.splitAddresses([draft.to, draft.cc, draft.bcc].joined(separator: ","))
+        if let bad = everyone.first(where: { !Self.looksLikeAddress(MIME.address($0)) }) {
+            problem = "“\(bad)” doesn't look like an email address. Check for a typo, or a missing comma between two people."
+            return false
+        }
+        if draft.attachmentBytes > Self.maxBytes {
+            problem = "The attachments are more than mail can carry (about 18 MB). Remove something, or share a link instead."
+            return false
+        }
+        if draft.subject.trimmingCharacters(in: .whitespaces).isEmpty { confirmNoSubject = true; return false }
+        return true
+    }
+
+    /// Insert a template into the message.
+    private func useTemplate(_ t: MailTemplate) {
+        let text = TemplatesStore.shared.fill(t.body, to: draft.to)
+        if !t.subject.isEmpty && draft.subject.trimmingCharacters(in: .whitespaces).isEmpty {
+            draft.subject = TemplatesStore.shared.fill(t.subject, to: draft.to)
+        }
+        if draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draft.body = text
+        } else {
+            draft.body += "\n\n" + text
+        }
+    }
+
+    /// Save the current message as a template.
+    private func saveAsTemplate() {
+        var body = draft.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return }
+        body = TemplatesStore.shared.extractFirstNamePlaceholder(body, to: draft.to)
+        let subject = draft.subject.trimmingCharacters(in: .whitespaces)
+        let firstLine = body.split(separator: "\n").first { !$0.lowercased().hasPrefix("hi") && !$0.lowercased().hasPrefix("dear") }
+        let name = subject.isEmpty ? String((firstLine ?? Substring(body)).prefix(40)) : subject
+        TemplatesStore.shared.add(MailTemplate(name: name, subject: subject, body: body))
+    }
+
+    private func finishSend(at: Date? = nil, archive: Bool = false) {
+        var d = draft
+        d.failed = nil
+        let archiveKey: String? = (archive && d.threadAccount == d.from && d.threadID != nil)
+            ? "\(d.from)|\(d.threadID!)" : nil
+        if let at {
+            let sameAccount = d.threadAccount == d.from
+            let raw = model.rawMessage(d)
+            let threadID = sameAccount ? d.threadID : nil
+            let scheduled = ScheduledSend(account: d.from, raw: raw, threadID: threadID,
+                                          sendAt: at, subject: d.subject, to: d.to, draft: d, attachments: d.attachments,
+                                          archiveThread: archiveKey)
+            do {
+                let item = try AnyScheduledSend(scheduled)
+                PhoneOutgoing.shared.queue(item, showUndo: false)
+            } catch {
+                problem = "Couldn't schedule this message: \(error.localizedDescription)"
+                return
+            }
+        } else {
+            model.send(d, archiveThread: archiveKey)
+        }
+        dismiss()
     }
 
     private static func looksLikeAddress(_ a: String) -> Bool {

@@ -357,6 +357,16 @@ struct KeyboardSettings: View {
                     }
                 }
             }
+
+            // ⌘+Key shortcuts customization
+            Section("⌘+Key Shortcuts") {
+                NavigationLink("Customize ⌘+Key Shortcuts…") {
+                    KeyboardShortcutsSettings()
+                        .navigationTitle("⌘+Key Shortcuts")
+                }
+                Text("Remap shortcuts like ⌘K (Command Bar), ⌘1–4 (tabs), ⌘N (new email), and more.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
     }

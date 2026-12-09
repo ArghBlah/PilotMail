@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// What the to-do editor starts with (a new to-do, or one you're editing).
 struct TodoDraft: Identifiable {
@@ -797,6 +798,7 @@ struct TodoDashboard: View {
     @Environment(AppModel.self) private var model
     let projectID: String?
     let tagID: String?
+    let toolbarOverlap: CGFloat
     @AppStorage("todoGrouping") private var grouping: TodoGrouping = .due
     @AppStorage("todoSort") private var sort: TodoSort = .due
     @AppStorage("hideDoneTodos") private var hideDone = false
@@ -810,6 +812,26 @@ struct TodoDashboard: View {
     enum TodoPage: Hashable { case open, completed, deleted }
 
     var body: some View {
+        VStack(spacing: 0) {
+            dashboardHeader
+            switch page {
+            case .open: openList
+            case .completed: ArchiveView(fixedTab: .completed)
+            case .deleted: ArchiveView(fixedTab: .deleted)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)   // every tab starts at the top, even when empty
+        .sheet(item: $editing) { TodoEditor(draft: $0) }
+        // "New to-do…" from the command bar.
+        .onChange(of: model.newTodoRequest, initial: true) {
+            guard model.newTodoRequest else { return }
+            model.newTodoRequest = false
+            var d = TodoDraft(title: ""); d.projectID = projectID; d.tagIDs = tagID.map { [$0] } ?? []
+            editing = d
+        }
+    }
+
+    private var dashboardHeader: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
@@ -832,7 +854,9 @@ struct TodoDashboard: View {
 
                 if page == .open { openControls }
             }
-            .padding(16)
+            .padding(.horizontal, 16).padding(.bottom, 16)
+            // toolbarOverlap = title bar (~28pt) + toolbar. Safe area covers title bar.
+            .padding(.top, 4 + max(0, toolbarOverlap - 28))
             .daySkyBackground(strength: 0.45)     // a light wash of the time of day behind the heading
 
             if let n = justCleared, page == .open {
@@ -854,21 +878,6 @@ struct TodoDashboard: View {
                 EnergyBar(showOnlyFits: true).padding(.horizontal, 16).padding(.vertical, 6)
                 Divider()
             }
-
-            switch page {
-            case .open: openList
-            case .completed: ArchiveView(fixedTab: .completed)
-            case .deleted: ArchiveView(fixedTab: .deleted)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)   // every tab starts at the top, even when empty
-        .sheet(item: $editing) { TodoEditor(draft: $0) }
-        // "New to-do…" from the command bar.
-        .onChange(of: model.newTodoRequest, initial: true) {
-            guard model.newTodoRequest else { return }
-            model.newTodoRequest = false
-            var d = TodoDraft(title: ""); d.projectID = projectID; d.tagIDs = tagID.map { [$0] } ?? []
-            editing = d
         }
     }
 
@@ -1145,5 +1154,56 @@ struct GoodFitsHeader: View {
             RoundedRectangle(cornerRadius: 2).fill(Color.mint).frame(width: 3).padding(.vertical, 4)
         }
         .textCase(nil)
+    }
+}
+
+// MARK: - Actual toolbar overlap in the hosting window
+
+/// A zero-sized AppKit view that reports how much of the content view sits
+/// underneath the window's title bar/toolbar. A standard window returns zero;
+/// a full-size content view returns the real toolbar height.
+struct ToolbarOverlapReader: NSViewRepresentable {
+    let report: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> ToolbarOverlapView {
+        let view = ToolbarOverlapView()
+        view.report = report
+        view.scheduleMeasurement()
+        return view
+    }
+
+    func updateNSView(_ view: ToolbarOverlapView, context: Context) {
+        view.report = report
+        view.scheduleMeasurement()
+    }
+}
+
+final class ToolbarOverlapView: NSView {
+    var report: ((CGFloat) -> Void)?
+    private var measurementScheduled = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        scheduleMeasurement()
+    }
+
+    override func layout() {
+        super.layout()
+        scheduleMeasurement()
+    }
+
+    func scheduleMeasurement() {
+        guard !measurementScheduled else { return }
+        measurementScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.measurementScheduled = false
+            guard let window = self.window, let contentView = window.contentView else {
+                self.report?(0)
+                return
+            }
+            let overlap = max(0, contentView.frame.height - window.contentLayoutRect.height)
+            self.report?(overlap.rounded())
+        }
     }
 }

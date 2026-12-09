@@ -50,11 +50,13 @@ enum DayPhase: String {
     }
 }
 
-/// Whether time-of-day colour is showing (Modern look and the setting on).
+/// Whether time-of-day colour is showing (Modern look, the setting on, and not in reduced clutter mode).
 struct DaySkyEnabled {
     static let key = "timeOfDayColour"
     static var on: Bool {
-        PilotLook.modern && (UserDefaults.standard.object(forKey: key) as? Bool ?? true)
+        PilotLook.modern
+        && (UserDefaults.standard.object(forKey: key) as? Bool ?? true)
+        && !(UserDefaults.standard.object(forKey: "reducedClutter") as? Bool ?? false)
     }
 }
 
@@ -89,7 +91,6 @@ extension View {
         background(alignment: .top) {
             DaySky(phase: phase, strength: strength)
                 .mask(LinearGradient(colors: [.black, .black, .black.opacity(0)], startPoint: .top, endPoint: .bottom))
-                .ignoresSafeArea()
         }
     }
 }
@@ -127,11 +128,12 @@ struct PilotEmpty: View {
     var action: (() -> Void)? = nil
 
     @AppStorage(PilotLook.key) private var classic = false
+    @AppStorage("reducedClutter") private var reducedClutter = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var floating = false
 
     var body: some View {
-        if classic {
+        if classic || reducedClutter {
             ContentUnavailableView {
                 Label(title, systemImage: symbol)
             } description: {
@@ -199,9 +201,14 @@ struct PilotEmpty: View {
 //
 // An optional layout for Insights and the morning check-in: a grid of tiles you take in at a glance,
 // instead of a list you read top to bottom. Settings → Appearance → Dashboard tiles. Off by default.
+// Disabled in Reduced Visual Clutter mode.
 
 enum DashboardTiles {
     static let key = "dashboardTiles"
+    static var enabled: Bool {
+        (UserDefaults.standard.object(forKey: key) as? Bool ?? false)
+        && !(UserDefaults.standard.object(forKey: "reducedClutter") as? Bool ?? false)
+    }
 }
 
 /// One tile: a coloured symbol and title, then whatever goes inside.

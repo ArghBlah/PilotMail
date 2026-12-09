@@ -1,4 +1,7 @@
 import SwiftUI
+import Contacts
+import CryptoKit
+import UniformTypeIdentifiers
 
 // MARK: - People you write to (for address suggestions in Compose)
 //
@@ -17,9 +20,56 @@ struct Contact: Codable, Hashable, Identifiable {
         let recency = max(0, 30 - Date().timeIntervalSince(last) / 86400) / 30   // 1 today … 0 after a month
         return Double(sent) * 3 + Double(received) * 0.5 + recency * 2
     }
+
+    // MARK: - Avatar support
+
+    /// Source of the avatar image.
+    enum AvatarSource: String, Codable, Hashable {
+        case appleContacts = "apple"
+        case gravatar = "gravatar"
+        case google = "google"
+        case initials = "initials"
+        case none = "none"
+    }
+
+    /// Cached avatar source (so we don't re-fetch unnecessarily).
+    var avatarSource: AvatarSource = .none
+    /// Timestamp of last avatar fetch attempt (for Gravatar/Google rate limiting).
+    var avatarFetchedAt: Date?
+    /// Custom avatar data (base64 encoded, for manually added photos).
+    var customAvatarData: String?
+
+    /// Returns a deterministic color for the initials fallback.
+    var initialsColor: Color {
+        let palette: [Color] = [.blue, .indigo, .purple, .pink, .red, .orange, .brown, .green, .mint, .teal, .cyan, .gray]
+        var h: UInt32 = 2166136261
+        for b in address.lowercased().utf8 { h = (h ^ UInt32(b)) &* 16777619 }
+        return palette[Int(h % UInt32(palette.count))]
+    }
+
+    /// Computes initials from name or email.
+    var initials: String {
+        let cleaned = name.replacingOccurrences(of: "\"", with: "").trimmingCharacters(in: .whitespaces)
+        let source = cleaned.isEmpty || cleaned.contains("@") ? String(address.split(separator: "@").first ?? "") : cleaned
+        let words = source.split { $0 == " " || $0 == "." || $0 == "_" || $0 == "-" }.filter { $0.first?.isLetter ?? false }
+        let letters = words.count >= 2 ? [words.first!.first!, words.last!.first!] : Array(words.first?.prefix(2) ?? "?")
+        return String(letters).uppercased()
+    }
+
+    /// Gravatar URL for this contact's email.
+    var gravatarURL: URL? {
+        let email = address.lowercased().trimmingCharacters(in: .whitespaces)
+        let hash = Insecure.MD5.hash(data: Data(email.utf8)).map { String(format: "%02x", $0) }.joined()
+        return URL(string: "https://www.gravatar.com/avatar/\(hash)?d=404&s=200")
+    }
+
+    /// Google profile image URL (if available via Google People API).
+    /// For now returns nil - would need OAuth with People API scope.
+    var googleProfileURL: URL? { nil }
 }
 
 @MainActor
+@Observable
 final class ContactBook {
     static let shared = ContactBook()
     private var people: [String: Contact] = [:]
@@ -27,11 +77,12 @@ final class ContactBook {
     /// Kept in the order they were counted, so trimming drops the oldest (not a random handful,
     /// which would get counted again).
     private var harvestOrder = UserDefaults.standard.stringArray(forKey: "contactHarvested") ?? []
-    private lazy var harvested = Set(harvestOrder)
+    private var harvested: Set<String> { Set(harvestOrder) }
     private let key = "contactBook"
 
     private func markHarvested(_ id: String) -> Bool {
-        guard harvested.insert(id).inserted else { return false }
+        var h = harvested
+        guard h.insert(id).inserted else { return false }
         harvestOrder.append(id)
         return true
     }
@@ -39,7 +90,7 @@ final class ContactBook {
     private func saveHarvested() {
         if harvestOrder.count > 20000 {
             let drop = harvestOrder.prefix(harvestOrder.count - 20000)
-            harvested.subtract(drop)
+            // harvested is a computed property from harvestOrder, so just trim the order
             harvestOrder.removeFirst(drop.count)
         }
         UserDefaults.standard.set(harvestOrder, forKey: "contactHarvested")
@@ -191,6 +242,157 @@ final class ContactBook {
     }
 }
 
+// MARK: - Avatar Fetching
+
+/// Async image loader for contact avatars with multiple fallback sources.
+@MainActor
+@Observable
+final class ContactAvatarLoader {
+    static let shared = ContactAvatarLoader()
+
+    private var cache: [String: NSImage] = [:]
+    private var cacheOrder: [String] = []
+    private let maxCacheSize = 500
+    private var loading: [String: Task<NSImage?, Never>] = [:]
+
+    private init() {}
+
+    /// Fetches avatar for a contact, trying multiple sources in order:
+    /// 1. Custom avatar (user-added)
+    /// 2. Apple Contacts (if authorized)
+    /// 3. Gravatar
+    /// 4. Google profile (if OAuth scope granted)
+    /// 5. Initials fallback (always available)
+    func avatar(for contact: Contact, size: CGFloat = 40) async -> NSImage? {
+        let key = contact.address.lowercased()
+
+        // Return cached if available
+        if let cached = cache[key] {
+            // Move to end (LRU)
+            if let idx = cacheOrder.firstIndex(of: key) {
+                cacheOrder.remove(at: idx)
+            }
+            cacheOrder.append(key)
+            return cached
+        }
+
+        // Prevent duplicate loads - if already loading, wait for that task
+        if let existingTask = loading[key] {
+            return await existingTask.value
+        }
+
+        // Create new loading task
+        let task = Task { await loadAvatar(for: contact, key: key) }
+        loading[key] = task
+        defer { loading[key] = nil }
+
+        return await task.value
+    }
+
+    private func loadAvatar(for contact: Contact, key: String) async -> NSImage? {
+        var image: NSImage?
+
+        // 1. Custom avatar
+        if let customData = contact.customAvatarData,
+           let data = Data(base64Encoded: customData),
+           let img = NSImage(data: data) {
+            image = img
+        }
+
+        // 2. Apple Contacts
+        if image == nil, UserDefaults.standard.bool(forKey: SenderPictures.contactsKey) {
+            image = await fetchFromAppleContacts(key)
+        }
+
+        // 3. Gravatar
+        if image == nil, let url = contact.gravatarURL {
+            image = await fetchFromURL(url)
+        }
+
+        // 4. Google profile (placeholder - would need People API scope)
+        if image == nil, let url = contact.googleProfileURL {
+            image = await fetchFromURL(url)
+        }
+
+        // Cache and return (nil is fine - caller will use initials fallback)
+        if let img = image {
+            cache[key] = img
+            cacheOrder.append(key)
+            // Evict oldest if over limit
+            while cacheOrder.count > maxCacheSize {
+                let oldest = cacheOrder.removeFirst()
+                cache.removeValue(forKey: oldest)
+            }
+        }
+        return image
+    }
+
+    private func fetchFromAppleContacts(_ email: String) async -> NSImage? {
+        guard CNContactStore.authorizationStatus(for: .contacts) == .authorized else { return nil }
+
+        return await Task.detached(priority: .utility) {
+            let store = CNContactStore()
+            let keys = [CNContactThumbnailImageDataKey as CNKeyDescriptor, CNContactImageDataAvailableKey as CNKeyDescriptor]
+            let predicate = CNContact.predicateForContacts(matchingEmailAddress: email)
+            let found = try? store.unifiedContacts(matching: predicate, keysToFetch: keys)
+            return found?.first(where: \.imageDataAvailable)?.thumbnailImageData
+        }.value.flatMap { NSImage(data: $0) }
+    }
+
+    private func fetchFromURL(_ url: URL) async -> NSImage? {
+        do {
+            let (data, _) = try await URLSession.shared.data(from: url)
+            return NSImage(data: data)
+        } catch {
+            return nil
+        }
+    }
+
+    func clearCache() { cache.removeAll(); cacheOrder.removeAll() }
+    func clearCache(for email: String) {
+        let key = email.lowercased()
+        cache.removeValue(forKey: key)
+        cacheOrder.removeAll { $0 == key }
+    }
+}
+
+/// SwiftUI view that displays a contact's avatar with loading states.
+struct ContactAvatar: View {
+    let contact: Contact
+    var size: CGFloat = 40
+    @State private var image: NSImage?
+    @State private var isLoading = false
+
+    var body: some View {
+        ZStack {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Circle().fill(contact.initialsColor.gradient)
+                Text(contact.initials)
+                    .font(.system(size: size * 0.4, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .overlay(
+            Circle().stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
+        .task(id: contact.address) {
+            await loadAvatar()
+        }
+    }
+
+    private func loadAvatar() async {
+        isLoading = true
+        defer { isLoading = false }
+        image = await ContactAvatarLoader.shared.avatar(for: contact, size: size)
+    }
+}
+
 /// The list that drops down under To / Cc / Bcc while you type.
 struct AddressSuggestions: View {
     let items: [Contact]
@@ -239,5 +441,331 @@ struct AddressSuggestions: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
         .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
+    }
+}
+
+// MARK: - Contact Manager Settings
+
+/// Settings → Contacts: manage your learned contacts, add custom photos, import from Apple Contacts.
+struct ContactManagerSettings: View {
+    @Environment(ContactBook.self) private var contactBook
+    @State private var searchText = ""
+    @State private var showingAddContact = false
+    @State private var newContactName = ""
+    @State private var newContactEmail = ""
+    @State private var selectedContact: Contact?
+    @State private var showingPhotoPicker = false
+    @State private var importedCount = 0
+
+    private var filteredContacts: [Contact] {
+        let q = searchText.lowercased().trimmingCharacters(in: .whitespaces)
+        if q.isEmpty {
+            return contactBook.allContacts.sorted { $0.score > $1.score }
+        }
+        return contactBook.allContacts.filter { c in
+            c.name.lowercased().contains(q) || c.address.lowercased().contains(q)
+        }.sorted { $0.score > $1.score }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                HStack {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField("Search contacts…", text: $searchText)
+                        .textFieldStyle(.plain)
+                    if !searchText.isEmpty {
+                        Button { searchText = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            Section("Contacts (\(contactBook.allContacts.count))") {
+                if filteredContacts.isEmpty {
+                    Text(searchText.isEmpty ? "No contacts yet. They're learned from emails you send and receive." : "No matches for \"\(searchText)\".")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 20)
+                } else {
+                    List(filteredContacts, selection: $selectedContact) { contact in
+                        ContactRow(contact: contact, onEditPhoto: { showingPhotoPicker = true; selectedContact = contact })
+                            .tag(contact)
+                    }
+                    .frame(minHeight: 300)
+                }
+            }
+
+            Section {
+                Button("Import from Apple Contacts…") {
+                    Task { await importFromAppleContacts() }
+                }
+                .disabled(!canAccessAppleContacts)
+
+                HStack {
+                    Button("Add Contact Manually…") { showingAddContact = true }
+                    Spacer()
+                    if importedCount > 0 {
+                        Text("Imported \(importedCount) contacts").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("Add Contacts")
+            } footer: {
+                if !canAccessAppleContacts {
+                    Text("Grant Contacts access in System Settings → Privacy & Security → Contacts to import.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Contacts are learned automatically from emails you send/receive. Manual additions persist across launches.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .sheet(isPresented: $showingAddContact) { AddContactSheet(onAdd: { name, email in addManualContact(name, email) }) }
+        .sheet(isPresented: $showingPhotoPicker) {
+            if let contact = selectedContact {
+                PhotoPickerSheet(contact: contact) { image in
+                    if let image = image { contactBook.setCustomAvatar(image, for: contact.address) }
+                }
+            }
+        }
+    }
+
+    private var canAccessAppleContacts: Bool {
+        CNContactStore.authorizationStatus(for: .contacts) == .authorized
+    }
+
+    private func importFromAppleContacts() async {
+        guard CNContactStore.authorizationStatus(for: .contacts) == .authorized else { return }
+
+        let store = CNContactStore()
+        let keys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactEmailAddressesKey, CNContactThumbnailImageDataKey, CNContactImageDataAvailableKey] as [CNKeyDescriptor]
+        let request = CNContactFetchRequest(keysToFetch: keys)
+
+        var count = 0
+        do {
+            try store.enumerateContacts(with: request) { cnContact, _ in
+                for email in cnContact.emailAddresses {
+                    let address = email.value as String
+                    let name = "\(cnContact.givenName) \(cnContact.familyName)".trimmingCharacters(in: .whitespaces)
+                    if !address.isEmpty && !name.isEmpty {
+                        contactBook.addOrUpdateContact(name: name, address: address)
+                        if cnContact.imageDataAvailable, let data = cnContact.thumbnailImageData {
+                            contactBook.setCustomAvatar(NSImage(data: data)!, for: address)
+                        }
+                        count += 1
+                    }
+                }
+            }
+        } catch {
+            // Ignore errors - partial import is fine
+        }
+
+        await MainActor.run { importedCount = count }
+    }
+
+    private func addManualContact(_ name: String, _ email: String) {
+        let cleanEmail = email.lowercased().trimmingCharacters(in: .whitespaces)
+        guard cleanEmail.contains("@") else { return }
+        contactBook.addOrUpdateContact(name: name.trimmingCharacters(in: .whitespaces), address: cleanEmail)
+    }
+}
+
+/// Row in the contact list.
+private struct ContactRow: View {
+    let contact: Contact
+    let onEditPhoto: () -> Void
+    @Environment(ContactBook.self) private var contactBook
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ContactAvatar(contact: contact, size: 36)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(contact.name.isEmpty ? contact.address : contact.name)
+                    .lineLimit(1)
+                Text(contact.address)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+
+            Spacer()
+
+            if contact.sent > 0 {
+                Text("wrote \(contact.sent)×").font(.caption2).foregroundStyle(.secondary)
+            }
+
+            if contact.avatarSource != .none && contact.avatarSource != .initials {
+                Image(systemName: contact.avatarSource.iconName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .help("Photo from \(contact.avatarSource.rawValue.capitalized)")
+            }
+
+            Button(action: onEditPhoto) {
+                Image(systemName: "camera.fill").font(.caption)
+            }
+            .buttonStyle(.borderless)
+            .help("Change photo")
+
+            Button(role: .destructive) {
+                contactBook.forget(contact.address)
+            } label: { Image(systemName: "trash").font(.caption) }
+                .buttonStyle(.borderless)
+                .help("Remove from suggestions")
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+/// Sheet for adding a new contact manually.
+private struct AddContactSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let onAdd: (String, String) -> Void
+    @State private var name = ""
+    @State private var email = ""
+
+    var body: some View {
+        VStack(spacing: 20) {
+            Text("Add Contact").font(.title2.bold())
+
+            Form {
+                TextField("Name", text: $name)
+                TextField("Email", text: $email)
+            }
+            .formStyle(.grouped)
+            .frame(width: 350)
+
+            HStack {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Add") {
+                    onAdd(name, email)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || !email.contains("@"))
+            }
+        }
+        .padding(24)
+        .frame(width: 400)
+    }
+}
+
+/// Sheet for picking a photo for a contact.
+private struct PhotoPickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let contact: Contact
+    let onPick: (NSImage?) -> Void
+    @State private var image: NSImage?
+    @State private var showingImporter = false
+
+    var body: some View {
+        VStack(spacing: 20) {
+            Text("Photo for \(contact.name.isEmpty ? contact.address : contact.name)").font(.title2.bold())
+
+            ZStack {
+                if let image {
+                    Image(nsImage: image).resizable().scaledToFill()
+                } else {
+                    Circle().fill(contact.initialsColor.gradient)
+                    Text(contact.initials).font(.system(size: 40, weight: .semibold, design: .rounded)).foregroundStyle(.white)
+                }
+            }
+            .frame(width: 120, height: 120)
+            .clipShape(Circle())
+
+            HStack {
+                Button("Choose Photo…") { showingImporter = true }
+                if image != nil {
+                    Button("Remove", role: .destructive) { image = nil }
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    onPick(image)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(image == nil && contact.customAvatarData == nil)
+            }
+        }
+        .padding(24)
+        .frame(width: 400)
+        .fileImporter(
+            isPresented: $showingImporter,
+            allowedContentTypes: [.image],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first,
+               let data = try? Data(contentsOf: url),
+               let img = NSImage(data: data) {
+                image = img
+            }
+        }
+    }
+}
+
+// Extend ContactBook with additional methods for the manager
+extension ContactBook {
+    /// All contacts for display in the manager.
+    var allContacts: [Contact] {
+        Array(people.values)
+    }
+
+    /// Add or update a contact (used for manual additions and imports).
+    func addOrUpdateContact(name: String, address: String) {
+        let a = address.lowercased().trimmingCharacters(in: .whitespaces)
+        guard a.contains("@") else { return }
+
+        var c = people[a] ?? Contact(name: "", address: a)
+        if !name.isEmpty { c.name = name }
+        people[a] = c
+        persist()
+    }
+
+    /// Set a custom avatar image for a contact.
+    func setCustomAvatar(_ image: NSImage, for address: String) {
+        let a = address.lowercased().trimmingCharacters(in: .whitespaces)
+        guard var c = people[a] else { return }
+
+        // Resize to reasonable size (max 200px)
+        let maxSize: CGFloat = 200
+        let resized: NSImage
+        if image.size.width > maxSize || image.size.height > maxSize {
+            let scale = min(maxSize / image.size.width, maxSize / image.size.height)
+            let newSize = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+            resized = NSImage(size: newSize)
+            resized.lockFocus()
+            image.draw(in: NSRect(origin: .zero, size: newSize), from: NSRect(origin: .zero, size: image.size), operation: .copy, fraction: 1)
+            resized.unlockFocus()
+        } else {
+            resized = image
+        }
+
+        // Encode as PNG base64
+        if let tiff = resized.tiffRepresentation,
+           let bitmap = NSBitmapImageRep(data: tiff),
+           let pngData = bitmap.representation(using: .png, properties: [:]) {
+            c.customAvatarData = pngData.base64EncodedString()
+            c.avatarSource = .none  // Custom avatar
+            people[a] = c
+            persist()
+            ContactAvatarLoader.shared.clearCache(for: a)
+        }
+    }
+}
+
+/// Avatar source icon names for UI.
+extension Contact.AvatarSource {
+    var iconName: String {
+        switch self {
+        case .appleContacts: return "person.crop.circle.badge.checkmark"
+        case .gravatar: return "globe"
+        case .google: return "g.circle"
+        case .initials: return "textformat.alt"
+        case .none: return "questionmark.circle"
+        }
     }
 }

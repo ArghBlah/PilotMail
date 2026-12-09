@@ -81,9 +81,18 @@ struct PilotMailApp: App {
         }
         .menuBarExtraStyle(.window)
 
+        // Attachment Hub window (⌘⇧A)
+        WindowGroup(id: "attachmentHub") {
+            AttachmentHubView()
+                .environment(model)
+                .themedWindow()
+        }
+        .defaultSize(width: 900, height: 650)
+
         Settings {
             SettingsView()
                 .environment(model)
+                .environment(ContactBook.shared)
                 .modelContainer(PilotStore.container)
                 .themedWindow()
         }

@@ -33,6 +33,7 @@ struct ContentView: View {
     @AppStorage("showSearchTips") private var showSearchTips = true
     @AppStorage(PilotLook.key) private var classic = false
     @State private var commandBar = false
+    @State private var toolbarOverlap: CGFloat = 0
 
     /// The search tips card shows while the search box is active, until you press Return or Hide.
     private var showTipsCard: Bool {
@@ -44,7 +45,7 @@ struct ContentView: View {
     var body: some View {
         @Bindable var model = model
         NavigationSplitView(columnVisibility: $columns) {
-            Sidebar(selection: $sidebar)
+            Sidebar(selection: $sidebar, toolbarOverlap: toolbarOverlap)
                 .disabled(focus.isOpen)   // so keys like Space can't act on hidden mail while you focus
                 .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 360)
         } detail: {
@@ -52,6 +53,12 @@ struct ContentView: View {
                 .id(current)   // build each area fresh, so switching back always works
                 .disabled(focus.isOpen)
         }
+        // Single toolbar overlap measurement for the whole window (both columns).
+        // The split view's background sees the actual window, so its contentLayoutRect
+        // correctly reflects the toolbar height.
+        .background(ToolbarOverlapReader { overlap in
+            if toolbarOverlap != overlap { toolbarOverlap = overlap }
+        })
         // Narrow window: fold the sidebar away rather than squish everything; bring it back when there's room.
         // (4.4.1) The width is only passed on in 40-point steps, and after the current layout pass has
         // finished. Passing every pixel rebuilt the toolbar continuously while you dragged, and folding the
@@ -103,6 +110,8 @@ struct ContentView: View {
             }
             ToolbarItem(id: "outbox") { OutboxButton() }
                 .customizationBehavior(.disabled)
+            ToolbarItem(id: "snooze") { SnoozeButton() }
+                .customizationBehavior(.disabled)
             ToolbarItem(id: "checkMail") {
                 Button { Task { await model.checkMail() } } label: {
                     if (model.isCheckingMail || model.isLoading) && classic {
@@ -114,6 +123,10 @@ struct ContentView: View {
                     }
                 }
                 .help(lastCheckedText + " · ⌘R checks mail, ⇧⌘R refreshes everything")
+            }
+            ToolbarItem(id: "attachments") {
+                Button { openAttachmentHub() } label: { Label("Attachments", systemImage: "paperclip") }
+                    .help("Attachment Hub (⌘⇧A): browse all attachments")
             }
             ToolbarItem(id: "clearCompleted") {
                 Button { model.clearCompleted() } label: { Label("Clear Completed", systemImage: "checkmark.circle.badge.xmark") }
@@ -191,23 +204,38 @@ struct ContentView: View {
             if case .folder = current {} else { model.closeFolder() }
         }
         .background {
-            // Keyboard shortcuts for the switcher.
+            // Keyboard shortcuts for the switcher - now customizable via Settings → Keyboard
+            let store = KeyboardShortcutStore.shared
             Group {
-                Button("") { sidebar = .mail }.keyboardShortcut("1", modifiers: .command)
-                Button("") { sidebar = .todos }.keyboardShortcut("2", modifiers: .command)
-                Button("") { sidebar = .calendar }.keyboardShortcut("3", modifiers: .command)
-                Button("") { sidebar = .routines }.keyboardShortcut("4", modifiers: .command)
-                Button("") { searchOpen = true }.keyboardShortcut("f", modifiers: .command)   // ⌘F: search
-                Button("") { withPilotAnimation { commandBar.toggle() } }.keyboardShortcut("k", modifiers: .command)   // ⌘K: command bar
+                Button("") { sidebar = .mail }
+                    .keyboardShortcut(store.all.first { $0.id == "go.mail" }!, store: store)
+                Button("") { sidebar = .todos }
+                    .keyboardShortcut(store.all.first { $0.id == "go.todos" }!, store: store)
+                Button("") { sidebar = .calendar }
+                    .keyboardShortcut(store.all.first { $0.id == "go.calendar" }!, store: store)
+                Button("") { sidebar = .routines }
+                    .keyboardShortcut(store.all.first { $0.id == "go.routines" }!, store: store)
+                Button("") { searchOpen = true }
+                    .keyboardShortcut(store.all.first { $0.id == "search" }!, store: store)
+                Button("") { withPilotAnimation { commandBar.toggle() } }
+                    .keyboardShortcut(store.all.first { $0.id == "commandBar" }!, store: store)
                     .onChange(of: commandBar) { model.commandBarOpen = commandBar }
                 // The toolbar buttons' shortcuts (here so they keep working if you remove a button).
-                Button("") { toggleFocus() }.keyboardShortcut("f", modifiers: [.command, .shift])
-                Button("") { Task { await model.checkMail() } }.keyboardShortcut("r", modifiers: .command)
-                Button("") { Task { await model.refresh() } }.keyboardShortcut("r", modifiers: [.command, .shift])
-                Button("") { model.clearCompleted() }.keyboardShortcut("k", modifiers: [.command, .option])
+                Button("") { toggleFocus() }
+                    .keyboardShortcut(store.all.first { $0.id == "focus" }!, store: store)
+                Button("") { Task { await model.checkMail() } }
+                    .keyboardShortcut(store.all.first { $0.id == "checkMail" }!, store: store)
+                Button("") { Task { await model.refresh() } }
+                    .keyboardShortcut(store.all.first { $0.id == "refresh" }!, store: store)
+                Button("") { model.clearCompleted() }
+                    .keyboardShortcut(store.all.first { $0.id == "clearCompleted" }!, store: store)
                     .disabled(model.completedToClear == 0)
-                Button("") { newItem() }.keyboardShortcut("n", modifiers: .command)     // (7.7) depends on the page
-                Button("") { MailKeys.shared.showSheet = true }.keyboardShortcut("/", modifiers: .command)   // (7.9) the shortcuts list
+                Button("") { newItem() }
+                    .keyboardShortcut(store.all.first { $0.id == "compose" }!, store: store)
+                Button("") { MailKeys.shared.showSheet = true }
+                    .keyboardShortcut(store.all.first { $0.id == "shortcutsHelp" }!, store: store)
+                Button("") { openAttachmentHub() }
+                    .keyboardShortcut(store.all.first { $0.id == "attachments" }!, store: store)
             }
             .opacity(0)
             .allowsHitTesting(false)
@@ -215,6 +243,7 @@ struct ContentView: View {
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 0) {
             OutboxBar()
+            SnoozeBar()
             if let err = model.errorMessage {
                 HStack {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -260,12 +289,12 @@ struct ContentView: View {
     @ViewBuilder private var detail: some View {
         switch current {
         case .mail: MailView()
-        case .todos: TodoDashboard(projectID: nil, tagID: nil)
+        case .todos: TodoDashboard(projectID: nil, tagID: nil, toolbarOverlap: toolbarOverlap)
         case .calendar: CascadeView()
         case .routines: RoutinesView()
-        case .archive: TodoDashboard(projectID: nil, tagID: nil)
-        case .project(let id): TodoDashboard(projectID: id, tagID: nil)
-        case .tag(let id): TodoDashboard(projectID: nil, tagID: id)
+        case .archive: TodoDashboard(projectID: nil, tagID: nil, toolbarOverlap: toolbarOverlap)
+        case .project(let id): TodoDashboard(projectID: id, tagID: nil, toolbarOverlap: toolbarOverlap)
+        case .tag(let id): TodoDashboard(projectID: nil, tagID: id, toolbarOverlap: toolbarOverlap)
         case .folder(let id):
             if let f = (MailFolder.unified + model.folders.values.flatMap({ $0 })).first(where: { $0.id == id }) {
                 MailView().task(id: id) { await model.openFolder(f) }
@@ -304,6 +333,10 @@ struct ContentView: View {
 
     private func newMessage() {
         openWindow(value: ComposeDraft.new(from: model.includedAccounts.first?.email ?? model.accounts.first?.email ?? ""))
+    }
+
+    private func openAttachmentHub() {
+        openWindow(id: "attachmentHub")
     }
 
     /// How much of the toolbar is left for the mail tabs: the window minus everything else up there
@@ -422,6 +455,7 @@ struct SearchTipsCard: View {
 struct Sidebar: View {
     @Environment(AppModel.self) private var model
     @Binding var selection: SidebarItem?
+    let toolbarOverlap: CGFloat
     @State private var newProject = ""
     @State private var newTag = ""                 // (7.9)
     @AppStorage("expandedFolderAccounts") private var expandedRaw = ""
@@ -558,6 +592,8 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
+        // Sidebar List naturally respects the window's safe area (includes title bar).
+        // Only the detail's custom header needs the toolbar-only adjustment.
         // (5.5) Checking mail: each account, what its server said, then the downloads. Goes away when all is well.
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) { AwayReminder(); MailCheckPanel() }        // (7.3) automatic reply reminder

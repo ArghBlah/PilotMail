@@ -358,84 +358,6 @@ struct RichTextEditor: NSViewRepresentable {
     }
 }
 
-/// The bar of formatting buttons above the message.
-struct FormattingBar: View {
-    let controller: RichTextController
-    @State private var linkOpen = false
-    @State private var address = ""
-    @State private var words = ""
-    @State private var hadLink = false
-
-    var body: some View {
-        HStack(spacing: 2) {
-            button("bold", "Bold (⌘B)") { controller.toggle(.boldFontMask) }
-            button("italic", "Italic (⌘I)") { controller.toggle(.italicFontMask) }
-            button("underline", "Underline (⌘U)") { controller.toggleUnderline() }
-            Divider().frame(height: 16).padding(.horizontal, 4)
-            button("list.bullet", "Bulleted list") { controller.toggleList(.bullets) }
-            button("list.number", "Numbered list") { controller.toggleList(.numbers) }
-            Divider().frame(height: 16).padding(.horizontal, 4)
-            button("link", "Add a link (select some words first, or just add the address)") {
-                words = controller.selectedText
-                let existing = controller.selectedLink
-                hadLink = existing != nil
-                address = existing ?? ""
-                linkOpen = true
-            }
-            .popover(isPresented: $linkOpen, arrowEdge: .bottom) { linkForm }
-            button("textformat.slash", "Clear formatting (the selection, or everything)") { controller.clearFormatting() }
-            Spacer()
-        }
-        .padding(.horizontal, 8).padding(.vertical, 3)
-    }
-
-    private func button(_ symbol: String, _ tip: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .frame(width: 24, height: 20)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        .focusable(false)                      // keeps the cursor in the message
-        .help(tip)
-    }
-
-    private var linkForm: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(hadLink ? "Edit link" : "Add a link").font(.headline)
-            TextField("Address, e.g. example.com", text: $address)
-                .textFieldStyle(.roundedBorder)
-                .frame(width: 280)
-                .onSubmit(apply)
-            if controller.selectedText.isEmpty {
-                TextField("Words to show (optional)", text: $words)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 280)
-                    .onSubmit(apply)
-            } else {
-                Text("Links: “\(controller.selectedText)”").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            HStack {
-                if hadLink {
-                    Button("Remove link", role: .destructive) { controller.removeLink(); linkOpen = false }
-                }
-                Spacer()
-                Button("Cancel") { linkOpen = false }.keyboardShortcut(.cancelAction)
-                Button(hadLink ? "Update" : "Add", action: apply)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(RichText.url(from: address) == nil)
-            }
-        }
-        .padding(14)
-    }
-
-    private func apply() {
-        guard RichText.url(from: address) != nil else { return }
-        controller.setLink(address, words: words)
-        linkOpen = false
-    }
-}
-
 // MARK: - Turning it into an email
 
 @MainActor
@@ -559,5 +481,234 @@ enum RichText {
             return intro + "<blockquote style=\"margin:0 0 0 .8ex;border-left:2px solid #ccc;padding-left:1ex;color:#555\">\(plainHTML(inner))</blockquote>"
         }
         return intro + plainHTML(lines.joined(separator: "\n"))   // a forwarded message
+    }
+}
+
+/// A Markdown editor with live preview for the compose window.
+struct MarkdownEditor: NSViewRepresentable {
+    @Binding var text: String
+    var onFiles: (([URL]) -> Void)? = nil
+    var onPicture: ((Data) -> Void)? = nil
+
+    func makeCoordinator() -> MarkdownCoordinator { MarkdownCoordinator(self) }
+
+    func makeNSView(context: Context) -> NSSplitView {
+        let splitView = NSSplitView()
+        splitView.isVertical = true
+        splitView.dividerStyle = .thin
+        splitView.autoresizingMask = [.width, .height]
+
+        // Editor pane (top)
+        let editorScroll = NSScrollView()
+        editorScroll.drawsBackground = false
+        editorScroll.hasVerticalScroller = true
+        editorScroll.autohidesScrollers = true
+        editorScroll.borderType = .noBorder
+
+        let editorView = PilotTextView(frame: .zero)
+        editorView.minSize = .zero
+        editorView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        editorView.isVerticallyResizable = true
+        editorView.isHorizontallyResizable = false
+        editorView.autoresizingMask = [.width]
+        editorView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        editorView.textContainer?.widthTracksTextView = true
+        editorScroll.documentView = editorView
+
+        editorView.onFiles = onFiles
+        editorView.onPicture = onPicture
+        editorView.delegate = context.coordinator
+        editorView.isRichText = false
+        editorView.importsGraphics = false
+        editorView.allowsUndo = true
+        editorView.drawsBackground = false
+        editorView.usesAdaptiveColorMappingForDarkAppearance = true
+        editorView.isAutomaticLinkDetectionEnabled = false
+        editorView.isAutomaticQuoteSubstitutionEnabled = false
+        editorView.isContinuousSpellCheckingEnabled = true
+        editorView.textContainerInset = NSSize(width: 6, height: 8)
+        editorView.font = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        editorView.typingAttributes = [.font: editorView.font!, .foregroundColor: NSColor.textColor]
+
+        context.coordinator.editorView = editorView
+
+        // Preview pane (bottom)
+        let previewScroll = NSScrollView()
+        previewScroll.drawsBackground = false
+        previewScroll.hasVerticalScroller = true
+        previewScroll.autohidesScrollers = true
+        previewScroll.borderType = .noBorder
+
+        let previewView = MarkdownPreviewView(frame: .zero)
+        previewView.minSize = .zero
+        previewView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        previewView.isVerticallyResizable = true
+        previewView.isHorizontallyResizable = false
+        previewView.autoresizingMask = [.width]
+        previewView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        previewView.textContainer?.widthTracksTextView = true
+        previewScroll.documentView = previewView
+
+        previewView.isEditable = false
+        previewView.isSelectable = true
+        previewView.drawsBackground = false
+        previewView.textContainerInset = NSSize(width: 6, height: 8)
+
+        context.coordinator.previewView = previewView
+
+        splitView.addArrangedSubview(editorScroll)
+        splitView.addArrangedSubview(previewScroll)
+        splitView.setPosition(splitView.frame.height / 2, ofDividerAt: 0)
+
+        context.coordinator.load(text: text)
+        return splitView
+    }
+
+    func updateNSView(_ splitView: NSSplitView, context: Context) {
+        context.coordinator.parent = self
+        // Update editor if text changed externally
+        if let scrollView = splitView.arrangedSubviews.first as? NSScrollView,
+           let editor = scrollView.documentView as? NSTextView {
+            if editor.string != text {
+                context.coordinator.load(text: text)
+            }
+        }
+    }
+
+    @MainActor
+    final class MarkdownCoordinator: NSObject, NSTextViewDelegate {
+        var parent: MarkdownEditor
+        var editorView: NSTextView?
+        var previewView: NSTextView?
+        private var loading = false
+
+        init(_ p: MarkdownEditor) { parent = p }
+
+        func load(text: String) {
+            loading = true
+            defer { loading = false }
+            editorView?.string = text
+            updatePreview(text)
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard !loading, let tv = notification.object as? NSTextView else { return }
+            let newText = tv.string
+            if parent.text != newText { parent.text = newText }
+            updatePreview(newText)
+        }
+
+        private func updatePreview(_ markdown: String) {
+            guard let preview = previewView else { return }
+            // Parse Markdown to HTML on background thread
+            Task.detached(priority: .userInitiated) {
+                let html = MarkdownRenderer.html(from: markdown)
+                guard let data = html.data(using: .utf8) else {
+                    await MainActor.run { preview.string = markdown }
+                    return
+                }
+                // Create attributed string on main actor to avoid Sendable issues with NSAttributedString
+                await MainActor.run {
+                    let attributed = try? NSAttributedString(
+                        data: data,
+                        options: [.documentType: NSAttributedString.DocumentType.html,
+                                  .characterEncoding: String.Encoding.utf8.rawValue],
+                        documentAttributes: nil
+                    )
+                    if let attributed {
+                        let mutable = NSMutableAttributedString(attributedString: attributed)
+                        let range = NSRange(location: 0, length: mutable.length)
+                        mutable.addAttribute(.font, value: NSFont.systemFont(ofSize: NSFont.systemFontSize), range: range)
+                        mutable.addAttribute(.foregroundColor, value: NSColor.textColor, range: range)
+                        preview.textStorage?.setAttributedString(mutable)
+                    } else {
+                        preview.string = markdown
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Preview view for Markdown rendering
+private final class MarkdownPreviewView: NSTextView {
+    override var acceptsFirstResponder: Bool { false }
+}
+
+/// The bar of formatting buttons above the message.
+struct FormattingBar: View {
+    let controller: RichTextController
+    @State private var linkOpen = false
+    @State private var address = ""
+    @State private var words = ""
+    @State private var hadLink = false
+
+    var body: some View {
+        HStack(spacing: 2) {
+            button("bold", "Bold (⌘B)") { controller.toggle(.boldFontMask) }
+            button("italic", "Italic (⌘I)") { controller.toggle(.italicFontMask) }
+            button("underline", "Underline (⌘U)") { controller.toggleUnderline() }
+            Divider().frame(height: 16).padding(.horizontal, 4)
+            button("list.bullet", "Bulleted list") { controller.toggleList(.bullets) }
+            button("list.number", "Numbered list") { controller.toggleList(.numbers) }
+            Divider().frame(height: 16).padding(.horizontal, 4)
+            button("link", "Add a link (select some words first, or just add the address)") {
+                words = controller.selectedText
+                let existing = controller.selectedLink
+                hadLink = existing != nil
+                address = existing ?? ""
+                linkOpen = true
+            }
+            .popover(isPresented: $linkOpen, arrowEdge: .bottom) { linkForm }
+            button("textformat.slash", "Clear formatting (the selection, or everything)") { controller.clearFormatting() }
+            Spacer()
+        }
+        .padding(.horizontal, 8).padding(.vertical, 3)
+    }
+
+    private func button(_ symbol: String, _ tip: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .frame(width: 24, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .focusable(false)                      // keeps the cursor in the message
+        .help(tip)
+    }
+
+    private var linkForm: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(hadLink ? "Edit link" : "Add a link").font(.headline)
+            TextField("Address, e.g. example.com", text: $address)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 280)
+                .onSubmit(apply)
+            if controller.selectedText.isEmpty {
+                TextField("Words to show (optional)", text: $words)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 280)
+                    .onSubmit(apply)
+            } else {
+                Text("Links: “\(controller.selectedText)”").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            HStack {
+                if hadLink {
+                    Button("Remove link", role: .destructive) { controller.removeLink(); linkOpen = false }
+                }
+                Spacer()
+                Button("Cancel") { linkOpen = false }.keyboardShortcut(.cancelAction)
+                Button(hadLink ? "Update" : "Add", action: apply)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(RichText.url(from: address) == nil)
+            }
+        }
+        .padding(14)
+    }
+
+    private func apply() {
+        guard RichText.url(from: address) != nil else { return }
+        controller.setLink(address, words: words)
+        linkOpen = false
     }
 }

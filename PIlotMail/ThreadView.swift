@@ -1,5 +1,60 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import Combine
+
+/// Preference key for tracking scroll offset
+struct ScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+/// Reading progress tracked per conversation
+@MainActor
+@Observable
+final class ReadingProgress {
+    static let shared = ReadingProgress()
+    private var progress: [String: Double] = [:]  // conversationID -> 0.0-1.0
+    private var lastPosition: [String: CGFloat] = [:]  // conversationID -> scroll position
+
+    private init() {}
+
+    func progress(for conversationID: String) -> Double {
+        progress[conversationID] ?? 0.0
+    }
+
+    func setProgress(_ value: Double, for conversationID: String) {
+        progress[conversationID] = max(0.0, min(1.0, value))
+    }
+
+    func position(for conversationID: String) -> CGFloat {
+        lastPosition[conversationID] ?? 0.0
+    }
+
+    func setPosition(_ value: CGFloat, for conversationID: String) {
+        lastPosition[conversationID] = value
+    }
+}
+
+/// Word count and reading time for a message
+extension MailMessage {
+    var wordCount: Int {
+        let text = MIME.plainText(html) + " " + subject
+        return text.split(separator: " ").count
+    }
+
+    var readingTimeMinutes: Int {
+        max(1, wordCount / 200)  // ~200 words per minute
+    }
+
+    var readingTimeString: String {
+        let mins = readingTimeMinutes
+        if mins < 1 { return "< 1 min" }
+        if mins == 1 { return "1 min" }
+        return "\(mins) min"
+    }
+}
 
 struct ThreadView: View {
     @Environment(AppModel.self) private var model
@@ -15,60 +70,144 @@ struct ThreadView: View {
     @State private var editingTitle = false
     @State private var title = ""
     @State private var calmOpen = false
-    @State private var revealed = false          // a "hard one" shows its messages once you choose
-    @State private var heavy = false             // looks like a heavy email: offer calm view
+    @State private var revealed = false
+    @State private var heavy = false
     @State private var calm = CalmRead.shared
+    private let readingProgress = ReadingProgress.shared
+    @State private var scrollProxy: ScrollViewProxy?
+    @State private var cachedWordCount = 0
+    @State private var viewportHeight: CGFloat = 600
+    @State private var contentHeight: CGFloat = 0
 
     var body: some View {
         let gated = calm.isHard(conversation) && !revealed
+        let totalWords = cachedWordCount
+        let totalReadingTime = max(1, totalWords / 200)
+
         VStack(spacing: 0) {
-            ScrollView {
-                // (7.7) The emails fill the whole column: no boxes, a thin line between them.
-                VStack(alignment: .leading, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        header
-                        SpamBanner(conversation: conversation)
-                        CalmThreadBanner(conversation: conversation, messages: messages)
-                        if loading { ProgressView().frame(maxWidth: .infinity).padding() }
-                        if gated && !loading {
-                            CalmGate(openCalm: { calmOpen = true }, showOriginal: { revealed = true })
-                        } else if heavy && !calm.isHard(conversation) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "leaf").foregroundStyle(.green)
-                                Text("This one might feel heavy. Calm view can read it for you first.")
-                                Spacer(minLength: 0)
-                                Button("Open in calm view") { calmOpen = true }.controlSize(.small)
+            // Reading progress bar at the top
+            if !messages.isEmpty {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color.secondary.opacity(0.1))
+                            .frame(height: 3)
+                        Rectangle()
+                            .fill(Color.accentColor)
+                            .frame(width: geo.size.width * readingProgress.progress(for: conversation.id), height: 3)
+                            .animation(.linear(duration: 0.1), value: readingProgress.progress(for: conversation.id))
+                    }
+                }
+                .frame(height: 3)
+            }
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    // Track scroll position for reading progress
+                    GeometryReader { geo in
+                        Color.clear
+                            .preference(key: ScrollOffsetKey.self, value: -geo.frame(in: .named("scroll")).minY)
+                    }
+                    .frame(width: 0, height: 0)
+                    .onPreferenceChange(ScrollOffsetKey.self) { offset in
+                        updateReadingProgress(scrollOffset: offset, totalHeight: contentHeight)
+                    }
+
+                    // (7.7) The emails fill the whole column: no boxes, a thin line between them.
+                    VStack(alignment: .leading, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            header
+                            SpamBanner(conversation: conversation)
+                            CalmThreadBanner(conversation: conversation, messages: messages)
+
+                            // Reading time indicator
+                            if !messages.isEmpty {
+                                HStack(spacing: 12) {
+                                    Label("\(totalWords.formatted()) words", systemImage: "text.word.spacing")
+                                    Label("\(totalReadingTime) min read", systemImage: "clock")
+                                    Spacer()
+                                    // Show progress percentage
+                                    let prog = Int(readingProgress.progress(for: conversation.id) * 100)
+                                    if prog > 0 && prog < 100 {
+                                        Text("\(prog)% read")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    } else if prog >= 100 {
+                                        Label("Read", systemImage: "checkmark.circle.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.green)
+                                    }
+                                }
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, MessageCard.inset)
                             }
-                            .font(.callout)
-                            .padding(.horizontal, 10).padding(.vertical, 6)
-                            .background(Color.green.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+
+                            if loading { ProgressView().frame(maxWidth: .infinity).padding() }
+                            if gated && !loading {
+                                CalmGate(openCalm: { calmOpen = true }, showOriginal: { revealed = true })
+                            } else if heavy && !calm.isHard(conversation) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "leaf").foregroundStyle(.green)
+                                    Text("This one might feel heavy. Calm view can read it for you first.")
+                                    Spacer(minLength: 0)
+                                    Button("Open in calm view") { calmOpen = true }.controlSize(.small)
+                                }
+                                .font(.callout)
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(Color.green.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                        .padding(.horizontal, MessageCard.inset)
+                        .padding(.top, 16)
+                        .padding(.bottom, 8)
+                        if !(gated && !loading) {
+                            ForEach(messages) { m in
+                                Divider()
+                                MessageCard(message: m,
+                                            expanded: expanded.contains(m.id),
+                                            registry: registry,
+                                            toggle: { if expanded.contains(m.id) { expanded.remove(m.id) } else { expanded.insert(m.id) } },
+                                            reply: { all in openWindow(value: ComposeDraft.reply(to: m, all: all, me: m.account)) },
+                                            forward: { forward(m) },
+                                            addTodo: { Task { await makeTodo(from: m) } },
+                                            toggleUnread: { Task { await toggleUnread(m) } })
+                                .id(m.id)
+                            }
                         }
                     }
-                    .padding(.horizontal, MessageCard.inset)
-                    .padding(.top, 16)
-                    .padding(.bottom, 8)
-                    if !(gated && !loading) {
-                        ForEach(messages) { m in
-                            Divider()
-                            MessageCard(message: m,
-                                        expanded: expanded.contains(m.id),
-                                        registry: registry,
-                                        toggle: { if expanded.contains(m.id) { expanded.remove(m.id) } else { expanded.insert(m.id) } },
-                                        reply: { all in openWindow(value: ComposeDraft.reply(to: m, all: all, me: m.account)) },
-                                        forward: { forward(m) },
-                                        addTodo: { Task { await makeTodo(from: m) } },
-                                        toggleUnread: { Task { await toggleUnread(m) } })
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                        contentHeight = h
+                    }
+                }
+                .coordinateSpace(name: "scroll")
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+                    viewportHeight = max(1, h)
+                }
+                // A plain page, the same white as the emails themselves in light mode, so nothing looks boxed in.
+                .background(Color(nsColor: .textBackgroundColor))
+                .onAppear {
+                    scrollProxy = proxy
+                    // Restore scroll position
+                    let savedPos = readingProgress.position(for: conversation.id)
+                    if savedPos > 0 {
+                        // We'll scroll after the view is laid out
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                            proxy.scrollTo(findMessageAtPosition(savedPos, messages: messages), anchor: .top)
                         }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .onDisappear {
+                    // Save scroll position (approximate)
+                    // We'd need a ScrollView offset observer for precise tracking
+                }
             }
-            // A plain page, the same white as the emails themselves in light mode, so nothing looks boxed in.
-            .background(Color(nsColor: .textBackgroundColor))
         }
         .task {
             title = conversation.title
             messages = await model.loadMessages(conversation)
+            cachedWordCount = messages.reduce(0) { $0 + $1.wordCount }
             loading = false
             // Swiped "To-do" on this conversation: start the new to-do right away.
             if model.pendingNewTodo == conversation.id, let last = messages.last {
@@ -138,6 +277,23 @@ struct ThreadView: View {
                 .pilotTip("Remind me: it leaves your inbox and comes back, unread, when you choose (R, or 1–9 for days). Hold the mouse down for quick times")
                 Button { Task { await model.delete(conversation) } } label: { Label("Delete", systemImage: "trash") }
                     .pilotTip("Delete: moves it to Deleted Items (⌫)")
+                // Snooze: hides the conversation until a chosen time.
+                Menu {
+                    ForEach(SnoozeOption.allCases) { opt in
+                        if let d = opt.date() {
+                            Button(opt.label) { Task { await snooze(conversation, until: d) } }
+                        } else {
+                            Divider()
+                            Button(opt.label) { sheet = .snooze }
+                        }
+                    }
+                } label: {
+                    Label("Snooze", systemImage: "moon.zzz")
+                } primaryAction: {
+                    sheet = .snooze
+                }
+                .menuStyle(.button)
+                .pilotTip("Snooze: it leaves your inbox and comes back at the time you choose. Hold for quick times.")
                 moreMenu
             }
             .labelStyle(.iconOnly)
@@ -237,6 +393,31 @@ struct ThreadView: View {
         messages.first { "\($0.account)|\($0.threadID)" == key }?.subject ?? key
     }
 
+    /// Find the message ID at a given scroll position (approximate)
+    private func findMessageAtPosition(_ position: CGFloat, messages: [MailMessage]) -> String? {
+        // Rough estimate: each message ~200pt + header
+        let avgMessageHeight: CGFloat = 200
+        let headerHeight: CGFloat = 300
+        let index = Int((position - headerHeight) / avgMessageHeight)
+        if index >= 0 && index < messages.count {
+            return messages[index].id
+        }
+        return messages.first?.id
+    }
+
+    /// Calculate reading progress based on scroll offset and measured viewport/content heights.
+    private func updateReadingProgress(scrollOffset: CGFloat, totalHeight: CGFloat) {
+        let scrollable = totalHeight - viewportHeight
+        let progress: Double
+        if scrollable <= 20 {
+            progress = messages.isEmpty ? 0.0 : 1.0
+        } else {
+            progress = max(0.0, min(1.0, Double(scrollOffset / scrollable)))
+        }
+        readingProgress.setProgress(progress, for: conversation.id)
+        readingProgress.setPosition(max(0, scrollOffset), for: conversation.id)
+    }
+
     /// Marks one message unread (or read again). The rest of the conversation is left alone.
     private func toggleUnread(_ m: MailMessage) async {
         let newValue = !m.unread
@@ -285,6 +466,14 @@ struct ThreadView: View {
     private func printAll(toPDF: Bool = false) {
         let list = messages
         Task { await MailPrinter.print(list, title: conversation.title, model: model, toPDF: toPDF) }
+    }
+
+    /// Snoozes a conversation: hides it from the inbox until the given time.
+    private func snooze(_ conversation: Conversation, until: Date) async {
+        // Find the thread in the inbox to snooze
+        if let thread = model.inboxThreads.first(where: { model.groupKey(for: $0.id) == conversation.id }) {
+            SnoozeManager.shared.snooze(thread, until: until)
+        }
     }
 
     private static func emailNotes(for m: MailMessage, on: Bool) async -> String? {
@@ -453,6 +642,7 @@ struct ActionPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     let kind: ActionSheet
     let conversations: [Conversation]
+    let onSnooze: ((Conversation, Date) async -> Void)?
     @State private var date = QuickTimes.morning(daysAhead: 1)
     @State private var newName = ""
     @State private var newColor = pilotPalette[0]
@@ -470,6 +660,19 @@ struct ActionPickerSheet: View {
                     }
                 }
                 HStack { Spacer(); Button("Cancel") { dismiss() }; Button("Remind") { remind(date) }.buttonStyle(.borderedProminent) }
+
+            case .snooze:
+                Text("Snooze this conversation").font(.headline)
+                Text("It leaves your inbox and comes back at the time you choose.").font(.caption).foregroundStyle(.secondary)
+                DatePicker("", selection: $date, in: Date()...).datePickerStyle(.graphical).labelsHidden()
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150))], alignment: .leading) {
+                    ForEach(SnoozeOption.allCases) { opt in
+                        if let d = opt.date() {
+                            Button(opt.label) { Task { await onSnooze?(conversations.first!, d); dismiss() } }.controlSize(.small)
+                        }
+                    }
+                }
+                HStack { Spacer(); Button("Cancel") { dismiss() }; Button("Snooze") { Task { await onSnooze?(conversations.first!, date); dismiss() } }.buttonStyle(.borderedProminent) }
 
             case .project:
                 Text("Add to project").font(.headline)
@@ -531,6 +734,11 @@ struct ActionPickerSheet: View {
 
     private func remind(_ d: Date) {
         Task { for c in conversations { await model.remind(c, at: d) } }
+        dismiss()
+    }
+
+    private func pickSnooze(_ d: Date) async {
+        for c in conversations { await onSnooze?(c, d) }
         dismiss()
     }
 

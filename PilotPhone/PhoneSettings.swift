@@ -6,8 +6,6 @@ struct PhoneSettings: View {
     @Environment(PhoneModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @AppStorage(PhoneModel.badgeKey) private var badge = false
-    @AppStorage(PhoneModel.signatureKey) private var signature = ""        // (2.0)
-    @AppStorage(PhoneModel.undoSendKey) private var undoSeconds = 10       // (2.0)
     @State private var addingICloud = false
     @State private var working = false
     @State private var error: String?
@@ -79,19 +77,23 @@ struct PhoneSettings: View {
                 }
 
                 Section {
-                    TextField("Signature (optional)", text: $signature, axis: .vertical)
-                        .lineLimit(2...6)
-                    Picker("Undo Send", selection: $undoSeconds) {
-                        Text("Off").tag(0)
-                        Text("5 seconds").tag(5)
-                        Text("10 seconds").tag(10)
-                        Text("20 seconds").tag(20)
-                        Text("30 seconds").tag(30)
+                    NavigationLink {
+                        PhoneComposeSettings()
+                    } label: {
+                        Label("Compose & Signatures", systemImage: "pencil.and.scribble")
                     }
-                } header: {
-                    Text("Writing")
+                    NavigationLink {
+                        PhoneSafetySettings()
+                    } label: {
+                        Label("Safety & Privacy", systemImage: "hand.raised")
+                    }
+                    NavigationLink {
+                        PhoneQuietTimesSettings()
+                    } label: {
+                        Label("Quiet Times", systemImage: "moon")
+                    }
                 } footer: {
-                    Text("The signature goes below everything you write from this iPhone. Undo Send waits this long before a message goes, so you can take it back.")
+                    Text("Signatures, Undo Send, templates, scam-link warnings, spam filter, work hours, and Gmail Out of Office.")
                 }
 
                 Section("Keeping Pilot Mail working") { PhoneRenewInfo() }

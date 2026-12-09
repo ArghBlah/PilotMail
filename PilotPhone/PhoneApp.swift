@@ -13,7 +13,11 @@ struct PilotPhoneApp: App {
             PhoneRoot()
                 .environment(model)
                 .modelContainer(PhoneStore.container)      // (3.0) your to-dos, tags and projects
-                .onAppear { PhoneSync.shared.start() }   // (3.0) does nothing until you turn sync on
+                .onAppear {
+                    PhoneSync.shared.start()               // (3.0) does nothing until you turn sync on
+                    PhoneOutgoing.shared.start(model: model)
+                    PhoneSnooze.shared.start(model: model)
+                }
         }
         .onChange(of: phase) { _, now in
             switch now {
@@ -21,6 +25,7 @@ struct PilotPhoneApp: App {
                 Task { await model.refresh() }
                 Task { await PhoneExpiry.scheduleReminders() }
                 PhoneSync.shared.cameBack()               // (3.0)
+                PhoneOutgoing.shared.wake()
             case .background:
                 model.flushPending()          // a waiting archive or delete goes through before iOS pauses the app
                 model.flushSend()             // (2.0) and a message waiting its Undo Send seconds
@@ -154,6 +159,12 @@ struct PhoneInbox: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
+                    PhoneOutboxButton()
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    PhoneSnoozeButton()
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button { showSettings = true } label: { Image(systemName: "gearshape") }
                         .accessibilityLabel("Settings")
                 }
@@ -179,9 +190,15 @@ struct PhoneInbox: View {
                 }
             }
         }
-        // Undo bars sit over everything, so they show inside a conversation too.
+        // Undo / status bars sit over everything, so they show inside a conversation too.
         .safeAreaInset(edge: .bottom) {
-            if let d = model.pendingSend {
+            if PhoneOutgoing.shared.justQueued != nil {
+                PhoneOutboxBar()
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if PhoneSnooze.shared.justSnoozed != nil {
+                PhoneSnoozeBar()
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let d = model.pendingSend {
                 PhoneUndoBar(text: d.subject.isEmpty ? "Sending…" : "Sending “\(d.subject)”…") { model.undoSend() }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if let p = model.pending {
@@ -201,8 +218,11 @@ struct PhoneInbox: View {
         let shown = model.calmInbox
         let screened = calm.screenerOn ? calm.screener(model.inbox, sentTo: sentTo) : []
         let current = (tab == .screener && !calm.screenerOn) ? PhoneMailTab.inbox : tab
-        if PhoneExpiry.isSoon {
+        if PhoneExpiryBannerState.shared.shouldShow {
             Section { PhoneRenewBanner() }
+        }
+        if !PhoneQuietTimesStatus.shared.awayAccounts.isEmpty {
+            Section { PhoneAwayBanner { showSettings = true } }
         }
         if let p = model.problem {
             Section {
@@ -225,11 +245,19 @@ struct PhoneInbox: View {
                 }
             }
         }
-        // (4.1) Inbox · Screener · Newsletters · Receipts
+        // (4.1+) Inbox · Set Aside · Waiting On · Screener · Newsletters · Receipts
         Section {
-            PhoneTabChips(tab: $tab, counts: [.screener: screened.count], showScreener: calm.screenerOn)
-                .listRowInsets(EdgeInsets())
-                .listRowSeparator(.hidden)
+            PhoneTabChips(
+                tab: $tab,
+                counts: [
+                    .setAside: model.setAsideThreads.count,
+                    .waiting: calm.waiting.count,
+                    .screener: screened.count
+                ],
+                showScreener: calm.screenerOn
+            )
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
         }
         switch current {
         case .inbox:
@@ -267,6 +295,53 @@ struct PhoneInbox: View {
                 if let d = model.lastChecked {
                     Text("Checked at \(d.formatted(date: .omitted, time: .shortened)). Pull down to check again.")
                         .frame(maxWidth: .infinity)
+                }
+            }
+        case .setAside:
+            if model.setAsideThreads.isEmpty {
+                Section {
+                    Text("Nothing set aside. Use Set Aside in a conversation's menu or long-press a row to tuck things here without a date.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            } else {
+                Section {
+                    ForEach(model.setAsideThreads) { t in
+                        NavigationLink(value: t) { PhoneThreadRow(thread: t) }
+                            .modifier(PhoneMailSwipes(thread: t, inInbox: false))
+                            .contextMenu { PhoneCalmMenu(thread: t) }
+                    }
+                }
+            }
+        case .waiting:
+            let groups = calm.waitingGroups(pool: model.inbox + model.setAsideThreads + model.sentThreads)
+            if groups.isEmpty {
+                Section {
+                    Text("Not waiting on any replies. Tap the hourglass in Compose or choose “Wait for Reply” on a conversation to track it here.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            ForEach(groups, id: \.title) { g in
+                Section(g.title) {
+                    ForEach(g.items, id: \.thread.id) { item in
+                        NavigationLink(value: item.thread) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                PhoneThreadRow(thread: item.thread)
+                                HStack(spacing: 6) {
+                                    if let r = item.info.repliedAt {
+                                        Label("Replied \(r.formatted(.relative(presentation: .named)))", systemImage: "checkmark.bubble.fill")
+                                            .font(.caption2).foregroundStyle(.green)
+                                    } else {
+                                        Label("Waiting \(item.info.daysWaiting == 0 ? "today" : "\(item.info.daysWaiting)d")", systemImage: "hourglass")
+                                            .font(.caption2).foregroundStyle(item.info.isOverdue ? .orange : .secondary)
+                                    }
+                                }
+                                .padding(.leading, 19)
+                            }
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button("Stop Waiting", role: .destructive) { calm.stopWaiting(item.thread.id) }
+                        }
+                    }
                 }
             }
         case .screener:
@@ -404,6 +479,7 @@ struct PhoneThreadRow: View {
                 if !thread.snippet.isEmpty {
                     Text(thread.snippet).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                 }
+                PhoneSpamChip(thread: thread)
             }
         }
         .padding(.vertical, 3)
@@ -442,17 +518,35 @@ struct PhoneUndoBar: View {
     }
 }
 
-/// At the top of the Inbox when the 7 days are nearly up.
+/// Compact, dismissible renewal notice when the 7-day free-team install is nearly up.
 struct PhoneRenewBanner: View {
+    @State private var showHow = false
+
     var body: some View {
-        Label {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(PhoneExpiry.soonTitle).font(.subheadline.weight(.semibold))
-                Text("Plug your iPhone into your Mac, open the project in Xcode, choose your iPhone and press Run. About a minute.")
-                    .font(.caption).foregroundStyle(.secondary)
+        HStack(spacing: 8) {
+            Image(systemName: "clock.badge.exclamationmark")
+                .foregroundStyle(PhoneExpiry.isFinalHours ? .red : .orange)
+            Text(PhoneExpiry.soonTitle)
+                .font(.subheadline.weight(.medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            Spacer(minLength: 4)
+            Button("How") { showHow = true }
+                .font(.caption.weight(.medium))
+                .buttonStyle(.borderless)
+            Button {
+                withAnimation { PhoneExpiryBannerState.shared.dismiss() }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
             }
-        } icon: {
-            Image(systemName: "clock.badge.exclamationmark").foregroundStyle(.orange)
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Dismiss renewal notice")
+        }
+        .alert("Renewing Pilot Mail", isPresented: $showHow) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Plug your iPhone into your Mac, open the project in Xcode, choose your iPhone and press Run. Your accounts and settings stay.")
         }
     }
 }

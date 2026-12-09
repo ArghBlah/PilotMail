@@ -113,7 +113,7 @@ final class SenderRules {
         allowed.removeAll { $0 == e }
         if !blocked.contains(e) { blocked.append(e) }
         sweepInbox(model)
-        Task { await syncFilters(model) }
+        Task { @MainActor in await syncFilters(model) }
         return true
     }
 
@@ -198,8 +198,9 @@ final class SenderRules {
     private func wantedFilters(spamOK: Bool) -> [String: GmailFilter] {
         var out: [String: GmailFilter] = [:]
         for e in blocked {
-            // Allowed addresses inside a blocked domain are left out of that domain's filter.
-            let except = allowed.filter { $0 != e && Self.matches($0.hasPrefix("@") ? "x" + $0 : $0, e) }
+            // Allowed addresses (not domains) inside a blocked domain are left out of that domain's filter.
+            // Only check non-domain allowed entries (addresses) against the blocked entry.
+            let except = allowed.filter { !$0.hasPrefix("@") && Self.matches($0, e) }
             let action = spamOK ? GmailFilter.Action(addLabelIds: ["SPAM"], removeLabelIds: ["INBOX"])
                                 : GmailFilter.Action(addLabelIds: nil, removeLabelIds: ["INBOX", "UNREAD"])
             let negated = except.isEmpty ? nil : "from:(\(except.joined(separator: " OR ")))"
@@ -418,6 +419,628 @@ struct SenderRulesSettings: View {
             Text(entry.hasPrefix("@") ? "Everyone at \(entry.dropFirst())" : entry)
             Spacer()
             Button("Remove", action: remove).controlSize(.small)
+        }
+    }
+}
+
+// MARK: - Visual Rule Builder (7.9)
+
+/// A condition in a visual rule.
+enum RuleConditionType: String, CaseIterable, Identifiable, Sendable, Codable {
+    case from = "From"
+    case to = "To"
+    case subject = "Subject"
+    case body = "Body contains"
+    case hasAttachment = "Has attachment"
+    case isUnread = "Is unread"
+    case isImportant = "Is important"
+    case mailingList = "Mailing list"
+    case size = "Size"
+    case dateReceived = "Date received"
+
+    var id: String { rawValue }
+
+    var systemImage: String {
+        switch self {
+        case .from: return "person.fill"
+        case .to: return "arrow.right.circle.fill"
+        case .subject: return "text.bubble.fill"
+        case .body: return "doc.text.fill"
+        case .hasAttachment: return "paperclip"
+        case .isUnread: return "envelope.badge.fill"
+        case .isImportant: return "flag.fill"
+        case .mailingList: return "list.bullet"
+        case .size: return "doc.on.doc.fill"
+        case .dateReceived: return "calendar"
+        }
+    }
+
+    var supportsText: Bool {
+        switch self {
+        case .from, .to, .subject, .body, .mailingList: return true
+        case .hasAttachment, .isUnread, .isImportant, .size, .dateReceived: return false
+        }
+    }
+
+    var supportsDomain: Bool { self == .from || self == .to }
+}
+
+/// An action in a visual rule.
+enum RuleActionType: String, CaseIterable, Identifiable, Sendable, Codable {
+    case block = "Block (send to Spam)"
+    case allow = "Always allow"
+    case label = "Add label"
+    case moveToFolder = "Move to folder"
+    case markRead = "Mark as read"
+    case markImportant = "Mark important"
+    case archive = "Archive"
+    case delete = "Delete"
+    case forward = "Forward to"
+    case notify = "Notify"
+
+    var id: String { rawValue }
+
+    var systemImage: String {
+        switch self {
+        case .block: return "hand.raised.fill"
+        case .allow: return "checkmark.shield.fill"
+        case .label: return "tag.fill"
+        case .moveToFolder: return "folder.fill"
+        case .markRead: return "envelope.open.fill"
+        case .markImportant: return "flag.fill"
+        case .archive: return "archivebox.fill"
+        case .delete: return "trash.fill"
+        case .forward: return "arrow.right.circle.fill"
+        case .notify: return "bell.fill"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .block: return .red
+        case .allow: return .green
+        case .label: return .blue
+        case .moveToFolder: return .purple
+        case .markRead: return .gray
+        case .markImportant: return .orange
+        case .archive: return .brown
+        case .delete: return .red
+        case .forward: return .cyan
+        case .notify: return .yellow
+        }
+    }
+}
+
+/// Logical operator for combining conditions.
+enum RuleLogic: String, CaseIterable, Identifiable, Sendable, Codable {
+    case and = "AND"
+    case or = "OR"
+
+    var id: String { rawValue }
+}
+
+/// A single condition in a rule.
+struct VisualRuleCondition: Identifiable, Hashable, Sendable, Codable {
+    let id: UUID
+    var type: RuleConditionType
+    var text: String
+    var negate: Bool
+
+    init(id: UUID = UUID(), type: RuleConditionType, text: String = "", negate: Bool = false) {
+        self.id = id
+        self.type = type
+        self.text = text
+        self.negate = negate
+    }
+}
+
+/// A single action in a rule.
+struct VisualRuleAction: Identifiable, Hashable, Sendable, Codable {
+    let id: UUID
+    var type: RuleActionType
+    var text: String
+
+    init(id: UUID = UUID(), type: RuleActionType, text: String = "") {
+        self.id = id
+        self.type = type
+        self.text = text
+    }
+}
+
+/// A complete visual rule.
+struct VisualRule: Identifiable, Hashable, Sendable, Codable {
+    let id: UUID
+    var name: String
+    var conditions: [VisualRuleCondition]
+    var logic: RuleLogic
+    var actions: [VisualRuleAction]
+    var applyToSenderRules: Bool
+    var applyToScreener: Bool
+
+    init(id: UUID = UUID(),
+         name: String = "New Rule",
+         conditions: [VisualRuleCondition] = [],
+         logic: RuleLogic = .and,
+         actions: [VisualRuleAction] = [],
+         applyToSenderRules: Bool = true,
+         applyToScreener: Bool = false) {
+        self.id = id
+        self.name = name
+        self.conditions = conditions
+        self.logic = logic
+        self.actions = actions
+        self.applyToSenderRules = applyToSenderRules
+        self.applyToScreener = applyToScreener
+    }
+}
+
+/// Settings for the Visual Rule Builder.
+@MainActor
+@Observable
+final class VisualRuleBuilderStore: Sendable {
+    static let shared = VisualRuleBuilderStore()
+    private static let key = "visualRules"
+
+    var rules: [VisualRule] = [] {
+        didSet { save() }
+    }
+
+    private init() {
+        // Load rules after initialization to avoid recursion
+        self.rules = Self.load()
+    }
+
+    private static func load() -> [VisualRule] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let list = try? JSONDecoder().decode([VisualRule].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(rules) {
+            UserDefaults.standard.set(data, forKey: Self.key)
+        }
+    }
+
+    func add(_ rule: VisualRule) {
+        rules.append(rule)
+    }
+
+    func remove(_ rule: VisualRule) {
+        rules.removeAll { $0.id == rule.id }
+    }
+
+    func move(fromOffsets: IndexSet, toOffset: Int) {
+        rules.move(fromOffsets: fromOffsets, toOffset: toOffset)
+    }
+}
+
+/// Visual Rule Builder Settings View.
+struct VisualRuleBuilderSettings: View {
+    @Environment(AppModel.self) private var model
+    @State private var store = VisualRuleBuilderStore.shared
+    @State private var selectedRuleID: UUID?
+    @State private var editingRule: VisualRule?
+    @State private var showEditor = false
+
+    private var selectedRule: VisualRule? {
+        store.rules.first { $0.id == selectedRuleID }
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(alignment: .top, spacing: 16) {
+                    // Left panel: Rule list
+                    VStack(alignment: .leading, spacing: 12) {
+                        List(selection: $selectedRuleID) {
+                            ForEach(store.rules) { rule in
+                                HStack {
+                                    Image(systemName: rule.applyToSenderRules ? "hand.raised.fill" : "person.crop.circle.badge.checkmark")
+                                        .foregroundStyle(rule.applyToSenderRules ? .red : .orange)
+                                    VStack(alignment: .leading) {
+                                        Text(rule.name.isEmpty ? "Unnamed Rule" : rule.name)
+                                        Text(summary(for: rule))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .tag(rule.id)
+                            }
+                            .onMove { store.move(fromOffsets: $0, toOffset: $1) }
+                        }
+                        .frame(minWidth: 280, maxWidth: 280, minHeight: 300, maxHeight: 300, alignment: .top)
+
+                        HStack {
+                            Button {
+                                var r = VisualRule(name: "New Rule \(store.rules.count + 1)")
+                                store.add(r)
+                                selectedRuleID = r.id
+                                editingRule = r
+                                showEditor = true
+                            } label: { Image(systemName: "plus") }
+                            Button {
+                                if let id = selectedRuleID,
+                                   let rule = store.rules.first(where: { $0.id == id }) {
+                                    store.remove(rule)
+                                    selectedRuleID = nil
+                                }
+                            } label: { Image(systemName: "minus") }
+                                .disabled(selectedRuleID == nil)
+                            Button {
+                                if let rule = selectedRule {
+                                    editingRule = rule
+                                    showEditor = true
+                                }
+                            } label: { Image(systemName: "pencil") }
+                                .disabled(selectedRule == nil)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .frame(width: 280)
+
+                    // Right panel: Preview
+                    Group {
+                        if let rule = selectedRule {
+                            RulePreviewView(rule: rule)
+                        } else {
+                            ContentUnavailableView("Select a rule", systemImage: "slider.horizontal.3", description: Text("Create or select a rule to see its preview"))
+                        }
+                    }
+                    .frame(minWidth: 300, maxWidth: .infinity, minHeight: 300)
+                }
+            } header: {
+                Text("Rules")
+            } footer: {
+                Text("Drag to reorder. Rules are evaluated top to bottom. Each rule can apply to Blocked/Allowed senders, the Screener, or both.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Apply rules now") {
+                Button("Apply All Rules to Inbox") {
+                    applyAllRules(model)
+                }
+                .disabled(store.rules.isEmpty)
+            }
+        }
+        .formStyle(.grouped)
+        .sheet(isPresented: $showEditor) {
+            if let rule = editingRule {
+                RuleEditorView(rule: rule, store: store)
+            }
+        }
+    }
+
+    private func summary(for rule: VisualRule) -> String {
+        var parts: [String] = []
+        if !rule.conditions.isEmpty {
+            let cond = rule.conditions.map { $0.type.rawValue }.joined(separator: " \(rule.logic.rawValue) ")
+            parts.append("If \(cond)")
+        }
+        if !rule.actions.isEmpty {
+            let act = rule.actions.map { $0.type.rawValue }.joined(separator: ", ")
+            parts.append("→ \(act)")
+        }
+        var targets: [String] = []
+        if rule.applyToSenderRules { targets.append("Blocked/Allowed") }
+        if rule.applyToScreener { targets.append("Screener") }
+        if !targets.isEmpty { parts.append("[\(targets.joined(separator: ", "))]") }
+        return parts.joined(separator: " ")
+    }
+
+    private func applyAllRules(_ model: AppModel) {
+        for rule in store.rules {
+            applyRule(rule, model: model)
+        }
+    }
+
+    private func applyRule(_ rule: VisualRule, model: AppModel) {
+        let senderRules = SenderRules.shared
+        let screener = Screener.shared
+
+        for thread in model.inboxThreads {
+            guard matches(thread, rule: rule) else { continue }
+
+            if rule.applyToSenderRules {
+                for action in rule.actions {
+                    switch action.type {
+                    case .block:
+                        let entry = extractAddress(from: thread) ?? thread.fromAddress
+                        if !entry.isEmpty { senderRules.block(entry, model: model) }
+                    case .allow:
+                        let entry = extractAddress(from: thread) ?? thread.fromAddress
+                        if !entry.isEmpty { senderRules.allow(entry, model: model) }
+                    default:
+                        break // Other actions not yet supported for SenderRules
+                    }
+                }
+            }
+
+            if rule.applyToScreener {
+                for action in rule.actions {
+                    switch action.type {
+                    case .block:
+                        let entry = extractAddress(from: thread) ?? thread.fromAddress
+                        if !entry.isEmpty { screener.keepOut(entry, model: model) }
+                    case .allow:
+                        let entry = extractAddress(from: thread) ?? thread.fromAddress
+                        if !entry.isEmpty { screener.admit(entry) }
+                    default:
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private func matches(_ thread: MailThread, rule: VisualRule) -> Bool {
+        guard !rule.conditions.isEmpty else { return true }
+
+        let results = rule.conditions.map { conditionMatches(thread, condition: $0) }
+        return rule.logic == .and ? results.allSatisfy { $0 } : results.contains { $0 }
+    }
+
+    private func conditionMatches(_ thread: MailThread, condition: VisualRuleCondition) -> Bool {
+        let negate = condition.negate
+        let text = condition.text.lowercased()
+
+        let result: Bool
+        switch condition.type {
+        case .from:
+            result = thread.fromAddress.lowercased().contains(text) || thread.from.lowercased().contains(text)
+        case .to:
+            // Would need recipient info
+            result = false
+        case .subject:
+            result = thread.subject.lowercased().contains(text)
+        case .body:
+            // Would need message body
+            result = false
+        case .hasAttachment:
+            // Check if any label indicates attachment (Gmail doesn't expose this directly in thread list)
+            result = thread.snippet.lowercased().contains("attachment") || thread.snippet.lowercased().contains("attached")
+        case .isUnread:
+            result = thread.unread
+        case .isImportant:
+            result = thread.labelIDs.contains("IMPORTANT") || thread.labelIDs.contains("STARRED")
+        case .mailingList:
+            result = thread.fromAddress.lowercased().contains(text) || thread.unsubscribe.isEmpty == false
+        case .size:
+            result = false
+        case .dateReceived:
+            result = false
+        }
+
+        return negate ? !result : result
+    }
+
+    private func extractAddress(from thread: MailThread) -> String? {
+        let address = MIME.address(thread.from)
+        return SenderRules.normalize(address)
+    }
+}
+
+/// Preview of a rule.
+struct RulePreviewView: View {
+    let rule: VisualRule
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(rule.name.isEmpty ? "Unnamed Rule" : rule.name)
+                .font(.headline)
+
+            Divider()
+
+            if !rule.conditions.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Conditions (\(rule.logic.rawValue))")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ForEach(rule.conditions) { c in
+                        HStack(spacing: 6) {
+                            Image(systemName: c.type.systemImage).foregroundStyle(.secondary)
+                            Text(c.type.rawValue)
+                            if c.negate { Text("NOT").font(.caption).foregroundStyle(.orange) }
+                            if !c.text.isEmpty { Text(c.text).font(.body.monospaced()).foregroundStyle(.primary) }
+                        }
+                        .padding(.leading, 8)
+                    }
+                }
+            }
+
+            if !rule.actions.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Actions")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ForEach(rule.actions) { a in
+                        HStack(spacing: 6) {
+                            Image(systemName: a.type.systemImage).foregroundStyle(a.type.tint)
+                            Text(a.type.rawValue)
+                            if !a.text.isEmpty { Text(a.text).font(.body.monospaced()).foregroundStyle(.secondary) }
+                        }
+                        .padding(.leading, 8)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Applies to")
+                    .font(.caption).foregroundStyle(.secondary)
+                if rule.applyToSenderRules {
+                    Label("Blocked & Allowed", systemImage: "hand.raised.fill").foregroundStyle(.red)
+                }
+                if rule.applyToScreener {
+                    Label("Screener", systemImage: "person.crop.circle.badge.checkmark").foregroundStyle(.orange)
+                }
+                if !rule.applyToSenderRules && !rule.applyToScreener {
+                    Text("None selected").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// Editor for a visual rule.
+struct RuleEditorView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var rule: VisualRule
+    let store: VisualRuleBuilderStore
+    @State private var newConditionType: RuleConditionType = .from
+    @State private var newActionType: RuleActionType = .block
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Rule Name") {
+                    TextField("Rule name", text: $rule.name)
+                }
+
+                Section("Conditions") {
+                    if rule.conditions.isEmpty {
+                        Text("No conditions yet — matches all messages")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(rule.conditions) { condition in
+                            ConditionRow(condition: binding(for: condition))
+                        }
+                        .onDelete { rule.conditions.remove(atOffsets: $0) }
+                        .onMove { rule.conditions.move(fromOffsets: $0, toOffset: $1) }
+                    }
+
+                    HStack {
+                        Picker("Add condition", selection: $newConditionType) {
+                            ForEach(RuleConditionType.allCases) { t in
+                                Label(t.rawValue, systemImage: t.systemImage).tag(t)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 200)
+                        Button("Add") {
+                            rule.conditions.append(VisualRuleCondition(type: newConditionType))
+                        }
+                    }
+                }
+
+                if rule.conditions.count > 1 {
+                    Picker("Logic", selection: $rule.logic) {
+                        ForEach(RuleLogic.allCases) { l in Text(l.rawValue).tag(l) }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Section("Actions") {
+                    if rule.actions.isEmpty {
+                        Text("No actions yet")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(rule.actions) { action in
+                            ActionRow(action: binding(for: action))
+                        }
+                        .onDelete { rule.actions.remove(atOffsets: $0) }
+                        .onMove { rule.actions.move(fromOffsets: $0, toOffset: $1) }
+                    }
+
+                    HStack {
+                        Picker("Add action", selection: $newActionType) {
+                            ForEach(RuleActionType.allCases) { t in
+                                Label(t.rawValue, systemImage: t.systemImage).tag(t)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 220)
+                        Button("Add") {
+                            rule.actions.append(VisualRuleAction(type: newActionType))
+                        }
+                    }
+                }
+
+                Section("Applies to") {
+                    Toggle("Blocked & Allowed (SenderRules)", isOn: $rule.applyToSenderRules)
+                    Toggle("Screener (First-time senders)", isOn: $rule.applyToScreener)
+                }
+            }
+            .navigationTitle(rule.name.isEmpty ? "New Rule" : rule.name)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        if let i = store.rules.firstIndex(where: { $0.id == rule.id }) {
+                            store.rules[i] = rule
+                        }
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .frame(width: 600, height: 700)
+    }
+
+    private func binding(for condition: VisualRuleCondition) -> Binding<VisualRuleCondition> {
+        Binding(
+            get: { rule.conditions.first { $0.id == condition.id } ?? condition },
+            set: { if let i = rule.conditions.firstIndex(where: { $0.id == condition.id }) { rule.conditions[i] = $0 } }
+        )
+    }
+
+    private func binding(for action: VisualRuleAction) -> Binding<VisualRuleAction> {
+        Binding(
+            get: { rule.actions.first { $0.id == action.id } ?? action },
+            set: { if let i = rule.actions.firstIndex(where: { $0.id == action.id }) { rule.actions[i] = $0 } }
+        )
+    }
+}
+
+/// A condition row in the editor.
+struct ConditionRow: View {
+    @Binding var condition: VisualRuleCondition
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: condition.type.systemImage).foregroundStyle(.secondary).frame(width: 20)
+            Picker("", selection: $condition.type) {
+                ForEach(RuleConditionType.allCases) { t in Text(t.rawValue).tag(t) }
+            }
+            .labelsHidden()
+            .frame(width: 130)
+
+            if condition.type.supportsText {
+                TextField("e.g. @example.com", text: $condition.text)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 200)
+            } else {
+                Text("—").foregroundStyle(.secondary).frame(width: 200, alignment: .leading)
+            }
+
+            Toggle("Not", isOn: $condition.negate).labelsHidden()
+        }
+    }
+}
+
+/// An action row in the editor.
+struct ActionRow: View {
+    @Binding var action: VisualRuleAction
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: action.type.systemImage).foregroundStyle(action.type.tint).frame(width: 20)
+            Picker("", selection: $action.type) {
+                ForEach(RuleActionType.allCases) { t in Text(t.rawValue).tag(t) }
+            }
+            .labelsHidden()
+            .frame(width: 200)
+
+            if action.type == .label || action.type == .moveToFolder || action.type == .forward {
+                TextField("Label/Folder/Address", text: $action.text)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 200)
+            } else {
+                Text("—").foregroundStyle(.secondary).frame(width: 200, alignment: .leading)
+            }
         }
     }
 }

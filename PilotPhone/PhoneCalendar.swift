@@ -107,6 +107,31 @@ final class PhoneCalendarStore {
         return nil
     }
 
+    /// Adds a new Google Calendar event with guests (sends invitations via Google).
+    func saveWithGuests(_ body: EventBody, guests: [String], calendar: PhoneCalendarChoice, model: PhoneModel) async -> String? {
+        guard let client = model.clients[calendar.account] else {
+            return "That account needs to sign in again (Settings → Accounts)."
+        }
+        let payload = GuestEventBody(
+            summary: body.summary,
+            description: body.description,
+            location: body.location,
+            start: body.start,
+            end: body.end,
+            recurrence: body.recurrence,
+            attendees: guests.map { GoogleGuest(email: $0, responseStatus: "needsAction") }
+        )
+        let enc = calendar.entry.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "@#/"))) ?? calendar.entry.id
+        do {
+            _ = try await client.send("POST", "https://www.googleapis.com/calendar/v3/calendars/\(enc)/events?sendUpdates=all",
+                                      body: payload, returning: GoogleInvite.self)
+        } catch {
+            return "Google didn't take the event: \(error.localizedDescription)"
+        }
+        await reloadAfterChange(model)
+        return nil
+    }
+
     func delete(_ e: CalEvent, model: PhoneModel) async -> String? {
         guard let client = model.clients[e.account] else { return "That account needs to sign in again (Settings → Accounts)." }
         do {
@@ -290,6 +315,7 @@ struct PhoneEventEdit: Identifiable {
     let id = UUID()
     let event: CalEvent?        // nil = new
     let day: Date
+    var prefill: EventPrefill? = nil
 }
 
 struct PhoneEventEditor: View {
@@ -304,6 +330,7 @@ struct PhoneEventEditor: View {
     @State private var location = ""
     @State private var notes = ""
     @State private var calendarID = ""
+    @State private var inviteGuests = false
     @State private var working = false
     @State private var error: String?
     @State private var confirmDelete = false
@@ -335,12 +362,26 @@ struct PhoneEventEditor: View {
                 .disabled(!editable)
 
                 if isNew {
+                    if let pre = edit.prefill, !pre.guests.isEmpty {
+                        Section {
+                            Toggle("Invite \(pre.guests.count == 1 ? pre.guestNames[0] : "\(pre.guests.count) people from this email")", isOn: $inviteGuests)
+                        } footer: {
+                            Text("Google Calendar sends invitations to: \(pre.guestNames.prefix(5).joined(separator: ", "))\(pre.guestNames.count > 5 ? "…" : "").")
+                        }
+                    }
                     Section("Calendar") {
-                        Picker("Add to", selection: $calendarID) {
-                            ForEach(store.calendars) { c in
-                                Text(store.calendars.count > 1 && Set(store.calendars.map(\.account)).count > 1
-                                     ? "\(c.entry.name) · \(c.account)" : c.entry.name)
-                                    .tag(c.id)
+                        if store.calendars.isEmpty {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("Loading calendars…").font(.footnote).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Picker("Add to", selection: $calendarID) {
+                                ForEach(store.calendars) { c in
+                                    Text(store.calendars.count > 1 && Set(store.calendars.map(\.account)).count > 1
+                                         ? "\(c.entry.name) · \(c.account)" : c.entry.name)
+                                        .tag(c.id)
+                                }
                             }
                         }
                     }
@@ -391,6 +432,14 @@ struct PhoneEventEditor: View {
                 Text((edit.event?.attendeeCount ?? 0) > 0 ? "Google may let the other people invited know." : "It's taken off your Google calendar.")
             }
             .onAppear(perform: fill)
+            .task {
+                if isNew && store.calendars.isEmpty {
+                    await store.load(edit.day, model: model)
+                    if calendarID.isEmpty {
+                        calendarID = store.calendars.contains { $0.id == lastCalendar } ? lastCalendar : (store.calendars.first?.id ?? "")
+                    }
+                }
+            }
         }
     }
 
@@ -414,6 +463,14 @@ struct PhoneEventEditor: View {
             end = e.allDay ? max(e.start, cal.date(byAdding: .day, value: -1, to: e.end) ?? e.end) : e.end
             location = e.location
             notes = e.notes
+        } else if let pre = edit.prefill {
+            title = pre.title
+            allDay = pre.allDay
+            start = pre.start
+            end = max(pre.start, pre.end)
+            location = pre.location
+            notes = pre.notes
+            calendarID = store.calendars.contains { $0.id == lastCalendar } ? lastCalendar : (store.calendars.first?.id ?? "")
         } else {
             // The next whole hour on the chosen day (or 9 a.m., for another day), for an hour.
             let base: Date
@@ -435,7 +492,13 @@ struct PhoneEventEditor: View {
         let body = CalendarAPI.body(title: title.trimmingCharacters(in: .whitespaces), start: start, end: max(start, end),
                                     allDay: allDay, location: location, notes: notes)
         if isNew { lastCalendar = calendarID }
-        if let e = await store.save(body, calendar: chosen, existing: edit.event, model: model) {
+        let err: String?
+        if isNew, inviteGuests, let pre = edit.prefill, !pre.guests.isEmpty, let chosen {
+            err = await store.saveWithGuests(body, guests: pre.guests, calendar: chosen, model: model)
+        } else {
+            err = await store.save(body, calendar: chosen, existing: edit.event, model: model)
+        }
+        if let e = err {
             error = e
             working = false
         } else {

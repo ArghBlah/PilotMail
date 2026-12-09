@@ -163,6 +163,7 @@ final class AppModel {
         // 1. Right away: the inbox and calendar exactly as you last saw them (saved on this Mac).
         showLaunchSnapshot()
         Outgoing.shared.start(model: self)
+        SnoozeManager.shared.start(model: self)
         // 2. Fresh inboxes and calendars, every account at once (see refresh).
         Task { await refresh() }
         // 3. Housekeeping that can wait until you're settled in.
@@ -522,6 +523,7 @@ final class AppModel {
             // (5.0) Blocked senders' mail goes to Spam instead of showing up.
             let fresh = Screener.shared.screen(            // (7.5) kept-out first-time senders to the archive
                 MuteStore.shared.screen(SenderRules.shared.screen(loaded, model: self), model: self), model: self)   // (5.3) and muted ones to Deleted Items
+                .filter { !SnoozeManager.shared.isSnoozed($0.id, groupKey: groupKey(for: $0.id)) }
             SpamFilter.shared.review(fresh)                      // (5.1) "Probably spam" badges
             // A conversation with new messages: its saved copy in memory is out of date.
             let old = Dictionary(inboxThreads.filter { $0.account == email }.map { ($0.id, $0.messageCount) },

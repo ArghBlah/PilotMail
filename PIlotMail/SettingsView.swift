@@ -1,4 +1,5 @@
 import SwiftUI
+import Contacts
 
 // MARK: - Settings window (⌘,)
 //
@@ -17,13 +18,14 @@ enum SettingsPages {
     static let all: [(group: String, pages: [SettingsPage])] = [
         ("Mail", [
             SettingsPage(id: "accounts", title: "Accounts", icon: "person.crop.circle", parts: ["Accounts"]),
+            SettingsPage(id: "contacts", title: "Contacts", icon: "person.2", parts: ["Contacts"]),
             SettingsPage(id: "inbox", title: "Inbox", icon: "tray", parts: ["Calm Mail", "Swipes"]),
             SettingsPage(id: "writing", title: "Writing", icon: "square.and.pencil", parts: ["Compose", "Templates"]),     // (7.8)
-            SettingsPage(id: "safety", title: "Safety & Privacy", icon: "hand.raised", parts: ["Privacy", "Blocked & Allowed"]),
+            SettingsPage(id: "safety", title: "Safety & Privacy", icon: "hand.raised", parts: ["Privacy", "Blocked & Allowed", "Visual Rules"]),
             SettingsPage(id: "keyboard", title: "Keyboard", icon: "keyboard", parts: ["Keyboard"])          // (7.9)
         ]),
         ("Your time", [
-            SettingsPage(id: "day", title: "Your Day", icon: "sun.horizon", parts: ["Day", "Focus", "Quiet Times", "Weekly Review"]),     // (8.1)
+            SettingsPage(id: "day", title: "Your Day", icon: "sun.horizon", parts: ["Day", "Focus", "Quiet Times", "Notifications", "Weekly Review"]),     // (8.1)
             SettingsPage(id: "calendar", title: "Calendar & Travel", icon: "calendar", parts: ["Calendars", "Travel"]),
             SettingsPage(id: "todos", title: "To-dos & Capture", icon: "checklist", parts: ["Capture", "Tags", "Projects"])
         ]),
@@ -95,6 +97,7 @@ private struct SettingsDetail: View {
     @ViewBuilder private func content(_ part: String) -> some View {
         switch part {
         case "Accounts": AccountsSettings()
+        case "Contacts": ContactManagerSettings()
         case "Calm Mail": CalmMailSettings()
         case "Swipes": SwipeSettingsView()
         case "Compose": ComposeSettings()
@@ -106,9 +109,11 @@ private struct SettingsDetail: View {
         case "Problems": ProblemsSettings()                      // (8.1)
         case "Privacy": PrivacySettings()
         case "Blocked & Allowed": SenderRulesSettings()
+        case "Visual Rules": VisualRuleBuilderSettings()
         case "Day": DaySettings()
         case "Focus": FocusSettings()
         case "Quiet Times": QuietTimesSettings()                 // (7.3)
+        case "Notifications": NotificationSettings()
         case "Calendars": ScrollView { CalendarToggles().padding().frame(maxWidth: .infinity, alignment: .leading) }
         case "Travel": TravelSettings()                          // (6.2)
         case "Capture": CaptureSettings()
@@ -298,6 +303,41 @@ struct ColorMenu: View {
                 .labelsHidden()
                 .frame(width: 28)
         }
+    }
+}
+
+// MARK: - Notifications settings
+
+struct NotificationSettings: View {
+    @AppStorage("notificationBatching") private var batching = false
+    @AppStorage("notificationBatchInterval") private var interval = 300.0  // 5 minutes default
+    @AppStorage("notificationBatchMaxSummary") private var maxSummary = 3
+
+    var body: some View {
+        Form {
+            Section("Notification batching") {
+                Toggle("Batch non-urgent notifications", isOn: $batching)
+                    .help("When on, quiet and normal notifications are grouped together and delivered as summaries instead of individually. Urgent notifications (reminders, due now, time to leave) always come through immediately.")
+
+                if batching {
+                    Stepper("Batch interval: \(Int(interval / 60)) min", value: $interval, in: 60...3600, step: 60)
+                        .help("How long to collect notifications before sending a summary. Longer = fewer interruptions.")
+                    Stepper("Max per summary: \(maxSummary)", value: $maxSummary, in: 1...10)
+                        .help("Maximum number of notifications to include in one summary. If reached, the summary is sent immediately.")
+                }
+
+                Text("Notification batching helps reduce interruption, which can be especially helpful for ADHD/autism. Urgent notifications (to-do reminders, calendar alerts, time to leave) always come through immediately regardless of this setting.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("System settings") {
+                Link("Open System Settings → Notifications → Pilot Mail", destination: URL(string: "x-apple.systempreferences:com.apple.preference.notifications")!)
+                    .help("Use macOS system settings to control whether notifications show as banners, play sounds, appear in Notification Center, and whether they can break through Focus modes.")
+                Text("Pilot Mail respects all system notification settings. Use the system settings to choose banner style, sounds, badges, and Focus mode behavior for each notification type.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
     }
 }
 

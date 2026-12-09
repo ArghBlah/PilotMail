@@ -27,11 +27,13 @@ struct StoredSettingRecord: Codable, Equatable {
 
 /// The tabs above the Inbox.
 enum PhoneMailTab: String, CaseIterable, Identifiable {
-    case inbox, screener, newsletters, receipts
+    case inbox, setAside, waiting, screener, newsletters, receipts
     var id: String { rawValue }
     var title: String {
         switch self {
         case .inbox: return "Inbox"
+        case .setAside: return "Set Aside"
+        case .waiting: return "Waiting On"
         case .screener: return "Screener"
         case .newsletters: return "Newsletters"
         case .receipts: return "Receipts"
@@ -40,11 +42,32 @@ enum PhoneMailTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .inbox: return "tray"
+        case .setAside: return "rectangle.stack"
+        case .waiting: return "hourglass"
         case .screener: return "person.crop.circle.badge.questionmark"
         case .newsletters: return "newspaper"
         case .receipts: return "bag"
         }
     }
+}
+
+/// A conversation you're waiting for a reply on (iPhone Waiting On tab).
+struct PhoneWaitInfo: Codable, Equatable {
+    let since: Date
+    var days: Int
+    var title: String
+    var repliedAt: Date? = nil
+    var repliedBy: String? = nil
+
+    var daysWaiting: Int { max(0, Calendar.current.dateComponents([.day], from: since, to: Date()).day ?? 0) }
+    var isOverdue: Bool { repliedAt == nil && daysWaiting >= days }
+}
+
+private struct PhonePendingTrack: Codable, Equatable {
+    let account: String
+    let subject: String
+    let at: Date
+    let days: Int
 }
 
 /// A group of conversations on a tab: one sender (Newsletters, Screener) or one month (Receipts).
@@ -74,6 +97,28 @@ final class PhoneCalm {
     }
     /// People you've written to (from Sent), so the Screener doesn't stop them.
     private(set) var wroteTo: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "phoneWroteTo") ?? [])
+    /// Conversations you're waiting for a reply on.
+    private(set) var waiting: [String: PhoneWaitInfo] = {
+        guard let data = UserDefaults.standard.data(forKey: "phoneWaitingOn"),
+              let map = try? JSONDecoder().decode([String: PhoneWaitInfo].self, from: data) else { return [:] }
+        return map
+    }() {
+        didSet {
+            if let data = try? JSONEncoder().encode(waiting) { UserDefaults.standard.set(data, forKey: "phoneWaitingOn") }
+        }
+    }
+    var waitingDays: Int = max(1, UserDefaults.standard.integer(forKey: "phoneWaitingDays") == 0 ? 3 : UserDefaults.standard.integer(forKey: "phoneWaitingDays")) {
+        didSet { UserDefaults.standard.set(waitingDays, forKey: "phoneWaitingDays") }
+    }
+    @ObservationIgnored private var pendingTracks: [PhonePendingTrack] = {
+        guard let data = UserDefaults.standard.data(forKey: "phonePendingTracks"),
+              let list = try? JSONDecoder().decode([PhonePendingTrack].self, from: data) else { return [] }
+        return list
+    }() {
+        didSet {
+            if let data = try? JSONEncoder().encode(pendingTracks) { UserDefaults.standard.set(data, forKey: "phonePendingTracks") }
+        }
+    }
     @ObservationIgnored private var sentChecked: [String: Date] =
         (UserDefaults.standard.dictionary(forKey: "phoneSentChecked") as? [String: Date]) ?? [:]
     @ObservationIgnored private var checkingSent = false
@@ -180,6 +225,99 @@ final class PhoneCalm {
         case .i(let n): return n != 0
         default: return fallback
         }
+    }
+
+    // MARK: Waiting On
+
+    func isTracking(_ threadID: String) -> Bool { waiting[threadID] != nil }
+
+    func waitInfo(for threadID: String) -> PhoneWaitInfo? { waiting[threadID] }
+
+    func isAwaitedReply(_ t: MailThread) -> Bool {
+        guard let w = waiting[t.id] else { return false }
+        return !t.lastFromMe && t.date > w.since
+    }
+
+    func track(_ t: MailThread, days: Int? = nil) {
+        let since = t.lastFromMe ? t.date : Date()
+        waiting[t.id] = PhoneWaitInfo(since: since, days: days ?? waitingDays, title: t.subject)
+    }
+
+    func stopWaiting(_ id: String) {
+        waiting[id] = nil
+    }
+
+    func trackAfterSending(account: String, subject: String, threadKey: String?) {
+        if let key = threadKey {
+            waiting[key] = PhoneWaitInfo(since: Date(), days: waitingDays, title: subject)
+        } else {
+            pendingTracks.append(PhonePendingTrack(account: account, subject: subject, at: Date(), days: waitingDays))
+        }
+    }
+
+    /// Updates Waiting On status from fresh inbox, set-aside, and sent conversations.
+    func checkWaiting(inbox: [MailThread], setAside: [MailThread], sent: [MailThread]) {
+        let pool = inbox + setAside + sent
+        if !pendingTracks.isEmpty {
+            var left: [PhonePendingTrack] = []
+            for p in pendingTracks {
+                if let t = sent.first(where: { $0.account == p.account && $0.subject == p.subject && $0.date >= p.at.addingTimeInterval(-120) }) {
+                    waiting[t.id] = PhoneWaitInfo(since: t.date, days: p.days, title: p.subject)
+                } else if Date().timeIntervalSince(p.at) < 3 * 86400 {
+                    left.append(p)
+                }
+            }
+            if left != pendingTracks { pendingTracks = left }
+        }
+        var updated = waiting
+        for (id, w) in waiting {
+            if let r = w.repliedAt {
+                if Date().timeIntervalSince(r) > 3 * 86400 { updated[id] = nil }
+                continue
+            }
+            guard let latest = pool.filter({ $0.id == id }).max(by: { $0.date < $1.date }) else { continue }
+            if !latest.lastFromMe && latest.date > w.since {
+                var nw = w
+                nw.repliedAt = latest.date
+                nw.repliedBy = latest.from
+                updated[id] = nw
+            }
+        }
+        if updated != waiting { waiting = updated }
+    }
+
+    /// Waiting On sections: Replied, Overdue, and Still Waiting.
+    func waitingGroups(pool: [MailThread]) -> [(title: String, items: [(thread: MailThread, info: PhoneWaitInfo)])] {
+        var byID: [String: MailThread] = [:]
+        for t in pool {
+            if let existing = byID[t.id], existing.date >= t.date { continue }
+            byID[t.id] = t
+        }
+        var replied: [(MailThread, PhoneWaitInfo)] = []
+        var overdue: [(MailThread, PhoneWaitInfo)] = []
+        var active: [(MailThread, PhoneWaitInfo)] = []
+        for (id, info) in waiting {
+            let t = byID[id] ?? MailThread(
+                account: String(id.split(separator: "|").first ?? ""),
+                threadID: String(id.split(separator: "|").last ?? ""),
+                subject: info.title.isEmpty ? "(no subject)" : info.title,
+                from: info.repliedBy ?? "",
+                participants: [],
+                snippet: "",
+                date: info.repliedAt ?? info.since,
+                unread: info.repliedAt != nil,
+                messageCount: 1,
+                labelIDs: []
+            )
+            if info.repliedAt != nil { replied.append((t, info)) }
+            else if info.isOverdue { overdue.append((t, info)) }
+            else { active.append((t, info)) }
+        }
+        var out: [(String, [(MailThread, PhoneWaitInfo)])] = []
+        if !replied.isEmpty { out.append(("Replied", replied.sorted { ($0.1.repliedAt ?? .distantPast) > ($1.1.repliedAt ?? .distantPast) })) }
+        if !overdue.isEmpty { out.append(("Waiting a while", overdue.sorted { $0.1.since < $1.1.since })) }
+        if !active.isEmpty { out.append(("Waiting", active.sorted { $0.1.since > $1.1.since })) }
+        return out
     }
 
     // MARK: Who's who (the Mac's rules)
@@ -590,7 +728,20 @@ struct PhoneCalmMenu: View {
 
     var body: some View {
         let calm = PhoneCalm.shared
+        let spam = PhoneSpamFilter.shared
         let sender = thread.fromAddress
+        Button { model.complete(thread) } label: { Label("Complete", systemImage: "checkmark.circle") }
+        Button { model.setAside(thread) } label: { Label("Set Aside", systemImage: "rectangle.stack") }
+        if calm.isTracking(thread.id) {
+            Button { calm.stopWaiting(thread.id) } label: { Label("Stop Waiting for Reply", systemImage: "hourglass.badge.minus") }
+        } else {
+            Button { calm.track(thread) } label: { Label("Wait for Reply", systemImage: "hourglass") }
+        }
+        if spam.isSuspect(thread) {
+            Button { spam.notSpam(thread) } label: { Label("Not Spam (Teach Filter)", systemImage: "checkmark.shield") }
+        }
+        Button(role: .destructive) { model.spam(thread) } label: { Label("Report Spam", systemImage: "exclamationmark.octagon") }
+        Divider()
         if !sender.isEmpty && !thread.lastFromMe {
             Button { calm.toggleVIP(sender) } label: {
                 calm.isVIPSender(sender) ? Label("Not a VIP", systemImage: "star.slash") : Label("Make Sender a VIP", systemImage: "star")

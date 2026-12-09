@@ -111,6 +111,7 @@ struct AppearanceSettings: View {
     @AppStorage(PilotLook.key) private var classic = false
     @AppStorage(DaySkyEnabled.key) private var daySky = true
     @AppStorage(DashboardTiles.key) private var dashTiles = false
+    @AppStorage("reducedClutter") private var reducedClutter = false
 
     var body: some View {
         Form {
@@ -135,6 +136,11 @@ struct AppearanceSettings: View {
             Section("Layout") {
                 Toggle("Dashboard tiles for Insights and the morning check-in", isOn: $dashTiles)
                 Text("Shows them as a grid of tiles you can take in at a glance, instead of a list you read top to bottom. Same information either way.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Accessibility") {
+                Toggle("Reduced visual clutter", isOn: $reducedClutter)
+                Text("Disables time-of-day sky, dashboard tiles, animated illustrations, and hover effects for a calmer, less distracting interface. Also respects system Reduce Motion and Increase Contrast settings.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Mode") {

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Which picker sheet is open for the action bar shortcuts.
 enum ActionSheet: Identifiable {
-    case remind, project, folder, tags
+    case remind, project, folder, tags, snooze
     var id: Int { hashValue }
 }
 
@@ -108,7 +108,9 @@ struct MailView: View {
             }
         }
         .sheet(item: $sheet) { kind in
-            ActionPickerSheet(kind: kind, conversations: selected)
+            ActionPickerSheet(kind: kind, conversations: selected, onSnooze: { conv, date in
+                Task { await SnoozeManager.shared.snooze(conv, until: date) }
+            })
         }
         .onAppear(perform: takeFocus)
         .onChange(of: model.focusConversation) { takeFocus() }

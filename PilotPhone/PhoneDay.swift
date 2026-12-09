@@ -17,7 +17,7 @@ struct PhoneTodayView: View {
     var body: some View {
         NavigationStack {
             List {
-                if PhoneExpiry.isSoon { Section { PhoneRenewBanner() } }
+                if PhoneExpiryBannerState.shared.shouldShow { Section { PhoneRenewBanner() } }
                 if let p = sync.problem { Section { PhoneSyncProblem(text: p) } }
 
                 if !todos.needsNewDate.isEmpty {

@@ -30,6 +30,8 @@ struct ComposeRequest: Identifiable {
 final class PhoneModel {
     var accounts: [Account] = [] { didSet { saveAccounts() } }
     var inbox: [MailThread] = []
+    var setAsideThreads: [MailThread] = []
+    var sentThreads: [MailThread] = []
     var isLoading = false
     var lastChecked: Date?
     /// Something that went wrong, shown at the top of the Inbox until you dismiss it.
@@ -48,6 +50,8 @@ final class PhoneModel {
     var drafts: [PhoneDraft] = []
     /// Goes up each time a message is sent, so an open conversation shows your reply.
     var sentCount = 0
+    /// Cached messages for conversation views, keyed by "account|threadID".
+    var messageCache: [String: [MailMessage]] = [:]
 
     // (3.0) Your day
     /// Today's and tomorrow's events, from your Google calendars.
@@ -57,13 +61,16 @@ final class PhoneModel {
 
     struct PendingMove: Identifiable {
         enum Kind: Equatable {
-            case archive, trash, toInbox
+            case archive, complete, setAside, spam, trash, toInbox
             case file(labelID: String, name: String)     // (4.0)
 
             /// "Archived", "Moved to Receipts", for the Undo bar.
             var done: String {
                 switch self {
                 case .archive: return "Archived"
+                case .complete: return "Completed"
+                case .setAside: return "Set Aside"
+                case .spam: return "Reported as Spam"
                 case .trash: return "Deleted"
                 case .toInbox: return "Moved to Inbox"
                 case .file(_, let name): return "Moved to \(name)"
@@ -72,6 +79,9 @@ final class PhoneModel {
             var verb: String {
                 switch self {
                 case .archive: return "archive"
+                case .complete: return "complete"
+                case .setAside: return "set aside"
+                case .spam: return "report as spam"
                 case .trash: return "delete"
                 case .toInbox: return "move to the Inbox"
                 case .file(_, let name): return "move to \(name)"
@@ -116,6 +126,9 @@ final class PhoneModel {
         inbox = Self.loadSavedInbox().filter { emails.contains($0.account) }
         SummaryCache.shared.seed(inbox)
         drafts = Self.loadDrafts()
+        // Start outbox and snooze managers
+        PhoneOutgoing.shared.start(model: self)
+        PhoneSnooze.shared.start(model: self)
     }
 
     // MARK: Accounts
@@ -147,7 +160,11 @@ final class PhoneModel {
             // Temporary client with empty email just to fetch profile; email comes from the token response.
             let temp = GoogleClient(email: "temp", accessToken: tokens.access_token, expiresIn: tokens.expires_in)
             let email = try await GmailAPI(client: temp).profile().emailAddress
-            if let refresh = tokens.refresh_token { Keychain.save(refresh, for: email) }
+            if let refresh = tokens.refresh_token {
+                if !Keychain.save(refresh, for: email) {
+                    problem = "Signed into \(email), but couldn't save credentials in Keychain. You may need to sign in again later."
+                }
+            }
             add(Account(email: email, colorHex: nextColor, includeInUnified: true))
             clients[email] = GoogleClient(email: email, accessToken: tokens.access_token, expiresIn: tokens.expires_in)
             await refresh()
@@ -165,7 +182,9 @@ final class PhoneModel {
         let settings = IMAPSettings.iCloud
         do {
             try await IMAPService.test(email: email, settings: settings, password: password)
-            Keychain.save(password, for: IMAPSettings.keychainKey(email))
+            if !Keychain.save(password, for: IMAPSettings.keychainKey(email)) {
+                problem = "Connected to \(email), but couldn't save the app-specific password in Keychain."
+            }
             add(Account(email: email, colorHex: nextColor, includeInUnified: true, imap: settings))
             await refresh()
             return nil
@@ -184,6 +203,8 @@ final class PhoneModel {
         accounts.removeAll { $0.email == email }
         accountProblems[email] = nil
         inbox.removeAll { $0.account == email }
+        setAsideThreads.removeAll { $0.account == email }
+        sentThreads.removeAll { $0.account == email }
         saveInbox()
         updateBadge()
     }
@@ -241,28 +262,99 @@ final class PhoneModel {
         // The server has caught up with moves made here once they're gone from what it sends.
         hidden = hidden.filter { seen.contains($0) }
         let pendingID = pending?.thread.id
+        let snoozedIDs = PhoneSnooze.shared.snoozedIDs
         withAnimation {
-            inbox = fresh.filter { !hidden.contains($0.id) && $0.id != pendingID }.sorted { $0.date > $1.date }
+            inbox = fresh
+                .filter { !hidden.contains($0.id) && !snoozedIDs.contains($0.id) && $0.id != pendingID }
+                .sorted { $0.date > $1.date }
         }
         lastChecked = Date()
         saveInbox()
         updateBadge()
+        PhoneSpamFilter.shared.review(inbox, sentTo: sentToAddresses)
+        PhoneCalm.shared.checkWaiting(inbox: inbox, setAside: setAsideThreads, sent: sentThreads)
+        PhoneQuietTimesStatus.shared.refresh(self)
+        Task { [weak self] in
+            guard let self else { return }
+            await self.loadSecondaryLists()
+            await PhoneSpamFilter.shared.keepLearning(self)
+        }
+    }
+
+    /// Loads Set Aside and recent Sent conversations in the background (for Set Aside, Waiting On, and SpamFilter).
+    private func loadSecondaryLists() async {
+        var jobs: [(String, MailService)] = []
+        for a in accounts { if let s = mail(a.email) { jobs.append((a.email, s)) } }
+        guard !jobs.isEmpty else { return }
+
+        struct Secondary: Sendable { let setAside: [MailThread]; let sent: [MailThread] }
+        let answers: [AccountAnswer<Secondary>] = await allAtOnce(jobs) { job in
+            let (email, svc) = job
+            let asideLabel = try? await svc.labelID(named: Config.setAsideLabelName)
+            let aside = asideLabel != nil ? ((try? await svc.threads(labelID: asideLabel, query: nil, max: 50)) ?? []) : []
+            let sent = (try? await svc.threads(labelID: "SENT", query: nil, max: 30)) ?? []
+            return AccountAnswer(email: email, result: .success(Secondary(setAside: aside, sent: sent)))
+        }
+        var allAside: [MailThread] = []
+        var allSent: [MailThread] = []
+        for a in answers {
+            if case .success(let sec) = a.result {
+                allAside += sec.setAside
+                allSent += sec.sent
+            }
+        }
+        setAsideThreads = allAside.filter { !away.contains($0.id) }.sorted { $0.date > $1.date }
+        sentThreads = allSent.sorted { $0.date > $1.date }
+        PhoneCalm.shared.checkWaiting(inbox: inbox, setAside: setAsideThreads, sent: sentThreads)
     }
 
     // MARK: Archive, delete, move (4.0: from any folder or search too)
 
-    func archive(_ t: MailThread) { move(t, .archive) }
+    func archive(_ t: MailThread) {
+        PhoneSpamFilter.shared.learnHandled(t)
+        move(t, .archive)
+    }
+    func complete(_ t: MailThread) {
+        PhoneSpamFilter.shared.learnHandled(t)
+        move(t, .complete)
+    }
+    func setAside(_ t: MailThread) {
+        PhoneSpamFilter.shared.learnHandled(t)
+        move(t, .setAside)
+    }
+    func spam(_ t: MailThread) {
+        PhoneSpamFilter.shared.learn([t], spam: true)
+        move(t, .spam)
+    }
     func trash(_ t: MailThread) { move(t, .trash) }
     /// Files it in a folder (a label, on Gmail) and takes it out of the Inbox, like the Mac's Folder.
     func file(_ t: MailThread, into f: MailFolder) {
         guard let id = f.labelID else { archive(t); return }
+        PhoneSpamFilter.shared.learnHandled(t)
         move(t, .file(labelID: id, name: f.name))
     }
     /// Back to the Inbox (also rescues it from Spam or the Trash).
-    func moveToInbox(_ t: MailThread) { move(t, .toInbox) }
+    func moveToInbox(_ t: MailThread) {
+        if t.labelIDs.contains("SPAM") || PhoneSpamFilter.shared.isSuspect(t) {
+            PhoneSpamFilter.shared.notSpam(t)
+        }
+        move(t, .toInbox)
+    }
 
     /// Whether it's been moved away on this iPhone (so folder and search lists leave it out).
     func isAway(_ t: MailThread) -> Bool { away.contains(t.id) }
+
+    /// Hides a thread from the inbox and Calm Mail (used by snooze).
+    func hideFromInbox(_ id: String) {
+        hidden.insert(id)
+        away.insert(id)
+    }
+
+    /// Reverses `hideFromInbox` when a snoozed thread returns or is undone.
+    func unhideFromInbox(_ id: String) {
+        hidden.remove(id)
+        away.remove(id)
+    }
 
     private func move(_ t: MailThread, _ kind: PendingMove.Kind) {
         flushPending()                                  // the one before goes through now
@@ -271,10 +363,16 @@ final class PhoneModel {
             if kind == .toInbox {
                 hidden.remove(t.id)
                 away.remove(t.id)
+                setAsideThreads.removeAll { $0.id == t.id }
             } else {
                 hidden.insert(t.id)
                 away.insert(t.id)
                 if let index { inbox.remove(at: index) }
+                if kind == .setAside {
+                    if !setAsideThreads.contains(where: { $0.id == t.id }) { setAsideThreads.insert(t, at: 0) }
+                } else {
+                    setAsideThreads.removeAll { $0.id == t.id }
+                }
             }
             pending = PendingMove(thread: t, kind: kind, index: index ?? 0, wasInInbox: index != nil)
         }
@@ -319,12 +417,23 @@ final class PhoneModel {
         withBackgroundTime("Archive") { [weak self] in
             do {
                 switch p.kind {
-                case .archive: try await svc.modify(t.threadID, add: [], remove: ["INBOX"])
-                case .trash: try await svc.trash(t.threadID)
-                case .file(let id, _): try await svc.modify(t.threadID, add: [id], remove: ["INBOX"])
+                case .archive, .complete:
+                    var rem = ["INBOX"]
+                    if let asideID = try? await svc.labelID(named: Config.setAsideLabelName) { rem.append(asideID) }
+                    try await svc.modify(t.threadID, add: [], remove: rem)
+                case .setAside:
+                    let asideID = try await svc.labelID(named: Config.setAsideLabelName)
+                    try await svc.modify(t.threadID, add: [asideID], remove: ["INBOX"])
+                case .spam:
+                    try await svc.modify(t.threadID, add: ["SPAM"], remove: ["INBOX"])
+                case .trash:
+                    try await svc.trash(t.threadID)
+                case .file(let id, _):
+                    try await svc.modify(t.threadID, add: [id], remove: ["INBOX"])
                 case .toInbox:
-                    // Gmail: drop Spam/Trash too. iCloud: adding INBOX moves it back to the Inbox folder.
-                    try await svc.modify(t.threadID, add: ["INBOX"], remove: svc.isGmail ? ["SPAM", "TRASH"] : [])
+                    var rem = svc.isGmail ? ["SPAM", "TRASH"] : []
+                    if let asideID = try? await svc.labelID(named: Config.setAsideLabelName) { rem.append(asideID) }
+                    try await svc.modify(t.threadID, add: ["INBOX"], remove: rem)
                     await self?.refresh()
                 }
             } catch {
@@ -555,16 +664,38 @@ final class PhoneModel {
         return d.object(forKey: Self.undoSendKey) == nil ? 10 : d.integer(forKey: Self.undoSendKey)
     }
 
-    /// Sends after the Undo Send seconds (straight away if that's off).
-    func send(_ d: PhoneDraft) {
+    /// Sends through the unified PhoneOutgoing delay queue if delay is on, or immediately when delay is 0.
+    func send(_ d: PhoneDraft, archiveThread: String? = nil) {
         flushSend()
-        let wait = Double(undoSendSeconds)
-        guard wait > 0 else { deliverNow(d); return }
-        withAnimation { pendingSend = d }
-        sendTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(wait), tolerance: .seconds(wait * 0.1))
-            guard !Task.isCancelled else { return }
-            self?.flushSend()
+        let delay = PhoneOutgoing.shared.delaySeconds
+        if delay > 0 {
+            let sameAccount = d.threadAccount == d.from
+            let raw = rawMessage(d)
+            let threadID = sameAccount ? d.threadID : nil
+            let scheduled = ScheduledSend(
+                account: d.from, raw: raw, threadID: threadID,
+                sendAt: Date().addingTimeInterval(TimeInterval(delay)),
+                subject: d.subject, to: d.to, draft: d, attachments: d.attachments,
+                archiveThread: archiveThread
+            )
+            if let item = try? AnyScheduledSend(scheduled) {
+                PhoneOutgoing.shared.queue(item, showUndo: true)
+                removeLocalDraftAfterSend(d)
+                return
+            }
+        }
+        deliverNow(d, archiveThread: archiveThread)
+    }
+
+    private func removeLocalDraftAfterSend(_ d: PhoneDraft) {
+        if let i = drafts.firstIndex(where: { $0.id == d.id }) {
+            let old = drafts.remove(at: i)
+            saveDrafts()
+            if let sid = old.serverDraftID ?? d.serverDraftID {
+                Task { [weak self] in await self?.deleteServerDraft(sid, account: old.from) }
+            }
+        } else if let sid = d.serverDraftID {
+            Task { [weak self] in await self?.deleteServerDraft(sid, account: d.from) }
         }
     }
 
@@ -581,16 +712,18 @@ final class PhoneModel {
     func flushSend() {
         sendTask?.cancel()
         sendTask = nil
-        guard let d = pendingSend else { return }
-        withAnimation { pendingSend = nil }
-        deliverNow(d)
+        if let d = pendingSend {
+            withAnimation { pendingSend = nil }
+            deliverNow(d, archiveThread: nil)
+        }
+        PhoneOutgoing.shared.flushOnBackground()
     }
 
-    private func deliverNow(_ d: PhoneDraft) {
-        withBackgroundTime("Send") { [weak self] in await self?.deliver(d) }
+    private func deliverNow(_ d: PhoneDraft, archiveThread: String?) {
+        withBackgroundTime("Send") { [weak self] in await self?.deliver(d, archiveThread: archiveThread) }
     }
 
-    private func deliver(_ d: PhoneDraft) async {
+    private func deliver(_ d: PhoneDraft, archiveThread: String?) async {
         guard let svc = mail(d.from) else {
             keepUnsent(d, because: "\(d.from) isn't on this iPhone any more.")
             return
@@ -599,7 +732,8 @@ final class PhoneModel {
         let raw = rawMessage(d)
         do {
             try await svc.send(raw: raw, threadID: sameAccount ? d.threadID : nil)
-            rememberRecipients(d)
+            noteSent(d, threadID: sameAccount ? d.threadID : nil)
+            if let archiveThread { await archiveAfterSending(archiveThread) }
             if let i = drafts.firstIndex(where: { $0.id == d.id }) {
                 let old = drafts.remove(at: i)
                 saveDrafts()
@@ -607,12 +741,41 @@ final class PhoneModel {
             } else if let sid = d.serverDraftID {
                 await deleteServerDraft(sid, account: d.from)
             }
-            sentCount += 1
             try? await Task.sleep(for: .seconds(2), tolerance: .seconds(0.5))
             await refresh()
         } catch {
             keepUnsent(d, because: error.localizedDescription)
         }
+    }
+
+    /// Called when a message is sent (from PhoneOutgoing or immediate send).
+    /// Updates contacts, Waiting On, clears cached messages, and bumps sentCount.
+    func noteSent(_ d: PhoneDraft, threadID: String?) {
+        rememberRecipients(d)
+        if d.trackReply {
+            let key = threadID.map { "\(d.from)|\($0)" }
+            PhoneCalm.shared.trackAfterSending(account: d.from, subject: d.subject, threadKey: key)
+        }
+        if let t = threadID {
+            let key = "\(d.from)|\(t)"
+            messageCache[key] = nil
+        }
+        sentCount += 1
+    }
+
+    /// Archives a thread after a send or scheduled send goes out.
+    func archiveAfterSending(_ key: String) async {
+        let parts = key.split(separator: "|")
+        guard parts.count == 2 else { return }
+        let account = String(parts[0])
+        let threadID = String(parts[1])
+        guard !threadID.isEmpty, let svc = mail(account) else { return }
+        hidden.insert(key)
+        away.insert(key)
+        withAnimation { inbox.removeAll { $0.id == key } }
+        saveInbox()
+        updateBadge()
+        try? await svc.modify(threadID, add: [], remove: ["INBOX"])
     }
 
     private func keepUnsent(_ d: PhoneDraft, because reason: String) {
@@ -624,12 +787,23 @@ final class PhoneModel {
         problem = "Couldn't send \(name). It's waiting in Drafts at the top of your Inbox: tap it to try again. \(reason)"
     }
 
+    /// Resolves the signature text for a draft: chosen signature, else the account's default signature.
+    func signatureText(for d: PhoneDraft) -> String? {
+        let out = PhoneOutgoing.shared
+        let sigID = d.signatureID ?? out.defaultSignatureID(for: d.from)
+        if let text = out.signature(sigID)?.text.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+            return text
+        }
+        let legacy = UserDefaults.standard.string(forKey: Self.signatureKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return legacy.isEmpty ? nil : legacy
+    }
+
     /// The message as it goes out: your writing, your signature, then the email you're replying to.
-    private func rawMessage(_ d: PhoneDraft) -> String {
+    func rawMessage(_ d: PhoneDraft) -> String {
         let sameAccount = d.threadAccount == d.from
-        let signature = UserDefaults.standard.string(forKey: Self.signatureKey)
+        let signature = signatureText(for: d)
         return MIME.build(from: d.from, to: d.to, cc: d.cc, bcc: d.bcc, subject: d.subject,
-                          body: d.finalBody(signature: signature), html: d.finalHTML(signature: signature),      // (4.5) formatted when the earlier email is
+                          body: d.finalBody(signature: signature), html: d.finalHTML(signature: signature),
                           inReplyTo: sameAccount ? d.inReplyTo : nil, references: sameAccount ? d.references : nil,
                           attachments: d.attachments)
     }

@@ -229,7 +229,11 @@ struct EmailFocusPane: View {
                 ThreadView(conversation: c, sheet: $sheet)
                     .id(c.id)
             }
-            .sheet(item: $sheet) { kind in ActionPickerSheet(kind: kind, conversations: [c]) }
+            .sheet(item: $sheet) { kind in
+                ActionPickerSheet(kind: kind, conversations: [c], onSnooze: { conv, date in
+                    Task { await SnoozeManager.shared.snooze(conv, until: date) }
+                })
+            }
         } else {
             PilotEmpty(title: "No emails waiting", symbol: "tray", message: "Nothing in Set Aside, and no inbox emails with open to-dos.",
                        tint: .blue, accent: "checkmark",
