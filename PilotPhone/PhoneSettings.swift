@@ -92,6 +92,11 @@ struct PhoneSettings: View {
                     } label: {
                         Label("Quiet Times", systemImage: "moon")
                     }
+                    NavigationLink {
+                        PhoneCalendarSettings()
+                    } label: {
+                        Label("Calendars", systemImage: "calendar")
+                    }
                 } footer: {
                     Text("Signatures, Undo Send, templates, scam-link warnings, spam filter, work hours, and Gmail Out of Office.")
                 }

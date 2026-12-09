@@ -93,9 +93,11 @@ final class SnoozeManager {
         model.setAsideThreads.removeAll { model.groupKey(for: $0.id) == id }
 
         // Add to snoozed and persist
+        snoozed.removeAll { $0.id == id }
         snoozed.append(item)
         snoozed.sort { $0.unsnoozeAt < $1.unsnoozeAt }
         persist(item)
+        SyncEngine.shared.syncSoon(5)
 
         if showUndo {
             justSnoozed = item
@@ -128,6 +130,7 @@ final class SnoozeManager {
         try? FileManager.default.removeItem(at: Self.fileURL(for: id))
         try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent("\(id).json"))
         if justSnoozed?.id == id { justSnoozed = nil }
+        SyncEngine.shared.syncSoon(5)
         return item
     }
 
@@ -158,8 +161,41 @@ final class SnoozeManager {
 
             // Trigger a refresh so the conversation reappears in the inbox
             // The server still has it in the inbox (we only hid it locally)
+            SyncEngine.shared.syncSoon(5)
             await model.refresh()
         }
+    }
+
+    /// Applies snooze changes arriving from SyncEngine (other Macs or iPhone).
+    func applyFromSync(_ changes: [String: SyncRecord]) -> Set<String> {
+        guard !changes.isEmpty else { return [] }
+        var applied: Set<String> = []
+        var anyRemoved = false
+        for (id, r) in changes {
+            if let text = r.d, let dto = SyncCoding.decode(SnoozeDTO.self, text) {
+                let item = dto.mail
+                snoozed.removeAll { $0.id == id }
+                snoozed.append(item)
+                persist(item)
+                model?.inboxThreads.removeAll { (model?.groupKey(for: $0.id) ?? $0.id) == id || $0.id == id }
+                applied.insert(id)
+            } else if r.d == nil {
+                if snoozed.contains(where: { $0.id == id }) {
+                    snoozed.removeAll { $0.id == id }
+                    try? FileManager.default.removeItem(at: Self.fileURL(for: id))
+                    try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent("\(id).json"))
+                    if justSnoozed?.id == id { justSnoozed = nil }
+                    anyRemoved = true
+                }
+                applied.insert(id)
+            }
+        }
+        snoozed.sort { $0.unsnoozeAt < $1.unsnoozeAt }
+        napping?.cancel()
+        if anyRemoved, let model {
+            Task { await model.refresh(quiet: true) }
+        }
+        return applied
     }
 
     private var processingRound = false

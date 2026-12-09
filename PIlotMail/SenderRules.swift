@@ -457,8 +457,21 @@ enum RuleConditionType: String, CaseIterable, Identifiable, Sendable, Codable {
 
     var supportsText: Bool {
         switch self {
-        case .from, .to, .subject, .body, .mailingList: return true
-        case .hasAttachment, .isUnread, .isImportant, .size, .dateReceived: return false
+        case .from, .to, .subject, .body, .mailingList, .size, .dateReceived: return true
+        case .hasAttachment, .isUnread, .isImportant: return false
+        }
+    }
+
+    var textPlaceholder: String {
+        switch self {
+        case .from: return "sender or @domain"
+        case .to: return "recipient or account"
+        case .subject: return "subject text"
+        case .body: return "snippet or body words"
+        case .mailingList: return "optional list filter"
+        case .size: return "min messages (e.g. 5)"
+        case .dateReceived: return "within days (e.g. 7)"
+        default: return ""
         }
     }
 
@@ -580,13 +593,18 @@ struct VisualRule: Identifiable, Hashable, Sendable, Codable {
 final class VisualRuleBuilderStore: Sendable {
     static let shared = VisualRuleBuilderStore()
     private static let key = "visualRules"
+    private static let autoRunKey = "visualRulesAutoRun"
 
     var rules: [VisualRule] = [] {
         didSet { save() }
     }
+    var autoRun: Bool = UserDefaults.standard.object(forKey: autoRunKey) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoRun, forKey: Self.autoRunKey) }
+    }
+    private(set) var lastMatchedCount = 0
+    @ObservationIgnored private var notifiedIDs: Set<String> = []
 
     private init() {
-        // Load rules after initialization to avoid recursion
         self.rules = Self.load()
     }
 
@@ -614,6 +632,184 @@ final class VisualRuleBuilderStore: Sendable {
 
     func move(fromOffsets: IndexSet, toOffset: Int) {
         rules.move(fromOffsets: fromOffsets, toOffset: toOffset)
+    }
+
+    // MARK: Rule evaluation & execution
+
+    func matches(_ thread: MailThread, rule: VisualRule, model: AppModel) -> Bool {
+        guard !rule.conditions.isEmpty, !rule.actions.isEmpty else { return false }
+        let results = rule.conditions.map { conditionMatches(thread, condition: $0, model: model) }
+        return rule.logic == .and ? results.allSatisfy { $0 } : results.contains { $0 }
+    }
+
+    func conditionMatches(_ thread: MailThread, condition: VisualRuleCondition, model: AppModel) -> Bool {
+        let negate = condition.negate
+        let text = condition.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        let result: Bool
+        switch condition.type {
+        case .from:
+            guard !text.isEmpty else { return false }
+            if text.hasPrefix("@") {
+                result = SenderRules.matches(thread.fromAddress.lowercased(), text)
+            } else {
+                result = thread.fromAddress.lowercased().contains(text) || thread.from.lowercased().contains(text)
+            }
+        case .to:
+            guard !text.isEmpty else { return false }
+            result = thread.account.lowercased().contains(text)
+                || thread.participants.contains { $0.lowercased().contains(text) }
+        case .subject:
+            guard !text.isEmpty else { return false }
+            result = thread.subject.lowercased().contains(text)
+        case .body:
+            guard !text.isEmpty else { return false }
+            if thread.snippet.lowercased().contains(text) {
+                result = true
+            } else if let cached = model.messageCache[thread.id] {
+                result = cached.contains { MIME.plainText($0.html).lowercased().contains(text) }
+            } else {
+                result = false
+            }
+        case .hasAttachment:
+            if let cached = model.messageCache[thread.id] {
+                result = cached.contains { !$0.attachments.isEmpty }
+            } else {
+                result = thread.labelIDs.contains("HAS_ATTACHMENT")
+                    || thread.snippet.lowercased().contains("attachment")
+                    || thread.snippet.lowercased().contains("attached")
+            }
+        case .isUnread:
+            result = thread.unread
+        case .isImportant:
+            result = thread.labelIDs.contains("IMPORTANT") || thread.labelIDs.contains("STARRED")
+        case .mailingList:
+            let isList = !thread.unsubscribe.isEmpty || thread.labelIDs.contains("CATEGORY_PROMOTIONS")
+            if text.isEmpty {
+                result = isList
+            } else {
+                result = isList && (thread.fromAddress.lowercased().contains(text) || thread.from.lowercased().contains(text) || thread.subject.lowercased().contains(text))
+            }
+        case .size:
+            let minMessages = Int(text) ?? 2
+            result = thread.messageCount >= max(1, minMessages)
+        case .dateReceived:
+            let days = Double(text) ?? 7
+            result = Date().timeIntervalSince(thread.date) <= max(0, days) * 86_400
+        }
+
+        return negate ? !result : result
+    }
+
+    /// Evaluates enabled visual rules against incoming inbox threads, executes matching actions,
+    /// and returns the threads that should remain in the inbox.
+    func screen(_ threads: [MailThread], model: AppModel, force: Bool = false) -> [MailThread] {
+        guard (autoRun || force), !rules.isEmpty else { return threads }
+        let senderRules = SenderRules.shared
+        let screener = Screener.shared
+        var kept: [MailThread] = []
+        var matched = 0
+
+        for var thread in threads {
+            var removeFromInbox = false
+            var matchedThisThread = false
+
+            for rule in rules {
+                guard matches(thread, rule: rule, model: model) else { continue }
+                matchedThisThread = true
+
+                for action in rule.actions {
+                    switch action.type {
+                    case .block:
+                        let entry = SenderRules.normalize(thread.fromAddress.isEmpty ? MIME.address(thread.from) : thread.fromAddress)
+                        if let entry {
+                            if rule.applyToSenderRules { senderRules.block(entry, model: model) }
+                            if rule.applyToScreener { screener.keepOut(entry, model: model) }
+                        }
+                        if !rule.applyToSenderRules && !rule.applyToScreener {
+                            Task { await Self.modify(thread, model: model, add: ["SPAM"], remove: ["INBOX"]) }
+                        }
+                        removeFromInbox = true
+
+                    case .allow:
+                        let entry = SenderRules.normalize(thread.fromAddress.isEmpty ? MIME.address(thread.from) : thread.fromAddress)
+                        if let entry {
+                            if rule.applyToSenderRules { senderRules.allow(entry, model: model) }
+                            if rule.applyToScreener { screener.admit(entry) }
+                        }
+
+                    case .archive:
+                        removeFromInbox = true
+                        Task { await Self.modify(thread, model: model, add: [], remove: ["INBOX"]) }
+
+                    case .delete:
+                        removeFromInbox = true
+                        Task {
+                            if let svc = model.mail(thread.account) {
+                                try? await svc.trash(thread.threadID)
+                            }
+                        }
+
+                    case .markRead:
+                        if thread.unread {
+                            thread.unread = false
+                            Task { await Self.modify(thread, model: model, add: [], remove: ["UNREAD"]) }
+                        }
+
+                    case .markImportant:
+                        if !thread.labelIDs.contains("STARRED") {
+                            Task { await Self.modify(thread, model: model, add: ["STARRED"], remove: []) }
+                        }
+
+                    case .label:
+                        let name = action.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !name.isEmpty {
+                            Task { await Self.addNamedLabel(name, to: thread, removeInbox: false, model: model) }
+                        }
+
+                    case .moveToFolder:
+                        let name = action.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !name.isEmpty {
+                            removeFromInbox = true
+                            Task { await Self.addNamedLabel(name, to: thread, removeInbox: true, model: model) }
+                        }
+
+                    case .notify:
+                        if thread.unread && !notifiedIDs.contains(thread.id) {
+                            notifiedIDs.insert(thread.id)
+                            if notifiedIDs.count > 1000 { notifiedIDs.removeAll(keepingCapacity: true) }
+                            Notifier.now(title: thread.from.isEmpty ? thread.fromAddress : thread.from,
+                                         body: thread.subject, level: .normal, group: .mail)
+                        }
+
+                    case .forward:
+                        break
+                    }
+                }
+            }
+
+            if matchedThisThread { matched += 1 }
+            if !removeFromInbox { kept.append(thread) }
+        }
+
+        if force || matched > 0 { lastMatchedCount = matched }
+        return kept
+    }
+
+    /// Runs all visual rules across the current inbox immediately.
+    func applyNow(model: AppModel) {
+        model.inboxThreads = screen(model.inboxThreads, model: model, force: true)
+    }
+
+    private static func modify(_ thread: MailThread, model: AppModel, add: [String], remove: [String]) async {
+        guard let svc = model.mail(thread.account) else { return }
+        try? await svc.modify(thread.threadID, add: add, remove: remove)
+    }
+
+    private static func addNamedLabel(_ name: String, to thread: MailThread, removeInbox: Bool, model: AppModel) async {
+        guard let svc = model.mail(thread.account),
+              let labelID = try? await svc.labelID(named: name) else { return }
+        try? await svc.modify(thread.threadID, add: [labelID], remove: removeInbox ? ["INBOX"] : [])
     }
 }
 
@@ -654,7 +850,7 @@ struct VisualRuleBuilderSettings: View {
 
                         HStack {
                             Button {
-                                var r = VisualRule(name: "New Rule \(store.rules.count + 1)")
+                                let r = VisualRule(name: "New Rule \(store.rules.count + 1)")
                                 store.add(r)
                                 selectedRuleID = r.id
                                 editingRule = r
@@ -697,11 +893,18 @@ struct VisualRuleBuilderSettings: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            Section("Apply rules now") {
-                Button("Apply All Rules to Inbox") {
-                    applyAllRules(model)
+            Section("Automation") {
+                Toggle("Run rules automatically when new mail arrives", isOn: Bindable(store).autoRun)
+                HStack {
+                    Button("Apply All Rules to Inbox Now") {
+                        store.applyNow(model: model)
+                    }
+                    .disabled(store.rules.isEmpty)
+                    if store.lastMatchedCount > 0 {
+                        Text("Last run matched \(store.lastMatchedCount) \(store.lastMatchedCount == 1 ? "conversation" : "conversations").")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-                .disabled(store.rules.isEmpty)
             }
         }
         .formStyle(.grouped)
@@ -727,97 +930,6 @@ struct VisualRuleBuilderSettings: View {
         if rule.applyToScreener { targets.append("Screener") }
         if !targets.isEmpty { parts.append("[\(targets.joined(separator: ", "))]") }
         return parts.joined(separator: " ")
-    }
-
-    private func applyAllRules(_ model: AppModel) {
-        for rule in store.rules {
-            applyRule(rule, model: model)
-        }
-    }
-
-    private func applyRule(_ rule: VisualRule, model: AppModel) {
-        let senderRules = SenderRules.shared
-        let screener = Screener.shared
-
-        for thread in model.inboxThreads {
-            guard matches(thread, rule: rule) else { continue }
-
-            if rule.applyToSenderRules {
-                for action in rule.actions {
-                    switch action.type {
-                    case .block:
-                        let entry = extractAddress(from: thread) ?? thread.fromAddress
-                        if !entry.isEmpty { senderRules.block(entry, model: model) }
-                    case .allow:
-                        let entry = extractAddress(from: thread) ?? thread.fromAddress
-                        if !entry.isEmpty { senderRules.allow(entry, model: model) }
-                    default:
-                        break // Other actions not yet supported for SenderRules
-                    }
-                }
-            }
-
-            if rule.applyToScreener {
-                for action in rule.actions {
-                    switch action.type {
-                    case .block:
-                        let entry = extractAddress(from: thread) ?? thread.fromAddress
-                        if !entry.isEmpty { screener.keepOut(entry, model: model) }
-                    case .allow:
-                        let entry = extractAddress(from: thread) ?? thread.fromAddress
-                        if !entry.isEmpty { screener.admit(entry) }
-                    default:
-                        break
-                    }
-                }
-            }
-        }
-    }
-
-    private func matches(_ thread: MailThread, rule: VisualRule) -> Bool {
-        guard !rule.conditions.isEmpty else { return true }
-
-        let results = rule.conditions.map { conditionMatches(thread, condition: $0) }
-        return rule.logic == .and ? results.allSatisfy { $0 } : results.contains { $0 }
-    }
-
-    private func conditionMatches(_ thread: MailThread, condition: VisualRuleCondition) -> Bool {
-        let negate = condition.negate
-        let text = condition.text.lowercased()
-
-        let result: Bool
-        switch condition.type {
-        case .from:
-            result = thread.fromAddress.lowercased().contains(text) || thread.from.lowercased().contains(text)
-        case .to:
-            // Would need recipient info
-            result = false
-        case .subject:
-            result = thread.subject.lowercased().contains(text)
-        case .body:
-            // Would need message body
-            result = false
-        case .hasAttachment:
-            // Check if any label indicates attachment (Gmail doesn't expose this directly in thread list)
-            result = thread.snippet.lowercased().contains("attachment") || thread.snippet.lowercased().contains("attached")
-        case .isUnread:
-            result = thread.unread
-        case .isImportant:
-            result = thread.labelIDs.contains("IMPORTANT") || thread.labelIDs.contains("STARRED")
-        case .mailingList:
-            result = thread.fromAddress.lowercased().contains(text) || thread.unsubscribe.isEmpty == false
-        case .size:
-            result = false
-        case .dateReceived:
-            result = false
-        }
-
-        return negate ? !result : result
-    }
-
-    private func extractAddress(from thread: MailThread) -> String? {
-        let address = MIME.address(thread.from)
-        return SenderRules.normalize(address)
     }
 }
 

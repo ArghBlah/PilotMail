@@ -90,7 +90,8 @@ struct PhoneThreadView: View {
                     }
                     Divider()
                     Button { makingTodo = .new(.from(thread)) } label: { Label("Make a To-do", systemImage: "checklist") }
-                    if let m = replyTarget, !model.accounts.allSatisfy(\.isIMAP) {
+                    if let m = replyTarget,
+                       !model.accounts.allSatisfy(\.isIMAP) || (PhoneAppleCalendar.shared.enabled && PhoneAppleCalendar.shared.hasAccess) {
                         Button {
                             let pre = EventPrefill.from(m)
                             makingEvent = PhoneEventEdit(event: nil, day: pre.start, prefill: pre)

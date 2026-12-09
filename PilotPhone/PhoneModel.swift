@@ -565,6 +565,8 @@ final class PhoneModel {
                 failed.append(a.email)
             }
         }
+        // Merge Apple Calendar (EventKit) events if enabled on this iPhone.
+        found += PhoneAppleCalendar.shared.events(from: start, to: end)
         // The same meeting can be on two of your calendars: show it once.
         var seen: Set<String> = []
         events = found.sorted { $0.start < $1.start }.filter { e in

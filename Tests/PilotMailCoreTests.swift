@@ -1,0 +1,327 @@
+import Foundation
+import CryptoKit
+
+// MARK: - Minimal zero-dependency test harness
+
+private var passedCount = 0
+private var failedMessages: [String] = []
+
+private func expect(_ condition: @autoclosure () -> Bool, _ message: String, file: String = #fileID, line: Int = #line) {
+    if condition() {
+        passedCount += 1
+    } else {
+        failedMessages.append("FAIL [\(file):\(line)] \(message)")
+    }
+}
+
+private func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ message: String = "", file: String = #fileID, line: Int = #line) {
+    if actual == expected {
+        passedCount += 1
+    } else {
+        let prefix = message.isEmpty ? "" : "\(message): "
+        failedMessages.append("FAIL [\(file):\(line)] \(prefix)expected \(expected), got \(actual)")
+    }
+}
+
+// MARK: - 1. MIME Tests
+
+private func testMIME() {
+    let split = MIME.splitAddressList(#""Smith, Anna" <anna@example.com>, Bob <bob@test.org>; carol@site.net"#)
+    expectEqual(split.count, 3, "splitAddressList quote-aware count")
+    expectEqual(MIME.address(split[0]), "anna@example.com", "MIME.address extracts from angle brackets")
+    expectEqual(MIME.displayName(split[0]), "Smith, Anna", "MIME.displayName strips quotes")
+    expectEqual(MIME.address("PLAIN@EXAMPLE.COM"), "PLAIN@EXAMPLE.COM", "MIME.address plain")
+
+    let plain = MIME.plainText("<p>Hello <b>world</b></p><br><div>Line&nbsp;2 &amp; more</div>")
+    expect(plain.contains("Hello") && plain.contains("world") && plain.contains("Line") && plain.contains("& more"),
+           "MIME.plainText strips HTML and decodes entities: \(plain)")
+
+    let raw = MIME.build(
+        from: "me@example.com",
+        to: "Anna <anna@example.com>",
+        cc: "",
+        bcc: "",
+        subject: "Test Subject",
+        body: "Hello plain",
+        html: "<p>Hello <strong>HTML</strong></p>",
+        inReplyTo: nil,
+        references: nil,
+        attachments: [MIME.OutgoingAttachment(filename: "note.txt", data: Data("hi".utf8))]
+    )
+    let padded = raw.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        + String(repeating: "=", count: (4 - raw.count % 4) % 4)
+    let decoded = Data(base64Encoded: padded).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    expect(decoded.contains("multipart/mixed"), "MIME.build with attachment uses multipart/mixed")
+    expect(decoded.contains("multipart/alternative"), "MIME.build with html uses multipart/alternative")
+    expect(decoded.contains("filename=\"note.txt\""), "MIME.build includes attachment filename")
+}
+
+// MARK: - 2. SearchQuery Tests
+
+private func testSearchQuery() {
+    expect(SearchExpr.problem(in: "from:anna subject:invoice") == nil, "Valid query has no problem")
+    expect(SearchExpr.problem(in: "\"unclosed quote") != nil, "Unclosed quote reported")
+    expect(SearchExpr.problem(in: "(from:anna") != nil, "Unclosed paren reported")
+    expect(SearchExpr.problem(in: "from:anna)") != nil, "Stray closing paren reported")
+    expect(SearchExpr.problem(in: "from:anna OR") != nil, "Dangling OR reported")
+
+    let expr = SearchExpr.parse("from:anna (invoice OR receipt) NOT spam")
+    expect(expr != nil, "SearchExpr parses boolean query")
+    expect(expr?.gmail.contains("OR") == true && expr?.gmail.contains("-spam") == true, "SearchExpr translates to Gmail syntax")
+    expect(expr?.imap.contains("FROM \"anna\"") == true && expr?.imap.contains("NOT") == true, "SearchExpr translates to IMAP syntax")
+    expect(expr?.matches("Anna Your Invoice Attached") == true, "SearchExpr matches positive text")
+    expect(expr?.matches("Anna Invoice spam") == false, "SearchExpr excludes NOT term")
+}
+
+// MARK: - 3. LinkGuardCore Tests
+
+private func testLinkGuard() {
+    let html = """
+    <a href="https://paypal-login.evil.com/verify">https://www.paypal.com</a>
+    <a href="http://192.0.2.44/login">Sign in</a>
+    <a href="https://user@phish.example/x">Click</a>
+    <a href="https://bit.ly/abc">Short</a>
+    <a href="https://example.com/setup.exe">Download</a>
+    <a href="https://www.google.de/search?q=test">Google DE</a>
+    <a href="https://xn--pypal-4ve.com/login">PayPal</a>
+    <a href="mailto:hi@example.com">Mail</a>
+    """
+    let links = LinkGuardCore.links(in: html)
+    expectEqual(links.count, 7, "LinkGuardCore extracts 7 http/https links and skips mailto")
+
+    let paypalSpoof = LinkGuardCore.localCheck(links[0], sender: "alerts@evil.com")
+    expectEqual(paypalSpoof?.risk, .danger, "Spoofed PayPal link is danger")
+
+    let bareIP = LinkGuardCore.localCheck(links[1], sender: "alerts@evil.com")
+    expectEqual(bareIP?.risk, .danger, "Bare IP link is danger")
+
+    let atAuth = LinkGuardCore.localCheck(links[2], sender: "alerts@evil.com")
+    expectEqual(atAuth?.risk, .danger, "@ in authority is danger")
+
+    let shortener = LinkGuardCore.localCheck(links[3], sender: "someone@unknown.com")
+    expectEqual(shortener?.risk, .caution, "Shortener link is caution")
+
+    let download = LinkGuardCore.localCheck(links[4], sender: "someone@unknown.com")
+    expectEqual(download?.risk, .caution, "Executable download is caution")
+
+    let googleDE = LinkGuardCore.localCheck(links[5], sender: "no-reply@google.com")
+    expect(googleDE == nil, "Brand country TLD (google.de) is allowed")
+
+    let punycode = LinkGuardCore.localCheck(links[6], sender: "a@b.com")
+    expectEqual(punycode?.risk, .danger, "Punycode xn-- host is danger")
+
+    let exprs = LinkGuardCore.expressions(URL(string: "https://a.b.example.com/foo/bar/baz.html?x=1")!)
+    expect(exprs.contains("example.com/"), "Safe Browsing expressions include base site root")
+    expect(exprs.contains("a.b.example.com/foo/bar/baz.html?x=1"), "Safe Browsing expressions include full URL")
+}
+
+// MARK: - 4. OutgoingCore (Markdown, Templates, SnoozeOption) Tests
+
+private func testOutgoingCore() {
+    // MarkdownRenderer
+    let md = """
+    # Heading
+    Hello **bold** and _italic_ with snake_case_name.
+
+    > Quoted line
+
+    ```swift
+    let x = `not_inline` *not_italic*
+    ```
+
+    [Safe](https://example.com/a_b_c) and [Bad](javascript:alert(1))
+    """
+    let html = MarkdownRenderer.html(from: md)
+    expect(html.contains("<h1>Heading</h1>"), "Markdown renders H1")
+    expect(html.contains("<strong>bold</strong>"), "Markdown renders bold")
+    expect(html.contains("<em>italic</em>"), "Markdown renders italic")
+    expect(html.contains("snake_case_name"), "Markdown does not italicize snake_case")
+    expect(html.contains("<blockquote>Quoted line</blockquote>"), "Markdown renders blockquotes")
+    expect(html.contains("<pre><code>") && html.contains("`not_inline`"), "Markdown preserves fenced code blocks")
+    expect(html.contains("<a href=\"https://example.com/a_b_c\">Safe</a>"), "Markdown renders safe link with underscores intact")
+    expect(!html.contains("href=\"javascript:"), "Markdown blocks javascript: anchor links")
+
+    // TemplateRenderer
+    let filled = TemplateRenderer.fill("Hi {first name}, from {my name}", to: "Anna Smith <anna@example.com>", myName: "Erik")
+    expectEqual(filled, "Hi Anna, from Erik", "TemplateRenderer extracts name before <email>")
+
+    let filledQuoted = TemplateRenderer.fill("Hi {first name}!", to: "\"Jane Doe\" <jane@work.org>", myName: "Erik")
+    expectEqual(filledQuoted, "Hi Jane!", "TemplateRenderer strips quotes from display name")
+
+    let filledShared = TemplateRenderer.fill("Hi {first name}!", to: "support@company.com", myName: "Erik")
+    expectEqual(filledShared, "Hi there!", "TemplateRenderer skips shared inbox addresses")
+
+    let extracted = TemplateRenderer.extractFirstNamePlaceholder("Hi Anna,\nThanks Anna!", to: "Anna Smith <anna@example.com>")
+    expectEqual(extracted, "Hi {first name},\nThanks {first name}!", "extractFirstNamePlaceholder replaces whole words")
+
+    // SnoozeOption
+    let now = Date()
+    for opt in SnoozeOption.allCases {
+        if opt == .pickDate {
+            expect(opt.date(from: now) == nil, "pickDate returns nil")
+        } else {
+            let d = opt.date(from: now)
+            expect(d != nil && d! > now, "SnoozeOption.\(opt.rawValue) returns future date")
+        }
+    }
+}
+
+// MARK: - 5. InvitationsCore Tests
+
+private func testInvitations() {
+    let ics = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "METHOD:REQUEST",
+        "BEGIN:VEVENT",
+        "UID:test-uid-12345",
+        "SEQUENCE:2",
+        "DTSTART;TZID=Pacific Standard Time:20261215T100000",
+        "DURATION:PT1H30M",
+        "SUMMARY:Project Sync ",
+        " (Q4 Review)",
+        "LOCATION:Room 4B",
+        "ORGANIZER;CN=\"Alice Manager\":mailto:alice@example.com",
+        "ATTENDEE;CN=\"Erik\";PARTSTAT=NEEDS-ACTION:mailto:erik@example.com",
+        "END:VEVENT",
+        "END:VCALENDAR"
+    ].joined(separator: "\r\n")
+
+    let inv = ICS.parse(ics)
+    expect(inv != nil, "ICS.parse succeeds")
+    expectEqual(inv?.uid, "test-uid-12345", "ICS UID")
+    expectEqual(inv?.title, "Project Sync (Q4 Review)", "ICS unfolds folded lines")
+    expectEqual(inv?.location, "Room 4B", "ICS location")
+    expectEqual(inv?.organizer?.email, "alice@example.com", "ICS organizer email")
+    expectEqual(inv?.me("erik@example.com")?.answer, .unanswered, "ICS attendee status")
+    if let inv {
+        expectEqual(Int(inv.end.timeIntervalSince(inv.start)), 5400, "ICS DURATION PT1H30M = 5400s")
+        let replyRaw = ICS.replyEmail(.accepted, inv: inv, from: "erik@example.com", to: "alice@example.com")
+        let padded = replyRaw.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+            + String(repeating: "=", count: (4 - replyRaw.count % 4) % 4)
+        let decoded = Data(base64Encoded: padded).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        expect(decoded.contains("method=REPLY"), "ICS.replyEmail builds text/calendar method=REPLY")
+    }
+
+    let msg = MailMessage(
+        id: "m1", threadID: "t1", account: "erik@example.com",
+        from: "Alice <alice@example.com>", fromName: "Alice",
+        to: "erik@example.com, bob@example.com, noreply@service.com",
+        cc: "", subject: "Re: Fwd: Lunch Friday",
+        date: Date(), snippet: "Let's meet", unread: false,
+        messageIDHeader: "", references: "", replyTo: "",
+        html: "<p>Let's meet tomorrow at 2pm</p>",
+        attachments: [], inline: [:]
+    )
+    let pre = EventPrefill.from(msg)
+    expectEqual(pre.title, "Lunch Friday", "EventPrefill strips Re:/Fwd:")
+    expect(pre.guests.contains("alice@example.com") && pre.guests.contains("bob@example.com"), "EventPrefill collects guests")
+    expect(!pre.guests.contains("erik@example.com") && !pre.guests.contains("noreply@service.com"), "EventPrefill excludes me & noreply")
+}
+
+// MARK: - 6. SpamFilterCore Tests
+
+@MainActor
+private func testSpamFilter() {
+    let filename = "test-spam-\(UUID().uuidString).json"
+    let engine = BayesianSpamEngine(filename: filename)
+    defer { engine.forgetEverything() }
+
+    var spams: [MailThread] = []
+    var hams: [MailThread] = []
+    for i in 0..<20 {
+        spams.append(MailThread(
+            account: "a@b.com", threadID: "s\(i)", subject: "URGENT FREE CRYPTO PRIZE!!!",
+            from: "Promo Bot", participants: [], snippet: "Claim your free bitcoin lottery payout now",
+            date: Date(), unread: true, messageCount: 1, labelIDs: ["SPAM"],
+            fromAddress: "bot\(i)@spammer.biz", unsubscribe: "http://unsub"
+        ))
+        hams.append(MailThread(
+            account: "a@b.com", threadID: "h\(i)", subject: "Quarterly architecture review notes",
+            from: "Sarah Chen", participants: [], snippet: "Here are the roadmap notes from our team meeting yesterday",
+            date: Date(), unread: false, messageCount: 2, labelIDs: ["INBOX"],
+            fromAddress: "sarah@company.org"
+        ))
+    }
+    engine.learn(spams, spam: true)
+    engine.learn(hams, spam: false)
+
+    expect(engine.ready, "BayesianSpamEngine ready after 20 spam + 20 ham")
+    expectEqual(engine.spamCount, 20, "spamCount == 20")
+    expectEqual(engine.hamCount, 20, "hamCount == 20")
+
+    let testSpam = MailThread(
+        account: "a@b.com", threadID: "probe-s", subject: "FREE CRYPTO LOTTERY!!!",
+        from: "Promo", participants: [], snippet: "Claim your bitcoin prize payout",
+        date: Date(), unread: true, messageCount: 1, labelIDs: ["INBOX"],
+        fromAddress: "deal@spammer.biz"
+    )
+    let testHam = MailThread(
+        account: "a@b.com", threadID: "probe-h", subject: "Architecture roadmap notes",
+        from: "Sarah Chen", participants: [], snippet: "Meeting notes for our team review",
+        date: Date(), unread: true, messageCount: 1, labelIDs: ["INBOX"],
+        fromAddress: "sarah@company.org"
+    )
+    expect(engine.score(testSpam) >= BayesianSpamEngine.cutoff, "Obvious spam scores >= 0.90 (got \(engine.score(testSpam)))")
+    expect(engine.score(testHam) < 0.2, "Obvious ham scores < 0.20 (got \(engine.score(testHam)))")
+}
+
+// MARK: - 7. SyncFormat & QuietTimesCore Tests
+
+private func testSyncAndQuietTimes() {
+    let now = Date(timeIntervalSince1970: 1_796_000_000)
+    let snoozed = SnoozedMail(
+        id: "me@example.com|t99", account: "me@example.com", threadID: "t99",
+        subject: "Follow up", from: "Bob", fromAddress: "bob@example.com",
+        snippet: "Later", unsnoozeAt: now.addingTimeInterval(3600),
+        messageCount: 3, date: now
+    )
+    let dto = SnoozeDTO(snoozed)
+    let text1 = SyncCoding.text(dto)
+    let text2 = SyncCoding.text(dto)
+    expect(text1 != nil && text1 == text2, "SyncCoding.text is deterministic")
+    if let text1 {
+        let decoded = SyncCoding.decode(SnoozeDTO.self, text1)?.mail
+        expectEqual(decoded?.id, snoozed.id, "SnoozeDTO round-trip id")
+        expectEqual(decoded?.subject, snoozed.subject, "SnoozeDTO round-trip subject")
+        expectEqual(decoded?.messageCount, 3, "SnoozeDTO round-trip messageCount")
+    }
+
+    // WorkHours
+    var wh = WorkHours(on: true, days: [2, 3, 4, 5, 6], start: 9 * 60, end: 17 * 60)
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = .current
+    // Wednesday 2026-12-09 10:30 AM
+    let wedMorning = cal.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 10, minute: 30))!
+    let wedNight = cal.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 21, minute: 0))!
+    let satMorning = cal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 10, minute: 30))!
+    expect(wh.contains(wedMorning), "WorkHours allows Wednesday 10:30")
+    expect(!wh.contains(wedNight), "WorkHours blocks Wednesday 21:00")
+    expect(!wh.contains(satMorning), "WorkHours blocks Saturday 10:30")
+
+    wh.on = false
+    expect(wh.contains(satMorning), "WorkHours disabled always allows")
+}
+
+// MARK: - Main Entry
+
+@main
+struct PilotMailCoreTestRunner {
+    static func main() async {
+        testMIME()
+        testSearchQuery()
+        testLinkGuard()
+        testOutgoingCore()
+        testInvitations()
+        testSpamFilter()
+        testSyncAndQuietTimes()
+
+        if failedMessages.isEmpty {
+            print("✅ All \(passedCount) PilotMail core unit tests passed!")
+        } else {
+            for msg in failedMessages { print(msg) }
+            print("❌ \(failedMessages.count) failed, \(passedCount) passed.")
+            exit(1)
+        }
+    }
+}

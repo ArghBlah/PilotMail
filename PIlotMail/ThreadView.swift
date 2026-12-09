@@ -73,6 +73,7 @@ struct ThreadView: View {
     @State private var revealed = false
     @State private var heavy = false
     @State private var calm = CalmRead.shared
+    @ObservedObject private var shortcuts = KeyboardShortcutStore.shared
     private let readingProgress = ReadingProgress.shared
     @State private var scrollProxy: ScrollViewProxy?
     @State private var cachedWordCount = 0
@@ -315,8 +316,42 @@ struct ThreadView: View {
             .pilotTip("Make a to-do from the newest email in this conversation (N)")
         }
         .background {
-            // ⌘P prints the conversation.
-            Button("") { printAll() }.keyboardShortcut("p", modifiers: .command).hidden().disabled(messages.isEmpty)
+            // Live-updating customizable conversation shortcuts (Settings → Keyboard)
+            Group {
+                Button("") { printAll() }
+                    .customKeyboardShortcut("print", store: shortcuts)
+                    .disabled(messages.isEmpty)
+                Button("") {
+                    if let m = messages.last { openWindow(value: ComposeDraft.reply(to: m, all: false, me: m.account)) }
+                }
+                    .customKeyboardShortcut("reply", store: shortcuts)
+                    .disabled(messages.isEmpty)
+                Button("") {
+                    if let m = messages.last { openWindow(value: ComposeDraft.reply(to: m, all: true, me: m.account)) }
+                }
+                    .customKeyboardShortcut("replyAll", store: shortcuts)
+                    .disabled(messages.isEmpty)
+                Button("") {
+                    if let m = messages.last { forward(m) }
+                }
+                    .customKeyboardShortcut("forward", store: shortcuts)
+                    .disabled(messages.isEmpty)
+                Button("") { Task { await model.archive(conversation) } }
+                    .customKeyboardShortcut("archive", store: shortcuts)
+                Button("") { Task { await model.delete(conversation) } }
+                    .customKeyboardShortcut("delete", store: shortcuts)
+                Button("") { Task { await model.setUnread(conversation, !conversation.unread) } }
+                    .customKeyboardShortcut("markUnread", store: shortcuts)
+                Button("") { Task { await model.moveToInbox(conversation) } }
+                    .customKeyboardShortcut("moveToInbox", store: shortcuts)
+                Button("") { sheet = .snooze }
+                    .customKeyboardShortcut("snooze", store: shortcuts)
+                Button("") { MuteStore.shared.confirmMute(conversation, model: model) }
+                    .customKeyboardShortcut("mute", store: shortcuts)
+            }
+            .opacity(0)
+            .allowsHitTesting(false)
+            .disabled(model.commandBarOpen)
         }
     }
 

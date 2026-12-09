@@ -1,4 +1,5 @@
 import SwiftUI
+import EventKit
 
 // MARK: - Calendar Invitations on iPhone (backed by InvitationsCore)
 
@@ -51,12 +52,24 @@ enum PhoneInviteResponder {
         InviteAnswerStore.remember(a, inv.uid)
 
         var added = ""
-        if a != .declined, !inv.isCancellation, let c = model.clients[account] {
-            let body = CalendarAPI.body(title: inv.title, start: inv.start, end: inv.shownEnd,
-                                        allDay: inv.allDay, location: inv.location, notes: inv.notes)
-            if (try? await CalendarAPI(client: c).create(calendarID: "primary", body)) != nil {
-                added = " Added to your Google Calendar."
-                await model.loadEvents()
+        if a != .declined, !inv.isCancellation {
+            if let c = model.clients[account] {
+                let body = CalendarAPI.body(title: inv.title, start: inv.start, end: inv.shownEnd,
+                                            allDay: inv.allDay, location: inv.location, notes: inv.notes)
+                if (try? await CalendarAPI(client: c).create(calendarID: "primary", body)) != nil {
+                    added = " Added to your Google Calendar."
+                    await model.loadEvents()
+                }
+            } else if await PhoneAppleCalendar.shared.requestAccess(),
+                      let cal = PhoneAppleCalendar.shared.store.defaultCalendarForNewEvents {
+                if (try? PhoneAppleCalendar.shared.save(
+                    calendarID: cal.calendarIdentifier, eventID: nil,
+                    title: inv.title, start: inv.start, end: inv.shownEnd,
+                    allDay: inv.allDay, location: inv.location, notes: inv.notes
+                )) != nil {
+                    added = " Added to Apple Calendar (\(cal.title))."
+                    await model.loadEvents()
+                }
             }
         }
         return "\(a.word). A reply went to \(who).\(added)"

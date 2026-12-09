@@ -521,9 +521,12 @@ final class AppModel {
             guard account(email) != nil else { MailCheckProgress.shared.skip(email); return nil }       // removed while loading
             if loaded.count >= inboxLimit { inboxFull.insert(email) } else { inboxFull.remove(email) }
             // (5.0) Blocked senders' mail goes to Spam instead of showing up.
-            let fresh = Screener.shared.screen(            // (7.5) kept-out first-time senders to the archive
-                MuteStore.shared.screen(SenderRules.shared.screen(loaded, model: self), model: self), model: self)   // (5.3) and muted ones to Deleted Items
-                .filter { !SnoozeManager.shared.isSnoozed($0.id, groupKey: groupKey(for: $0.id)) }
+            let fresh = VisualRuleBuilderStore.shared.screen(
+                Screener.shared.screen(            // (7.5) kept-out first-time senders to the archive
+                    MuteStore.shared.screen(SenderRules.shared.screen(loaded, model: self), model: self), model: self),   // (5.3) and muted ones to Deleted Items
+                model: self
+            )
+            .filter { !SnoozeManager.shared.isSnoozed($0.id, groupKey: groupKey(for: $0.id)) }
             SpamFilter.shared.review(fresh)                      // (5.1) "Probably spam" badges
             // A conversation with new messages: its saved copy in memory is out of date.
             let old = Dictionary(inboxThreads.filter { $0.account == email }.map { ($0.id, $0.messageCount) },

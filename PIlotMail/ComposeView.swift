@@ -708,13 +708,6 @@ struct ComposeView: View {
         if draft.pgpSign || draft.pgpEncrypt {
             let pgpManager = PGPManager.shared
 
-            // Collect recipients for encryption
-            var recipientEmails: [String] = []
-            if draft.pgpEncrypt {
-                let allRecipients = draft.to + (draft.cc.isEmpty ? "" : ", " + draft.cc) + (draft.bcc.isEmpty ? "" : ", " + draft.bcc)
-                recipientEmails = MIME.splitAddressList(allRecipients).map { MIME.address($0).lowercased() }
-            }
-
             // Build MIME message first
             let mimeMessage = MIME.build(from: draft.from, to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject, body: plainBody,
                                          html: htmlBody,
@@ -729,9 +722,9 @@ struct ComposeView: View {
                 var dataForNextStep = Data(mimeMessage.utf8)
                 var passphrase: String? = nil
 
-                if draft.pgpSign && signKeyFP != nil {
+                if draft.pgpSign, let signKeyFP {
                     // Try signing without passphrase first; if it fails with bad passphrase, prompt user
-                    var signResult = try await pgpManager.sign(data: dataForNextStep, keyFingerprint: signKeyFP!, armor: true, detach: false, passphrase: nil)
+                    var signResult = try await pgpManager.sign(data: dataForNextStep, keyFingerprint: signKeyFP, armor: true, detach: false, passphrase: nil)
                     if !signResult.success, let err = signResult.error?.lowercased(),
                        err.contains("bad passphrase") || err.contains("no passphrase") || err.contains("passphrase") {
                         // Prompt for passphrase
@@ -748,7 +741,7 @@ struct ComposeView: View {
                         }
                         passphrase = pgpPassphrase
                         pgpPassphrase = ""
-                        signResult = try await pgpManager.sign(data: dataForNextStep, keyFingerprint: signKeyFP!, armor: true, detach: false, passphrase: passphrase)
+                        signResult = try await pgpManager.sign(data: dataForNextStep, keyFingerprint: signKeyFP, armor: true, detach: false, passphrase: passphrase)
                     }
                     if signResult.success, let signedData = signResult.data {
                         // Use the raw signed data for the next step (encrypt), not the armored string
@@ -764,7 +757,7 @@ struct ComposeView: View {
                 if draft.pgpEncrypt && !encryptKeyFPs.isEmpty {
                     // For encrypt with sign, we might need passphrase for the signing key
                     var encryptPassphrase: String? = nil
-                    if draft.pgpSign, let signFP = signKeyFP {
+                    if draft.pgpSign, signKeyFP != nil {
                         // Check if the signing key needs a passphrase by trying a quick operation
                         // (We already handled it above, so just use the same passphrase if needed)
                         encryptPassphrase = passphrase

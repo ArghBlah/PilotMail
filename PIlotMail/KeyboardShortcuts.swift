@@ -122,10 +122,10 @@ final class KeyboardShortcutStore: ObservableObject {
         KeyboardShortcut(id: "clearCompleted", name: "Clear Completed To-dos", category: "Mail Actions", key: "k", modifiers: [.command, .option]),
         KeyboardShortcut(id: "attachments", name: "Attachment Hub", category: "Mail Actions", key: "a", modifiers: [.command, .shift]),
 
-        // Conversation actions (when reading — distinct from global Mail Actions)
-        KeyboardShortcut(id: "reply", name: "Reply", category: "Conversation", key: "r", modifiers: [.shift]),
-        KeyboardShortcut(id: "replyAll", name: "Reply All", category: "Conversation", key: "a", modifiers: [.shift]),
-        KeyboardShortcut(id: "forward", name: "Forward", category: "Conversation", key: "f", modifiers: [.shift]),
+        // Conversation actions (when reading — distinct from global Mail Actions & safe with text input)
+        KeyboardShortcut(id: "reply", name: "Reply", category: "Conversation", key: "r", modifiers: [.control, .command]),
+        KeyboardShortcut(id: "replyAll", name: "Reply All", category: "Conversation", key: "r", modifiers: [.control, .shift, .command]),
+        KeyboardShortcut(id: "forward", name: "Forward", category: "Conversation", key: "f", modifiers: [.control, .command]),
         KeyboardShortcut(id: "archive", name: "Archive", category: "Conversation", key: "e", modifiers: [.command]),
         KeyboardShortcut(id: "delete", name: "Delete", category: "Conversation", key: "delete", modifiers: [.command]),
         KeyboardShortcut(id: "markUnread", name: "Mark Read/Unread", category: "Conversation", key: "u", modifiers: [.command]),
@@ -240,6 +240,11 @@ final class KeyboardShortcutStore: ObservableObject {
     /// Check if a shortcut has a custom mapping.
     func isCustom(_ shortcut: KeyboardShortcut) -> Bool {
         customKeys[shortcut.id] != nil || customModifiers[shortcut.id] != nil
+    }
+
+    /// Safe lookup by shortcut ID.
+    func shortcut(id: String) -> KeyboardShortcut? {
+        all.first { $0.id == id }
     }
 }
 
@@ -398,24 +403,44 @@ struct KeyboardShortcutsSettings: View {
     }
 }
 
-// MARK: - ContentView Integration
-//
-// In ContentView, replace hardcoded .keyboardShortcut() calls with:
-// .keyboardShortcut(shortcut.currentKeyEquivalent(using: store),
-//                   modifiers: shortcut.currentKeyEquivalentModifiers(using: store))
-//
-// Where 'shortcut' is KeyboardShortcutStore.shared.all.first { $0.id == "go.mail" }!
+// MARK: - View Integration
 
-/// Helper to find a shortcut by ID and apply it as a keyboardShortcut modifier.
 extension View {
+    /// Converts a stored key name ("delete", "return", "space", "a", etc.) into a SwiftUI KeyEquivalent.
+    private static func keyEquivalent(for keyStr: String) -> KeyEquivalent {
+        switch keyStr.lowercased() {
+        case "delete", "backspace": return .delete
+        case "return", "enter": return .return
+        case "escape", "esc": return .escape
+        case "tab": return .tab
+        case "space": return .space
+        case "up": return .upArrow
+        case "down": return .downArrow
+        case "left": return .leftArrow
+        case "right": return .rightArrow
+        default: return KeyEquivalent(keyStr.first ?? " ")
+        }
+    }
+
     /// Applies a customizable keyboard shortcut from the store.
     @MainActor
     func keyboardShortcut(_ shortcut: KeyboardShortcut, store: KeyboardShortcutStore) -> some View {
         let keyStr = shortcut.currentKeyEquivalent(using: store)
-        let keyEquiv = KeyEquivalent(keyStr.first ?? " ")
+        let keyEquiv = Self.keyEquivalent(for: keyStr)
         return self.keyboardShortcut(
             keyEquiv,
             modifiers: shortcut.currentKeyEquivalentModifiers(using: store)
         )
+    }
+
+    /// Safely applies a customizable keyboard shortcut by ID (no force-unwrap).
+    @MainActor
+    @ViewBuilder
+    func customKeyboardShortcut(_ id: String, store: KeyboardShortcutStore) -> some View {
+        if let s = store.shortcut(id: id) {
+            self.keyboardShortcut(s, store: store)
+        } else {
+            self
+        }
     }
 }

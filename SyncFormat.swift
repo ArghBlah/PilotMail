@@ -34,7 +34,7 @@ struct SyncLedger: Codable {
     var uploaded = ""     // fingerprint of the last file sent
 }
 
-enum SyncKind: String, CaseIterable { case todo, tag, project, meta, group, setting }
+enum SyncKind: String, CaseIterable { case todo, tag, project, meta, group, setting, snooze }
 
 enum SyncTime {
     static func ms(_ d: Date) -> Int64 { Int64((d.timeIntervalSince1970 * 1000).rounded()) }
@@ -142,4 +142,40 @@ struct GroupDTO: Codable {
     var memberKeys: [String]
     init(_ g: MergeGroup) { id = g.id; title = g.title; memberKeys = g.memberKeys }
     func apply(to g: MergeGroup) { g.title = title; g.memberKeys = memberKeys }
+}
+
+/// A snoozed conversation synchronized across Mac and iPhone.
+struct SnoozeDTO: Codable {
+    var id, account, subject, from, fromAddress, snippet: String
+    var threadID: String?
+    var unsnoozeAt, date: Int64
+    var messageCount: Int
+
+    init(_ s: SnoozedMail) {
+        id = s.id
+        account = s.account
+        threadID = s.threadID
+        subject = s.subject
+        from = s.from
+        fromAddress = s.fromAddress
+        snippet = s.snippet
+        unsnoozeAt = SyncTime.ms(s.unsnoozeAt)
+        date = SyncTime.ms(s.date)
+        messageCount = s.messageCount
+    }
+
+    var mail: SnoozedMail {
+        SnoozedMail(
+            id: id,
+            account: account,
+            threadID: threadID,
+            subject: subject,
+            from: from,
+            fromAddress: fromAddress,
+            snippet: snippet,
+            unsnoozeAt: SyncTime.date(unsnoozeAt),
+            messageCount: messageCount,
+            date: SyncTime.date(date)
+        )
+    }
 }

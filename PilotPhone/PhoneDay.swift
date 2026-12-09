@@ -39,7 +39,8 @@ struct PhoneTodayView: View {
 
                 Section {
                     if todayEvents.isEmpty {
-                        Text(model.accounts.contains { !$0.isIMAP } ? "Nothing on your calendar today." : "Add a Gmail account to see your Google calendar here.")
+                        let hasCalendars = model.accounts.contains { !$0.isIMAP } || (PhoneAppleCalendar.shared.enabled && PhoneAppleCalendar.shared.hasAccess)
+                        Text(hasCalendars ? "Nothing on your calendar today." : "Add a Gmail account or enable Apple Calendar in Settings to see your events here.")
                             .foregroundStyle(.secondary)
                     }
                     ForEach(todayEvents) { e in PhoneEventRow(event: e) }

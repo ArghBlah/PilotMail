@@ -154,6 +154,9 @@ struct LocalState {
         for g in (try? context.fetch(FetchDescriptor<MergeGroup>())) ?? [] {
             groups[g.id] = g; recs[.group, default: [:]][g.id] = Self.record(GroupDTO(g))
         }
+        for s in SnoozeManager.shared.snoozed {
+            recs[.snooze, default: [:]][s.id] = Self.record(SnoozeDTO(s))
+        }
         if settings { recs[.setting] = SyncSettingsList.local() }
         records = recs
     }
@@ -216,6 +219,10 @@ struct LocalState {
                 dto.apply(to: t); touchedTodos.append(t)
             } else if let t = todos[id] { context.delete(t); todos[id] = nil; goneTodos.append(id) }
             done.insert("todo|\(id)")
+        }
+
+        for id in SnoozeManager.shared.applyFromSync(changes[.snooze] ?? [:]) {
+            done.insert("snooze|\(id)")
         }
 
         guard !done.isEmpty else { return done }

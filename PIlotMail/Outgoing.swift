@@ -488,7 +488,7 @@ struct PGPKeyManagementView: View {
 
     private func importKey() async {
         do {
-            try await pgpManager.importKey(armored: importText, isPrivate: importIsPrivate)
+            _ = try await pgpManager.importKey(armored: importText, isPrivate: importIsPrivate)
             importText = ""
             importIsPrivate = false
             showImport = false

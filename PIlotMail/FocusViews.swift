@@ -231,7 +231,7 @@ struct EmailFocusPane: View {
             }
             .sheet(item: $sheet) { kind in
                 ActionPickerSheet(kind: kind, conversations: [c], onSnooze: { conv, date in
-                    Task { await SnoozeManager.shared.snooze(conv, until: date) }
+                    SnoozeManager.shared.snooze(conv, until: date)
                 })
             }
         } else {

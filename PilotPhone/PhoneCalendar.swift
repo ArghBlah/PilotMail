@@ -75,6 +75,12 @@ final class PhoneCalendarStore {
                 failed.append(a.email)
             }
         }
+        // Merge Apple Calendar (EventKit) events and editable calendars if enabled.
+        let apple = PhoneAppleCalendar.shared
+        if apple.enabled && apple.hasAccess {
+            found += apple.events(from: range.start, to: range.end)
+            lists += apple.editableChoices()
+        }
         // The same meeting can be on two of your calendars: show it once.
         var seen: Set<String> = []
         months[key] = found.sorted { $0.start < $1.start }.filter { e in
@@ -92,6 +98,29 @@ final class PhoneCalendarStore {
     /// Returns a message if it didn't work.
     func save(_ body: EventBody, calendar: PhoneCalendarChoice?, existing: CalEvent?, model: PhoneModel) async -> String? {
         let account = existing?.account ?? calendar?.account ?? ""
+        if account == PhoneAppleCalendar.accountKey {
+            let calID = existing?.calendarID ?? calendar?.entry.id ?? ""
+            let start = Self.eventDate(body.start) ?? Date()
+            let end = Self.eventDate(body.end) ?? start.addingTimeInterval(3600)
+            let allDay = body.start.date != nil
+            let appleEnd = allDay ? (Calendar.current.date(byAdding: .day, value: -1, to: end) ?? end) : end
+            do {
+                try PhoneAppleCalendar.shared.save(
+                    calendarID: calID,
+                    eventID: existing?.eventID,
+                    title: body.summary,
+                    start: start,
+                    end: max(start, appleEnd),
+                    allDay: allDay,
+                    location: body.location,
+                    notes: body.description
+                )
+            } catch {
+                return "Apple Calendar didn't save the event: \(error.localizedDescription)"
+            }
+            await reloadAfterChange(model)
+            return nil
+        }
         guard let client = model.clients[account] else { return "That account needs to sign in again (Settings → Accounts)." }
         let api = CalendarAPI(client: client)
         do {
@@ -104,6 +133,23 @@ final class PhoneCalendarStore {
             return "Google didn't take the change: \(error.localizedDescription)"
         }
         await reloadAfterChange(model)
+        return nil
+    }
+
+    private static func eventDate(_ t: GTime) -> Date? {
+        if let dt = t.dateTime {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = f.date(from: dt) { return d }
+            f.formatOptions = [.withInternetDateTime]
+            return f.date(from: dt)
+        }
+        if let ds = t.date {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.dateFormat = "yyyy-MM-dd"
+            return f.date(from: ds)
+        }
         return nil
     }
 
@@ -133,6 +179,15 @@ final class PhoneCalendarStore {
     }
 
     func delete(_ e: CalEvent, model: PhoneModel) async -> String? {
+        if e.account == PhoneAppleCalendar.accountKey {
+            do {
+                try PhoneAppleCalendar.shared.delete(eventID: e.eventID)
+            } catch {
+                return "Couldn't delete from Apple Calendar: \(error.localizedDescription)"
+            }
+            await reloadAfterChange(model)
+            return nil
+        }
         guard let client = model.clients[e.account] else { return "That account needs to sign in again (Settings → Accounts)." }
         do {
             try await CalendarAPI(client: client).delete(calendarID: e.calendarID, eventID: e.eventID)
@@ -194,8 +249,8 @@ struct PhoneCalendarView: View {
                 } footer: {
                     if let p = store.problem {
                         Text(p).foregroundStyle(.orange)
-                    } else if model.accounts.allSatisfy(\.isIMAP) {
-                        Text("Calendars come from Gmail and Google Workspace accounts. Add one in Settings to see yours here.")
+                    } else if model.accounts.allSatisfy(\.isIMAP) && !(PhoneAppleCalendar.shared.enabled && PhoneAppleCalendar.shared.hasAccess) {
+                        Text("Add a Gmail account or turn on Apple Calendar in Settings → Calendars to see your events here.")
                     }
                 }
             }
@@ -218,7 +273,8 @@ struct PhoneCalendarView: View {
             }
             .contentMargins(.bottom, 80, for: .scrollContent)      // (4.6) room so the button never covers the last item
             .overlay(alignment: .bottomTrailing) {      // (4.6)
-                PhoneNewButton(title: "New Event", disabled: model.accounts.allSatisfy(\.isIMAP)) {
+                let canAdd = !model.accounts.allSatisfy(\.isIMAP) || (PhoneAppleCalendar.shared.enabled && PhoneAppleCalendar.shared.hasAccess)
+                PhoneNewButton(title: "New Event", disabled: !canAdd) {
                     editing = PhoneEventEdit(event: nil, day: selected)
                 }
             }
@@ -493,7 +549,7 @@ struct PhoneEventEditor: View {
                                     allDay: allDay, location: location, notes: notes)
         if isNew { lastCalendar = calendarID }
         let err: String?
-        if isNew, inviteGuests, let pre = edit.prefill, !pre.guests.isEmpty, let chosen {
+        if isNew, inviteGuests, let pre = edit.prefill, !pre.guests.isEmpty, let chosen, chosen.account != PhoneAppleCalendar.accountKey {
             err = await store.saveWithGuests(body, guests: pre.guests, calendar: chosen, model: model)
         } else {
             err = await store.save(body, calendar: chosen, existing: edit.event, model: model)

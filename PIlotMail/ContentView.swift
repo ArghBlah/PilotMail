@@ -24,6 +24,7 @@ struct ContentView: View {
     @State private var focus = PilotFocus.shared
     @State private var rhythm = DayRhythm.shared
     @State private var routines = RoutineStore.shared
+    @ObservedObject private var shortcuts = KeyboardShortcutStore.shared
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var sidebarAutoHidden = false   // we folded it for space (not you)
     @State private var windowWidth: CGFloat = 1200
@@ -204,38 +205,37 @@ struct ContentView: View {
             if case .folder = current {} else { model.closeFolder() }
         }
         .background {
-            // Keyboard shortcuts for the switcher - now customizable via Settings → Keyboard
-            let store = KeyboardShortcutStore.shared
+            // Live-updating customizable keyboard shortcuts (Settings → Keyboard → Customize ⌘+Key Shortcuts)
             Group {
                 Button("") { sidebar = .mail }
-                    .keyboardShortcut(store.all.first { $0.id == "go.mail" }!, store: store)
+                    .customKeyboardShortcut("go.mail", store: shortcuts)
                 Button("") { sidebar = .todos }
-                    .keyboardShortcut(store.all.first { $0.id == "go.todos" }!, store: store)
+                    .customKeyboardShortcut("go.todos", store: shortcuts)
                 Button("") { sidebar = .calendar }
-                    .keyboardShortcut(store.all.first { $0.id == "go.calendar" }!, store: store)
+                    .customKeyboardShortcut("go.calendar", store: shortcuts)
                 Button("") { sidebar = .routines }
-                    .keyboardShortcut(store.all.first { $0.id == "go.routines" }!, store: store)
+                    .customKeyboardShortcut("go.routines", store: shortcuts)
                 Button("") { searchOpen = true }
-                    .keyboardShortcut(store.all.first { $0.id == "search" }!, store: store)
+                    .customKeyboardShortcut("search", store: shortcuts)
                 Button("") { withPilotAnimation { commandBar.toggle() } }
-                    .keyboardShortcut(store.all.first { $0.id == "commandBar" }!, store: store)
+                    .customKeyboardShortcut("commandBar", store: shortcuts)
                     .onChange(of: commandBar) { model.commandBarOpen = commandBar }
                 // The toolbar buttons' shortcuts (here so they keep working if you remove a button).
                 Button("") { toggleFocus() }
-                    .keyboardShortcut(store.all.first { $0.id == "focus" }!, store: store)
+                    .customKeyboardShortcut("focus", store: shortcuts)
                 Button("") { Task { await model.checkMail() } }
-                    .keyboardShortcut(store.all.first { $0.id == "checkMail" }!, store: store)
+                    .customKeyboardShortcut("checkMail", store: shortcuts)
                 Button("") { Task { await model.refresh() } }
-                    .keyboardShortcut(store.all.first { $0.id == "refresh" }!, store: store)
+                    .customKeyboardShortcut("refresh", store: shortcuts)
                 Button("") { model.clearCompleted() }
-                    .keyboardShortcut(store.all.first { $0.id == "clearCompleted" }!, store: store)
+                    .customKeyboardShortcut("clearCompleted", store: shortcuts)
                     .disabled(model.completedToClear == 0)
                 Button("") { newItem() }
-                    .keyboardShortcut(store.all.first { $0.id == "compose" }!, store: store)
+                    .customKeyboardShortcut("compose", store: shortcuts)
                 Button("") { MailKeys.shared.showSheet = true }
-                    .keyboardShortcut(store.all.first { $0.id == "shortcutsHelp" }!, store: store)
+                    .customKeyboardShortcut("shortcutsHelp", store: shortcuts)
                 Button("") { openAttachmentHub() }
-                    .keyboardShortcut(store.all.first { $0.id == "attachments" }!, store: store)
+                    .customKeyboardShortcut("attachments", store: shortcuts)
             }
             .opacity(0)
             .allowsHitTesting(false)

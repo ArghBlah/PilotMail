@@ -109,7 +109,7 @@ struct MailView: View {
         }
         .sheet(item: $sheet) { kind in
             ActionPickerSheet(kind: kind, conversations: selected, onSnooze: { conv, date in
-                Task { await SnoozeManager.shared.snooze(conv, until: date) }
+                SnoozeManager.shared.snooze(conv, until: date)
             })
         }
         .onAppear(perform: takeFocus)

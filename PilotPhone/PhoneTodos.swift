@@ -327,7 +327,7 @@ final class PhoneSync {
 
     /// The iPhone carries to-dos, tags and projects, and (4.1) the settings: it keeps an exact copy of every
     /// setting record and only changes the ones you change here (Calm Mail, the Screener, VIPs…).
-    private let kinds: [SyncKind] = [.todo, .tag, .project, .setting]
+    private let kinds: [SyncKind] = [.todo, .tag, .project, .setting, .snooze]
 
     @ObservationIgnored private var soon: Task<Void, Never>?
     @ObservationIgnored private var loop: Task<Void, Never>?
@@ -632,6 +632,9 @@ struct PhoneLocalState {
         for p in (try? context.fetch(FetchDescriptor<Project>())) ?? [] {
             projects[p.id] = p; recs[.project, default: [:]][p.id] = Self.record(ProjectDTO(p))
         }
+        for s in PhoneSnooze.shared.snoozed {
+            recs[.snooze, default: [:]][s.id] = Self.record(SnoozeDTO(s))
+        }
         recs[.setting] = PhoneCalm.shared.localRecords        // (4.1)
         records = recs
     }
@@ -671,8 +674,9 @@ struct PhoneLocalState {
             done.insert("todo|\(id)")
         }
         if !done.isEmpty { try? context.save() }
-        // (4.1) Settings from your Macs.
+        // (4.1) Settings from your Macs, plus cross-device Snooze.
         for id in PhoneCalm.shared.applyFromSync(changes[.setting] ?? [:]) { done.insert("setting|\(id)") }
+        for id in PhoneSnooze.shared.applyFromSync(changes[.snooze] ?? [:]) { done.insert("snooze|\(id)") }
         return done
     }
 }
