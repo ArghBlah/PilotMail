@@ -19,7 +19,7 @@ enum SettingsPages {
         ("Mail", [
             SettingsPage(id: "accounts", title: "Accounts", icon: "person.crop.circle", parts: ["Accounts"]),
             SettingsPage(id: "contacts", title: "Contacts", icon: "person.2", parts: ["Contacts"]),
-            SettingsPage(id: "inbox", title: "Inbox", icon: "tray", parts: ["Calm Mail", "Swipes"]),
+            SettingsPage(id: "inbox", title: "Inbox", icon: "tray", parts: ["Calm Mail", "Notes", "Swipes"]),
             SettingsPage(id: "writing", title: "Writing", icon: "square.and.pencil", parts: ["Compose", "Templates"]),     // (7.8)
             SettingsPage(id: "safety", title: "Safety & Privacy", icon: "hand.raised", parts: ["Privacy", "Blocked & Allowed", "Visual Rules"]),
             SettingsPage(id: "keyboard", title: "Keyboard", icon: "keyboard", parts: ["Keyboard"])          // (7.9)
@@ -99,6 +99,7 @@ private struct SettingsDetail: View {
         case "Accounts": AccountsSettings()
         case "Contacts": ContactManagerSettings()
         case "Calm Mail": CalmMailSettings()
+        case "Notes": SelfNotesSettingsView()
         case "Swipes": SwipeSettingsView()
         case "Compose": ComposeSettings()
         case "Templates": TemplatesSettings()                    // (7.8)

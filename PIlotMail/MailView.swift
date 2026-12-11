@@ -310,6 +310,9 @@ struct MailList: View {
             case .today:
                 PilotEmpty(title: "Nothing needs you today", symbol: "sun.max", message: "No to-dos due and no reminders coming back today. A good day to get ahead (⌘2 for To-dos), or to rest.",
                            tint: .orange, accent: "leaf")
+            case .notes:
+                PilotEmpty(title: "No notes right now", symbol: "note.text", message: "Emails from eriksr@gmail.com or erik@sebellin-ross.com to yourself appear here. Start one with “to do” or “calendar” to turn it into a to-do or event automatically.",
+                           tint: .yellow)
             case .setAside:
                 PilotEmpty(title: "Nothing set aside", symbol: "tray.full", message: "Press S on an email you need to deal with properly. It goes here, out of the way, until you're ready.",
                            tint: .orange, accent: "hand.raised")
@@ -376,7 +379,7 @@ struct ConversationRow: View {
             }
             if showPictures {                    // (7.2) their photo or initials
                 SenderAvatar(name: c.latest.lastFromMe ? (c.participants.first ?? c.from) : c.from,
-                             address: c.latest.fromAddress).padding(.top, 2)
+                             address: c.latest.fromAddress.isEmpty ? (c.latest.senderAddress ?? "") : c.latest.fromAddress).padding(.top, 2)
             }
             VStack(alignment: .leading, spacing: 2) {
                 HStack {

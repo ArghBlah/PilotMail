@@ -231,14 +231,18 @@ struct MailKeyActions {
         return true
     }
 
-    /// Z: whatever the last tidy-up key moved goes back to the Inbox.
+    /// Z: undoes the most recent action (archive, delete, set aside, snooze, etc.) via UndoHistory.
     private func undo() -> Bool {
+        if !UndoHistory.shared.entries.isEmpty {
+            Task { await UndoHistory.shared.undo() }
+            return true
+        }
         let keys = MailKeys.shared
         guard !keys.lastTidied.isEmpty else { NSSound.beep(); return true }
         let back = keys.lastTidied
         keys.lastTidied = []
         let model = model
-        Task { for c in back { await model.moveToInbox(c) } }
+        Task { for c in back { await model.moveToInbox(c, recordUndo: false) } }
         if back.count == 1 { selection.wrappedValue = [back[0].id] }
         return true
     }

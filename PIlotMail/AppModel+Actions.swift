@@ -61,24 +61,116 @@ extension AppModel {
         if leavesFolder, var r = searchResults { r.removeAll { ids.contains($0.id) }; searchResults = r }
     }
 
+    // MARK: - Undo snapshot & restore (9.3)
+
+    private struct MailSnapshot {
+        let conversation: Conversation
+        let memberIDs: [String]
+        let threads: [MailThread]
+        let wasInInbox: Bool
+        let wasInReminders: Bool
+        let wasInSetAside: Bool
+        let setAside: Bool
+        let remindAt: Date?
+        let completed: Bool
+        let completedAt: Date?
+    }
+
+    private func snapshot(_ c: Conversation) -> MailSnapshot {
+        let keys = memberKeys(c.id)
+        let idSet = Set(keys)
+        let m = metas[c.id]
+        let inInbox = inboxThreads.contains { idSet.contains($0.id) }
+        let inRem = reminderThreads.contains { idSet.contains($0.id) }
+        let inAside = setAsideThreads.contains { idSet.contains($0.id) }
+        let found = (inboxThreads + reminderThreads + setAsideThreads).filter { idSet.contains($0.id) }
+        return MailSnapshot(
+            conversation: c,
+            memberIDs: keys,
+            threads: found.isEmpty ? c.threads : found,
+            wasInInbox: inInbox,
+            wasInReminders: inRem,
+            wasInSetAside: inAside,
+            setAside: m?.setAside ?? false,
+            remindAt: m?.remindAt,
+            completed: m?.completed ?? false,
+            completedAt: m?.completedAt
+        )
+    }
+
+    private func restore(_ snap: MailSnapshot, untrash: Bool = false, removeLabels: [String] = [], addLabels: [String] = []) async -> Bool {
+        let c = snap.conversation
+        let m = meta(c)
+        m.setAside = snap.setAside
+        m.remindAt = snap.remindAt
+        m.completed = snap.completed
+        m.completedAt = snap.completedAt
+        save()
+
+        if let r = snap.remindAt, r > Date() {
+            Notifier.schedule(id: "conv|\(c.id)", title: "Reminder: \(c.from)", body: c.title, at: r, level: .normal, group: .mail)
+        } else {
+            Notifier.cancel(id: "conv|\(c.id)")
+        }
+
+        removeLocally(c)
+        if snap.wasInInbox { inboxThreads = snap.threads + inboxThreads.filter { !snap.memberIDs.contains($0.id) } }
+        if snap.wasInReminders { reminderThreads = snap.threads + reminderThreads.filter { !snap.memberIDs.contains($0.id) } }
+        if snap.wasInSetAside { setAsideThreads = snap.threads + setAsideThreads.filter { !snap.memberIDs.contains($0.id) } }
+
+        if untrash {
+            for key in snap.memberIDs {
+                guard let svc = mail(forKey: key) else { continue }
+                let tid = String(key.split(separator: "|").last ?? "")
+                do { try await svc.untrash(tid) }
+                catch { errorMessage = error.localizedDescription; return false }
+            }
+        }
+
+        var add = addLabels
+        var rem = removeLabels
+        if snap.wasInInbox && !add.contains("INBOX") { add.append("INBOX") }
+        if !snap.wasInInbox && !rem.contains("INBOX") { rem.append("INBOX") }
+        if snap.wasInReminders && !add.contains(Config.reminderLabelName) { add.append(Config.reminderLabelName) }
+        if !snap.wasInReminders && !rem.contains(Config.reminderLabelName) { rem.append(Config.reminderLabelName) }
+        if snap.wasInSetAside && !add.contains(Config.setAsideLabelName) { add.append(Config.setAsideLabelName) }
+        if !snap.wasInSetAside && !rem.contains(Config.setAsideLabelName) { rem.append(Config.setAsideLabelName) }
+
+        await relabel(c, add: add, remove: rem)
+        return true
+    }
+
     // MARK: - Archive, spam, unread
 
     /// Archive: out of the inbox, kept in All Mail. Doesn't mark it "completed". (E)
-    func archive(_ c: Conversation) async {
+    func archive(_ c: Conversation, recordUndo: Bool = true) async {
+        let snap = recordUndo ? snapshot(c) : nil
         let m = meta(c)
         m.setAside = false; m.remindAt = nil
         save()
         Notifier.cancel(id: "conv|\(c.id)")
         removeLocally(c)
         await relabel(c, remove: ["INBOX", Config.reminderLabelName, Config.setAsideLabelName])
+        if let snap {
+            UndoHistory.shared.record("Archived “\(c.title)”") { [weak self] in
+                await self?.restore(snap) ?? false
+            }
+        }
     }
 
     /// Report spam: moves it to Gmail's Spam folder, which also trains Gmail's filter. (!)
-    func spam(_ c: Conversation) async {
+    func spam(_ c: Conversation, recordUndo: Bool = true) async {
+        let snap = recordUndo ? snapshot(c) : nil
         SpamFilter.shared.learn(c.threads, spam: true)        // (5.1) Pilot Mail's own filter learns too
         Notifier.cancel(id: "conv|\(c.id)")
         removeLocally(c, leavesFolder: true)
         await relabel(c, add: ["SPAM"], remove: ["INBOX", Config.reminderLabelName, Config.setAsideLabelName])
+        if let snap {
+            UndoHistory.shared.record("Reported spam “\(c.title)”") { [weak self] in
+                SpamFilter.shared.notSpam(c)
+                return await self?.restore(snap, removeLabels: ["SPAM"]) ?? false
+            }
+        }
     }
 
     /// Mark as unread / read. (U)
@@ -90,7 +182,8 @@ extension AppModel {
     // MARK: - The action bar
 
     /// Complete: done with it. Archives in Gmail. (Space)
-    func complete(_ c: Conversation) async {
+    func complete(_ c: Conversation, recordUndo: Bool = true) async {
+        let snap = recordUndo ? snapshot(c) : nil
         let m = meta(c)
         m.completed = true; m.completedAt = Date(); m.setAside = false; m.remindAt = nil
         save()
@@ -98,10 +191,16 @@ extension AppModel {
         Notifier.cancel(id: "conv|\(c.id)")
         removeLocally(c)
         await relabel(c, remove: ["INBOX", Config.reminderLabelName, Config.setAsideLabelName])
+        if let snap {
+            UndoHistory.shared.record("Completed “\(c.title)”") { [weak self] in
+                await self?.restore(snap) ?? false
+            }
+        }
     }
 
     /// Set Aside: out of the inbox, no date, waiting in the Set Aside tab. (S)
-    func setAside(_ c: Conversation) async {
+    func setAside(_ c: Conversation, recordUndo: Bool = true) async {
+        let snap = recordUndo ? snapshot(c) : nil
         let m = meta(c)
         m.setAside = true; m.remindAt = nil; m.completed = false
         save()
@@ -110,10 +209,16 @@ extension AppModel {
         removeLocally(c)
         setAsideThreads += c.threads
         await relabel(c, add: [Config.setAsideLabelName], remove: ["INBOX", Config.reminderLabelName])
+        if let snap {
+            UndoHistory.shared.record("Set aside “\(c.title)”") { [weak self] in
+                await self?.restore(snap) ?? false
+            }
+        }
     }
 
     /// Remind: out of the inbox until a date, then it comes back unread. (R, or 1–9 for days)
-    func remind(_ c: Conversation, at date: Date) async {
+    func remind(_ c: Conversation, at date: Date, recordUndo: Bool = true) async {
+        let snap = recordUndo ? snapshot(c) : nil
         let m = meta(c)
         m.remindAt = date; m.setAside = false; m.completed = false
         m.cachedTitle = c.title; m.cachedFrom = c.from
@@ -123,10 +228,16 @@ extension AppModel {
         removeLocally(c)
         reminderThreads += c.threads
         await relabel(c, add: [Config.reminderLabelName], remove: ["INBOX", Config.setAsideLabelName])
+        if let snap {
+            UndoHistory.shared.record("Reminder set for “\(c.title)”") { [weak self] in
+                await self?.restore(snap) ?? false
+            }
+        }
     }
 
     /// Back to the inbox (undoes Set Aside / Remind / Complete / Archive, and rescues mail from Spam or Trash).
-    func moveToInbox(_ c: Conversation) async {
+    func moveToInbox(_ c: Conversation, recordUndo: Bool = true) async {
+        let snap = recordUndo ? snapshot(c) : nil
         let m = meta(c)
         m.remindAt = nil; m.setAside = false; m.completed = false
         MuteStore.shared.unmute(c)                            // (5.3) back in the inbox: no longer muted
@@ -138,10 +249,16 @@ extension AppModel {
         removeLocally(c, leavesFolder: wasInSpamOrTrash)
         inboxThreads += c.threads
         await relabel(c, add: ["INBOX"], remove: [Config.reminderLabelName, Config.setAsideLabelName, "SPAM", "TRASH"])
+        if let snap {
+            UndoHistory.shared.record("Moved “\(c.title)” to Inbox") { [weak self] in
+                await self?.restore(snap) ?? false
+            }
+        }
     }
 
     /// Delete: moves to Gmail's Trash (recoverable there for 30 days). (Delete key)
-    func delete(_ c: Conversation) async {
+    func delete(_ c: Conversation, recordUndo: Bool = true) async {
+        let snap = recordUndo ? snapshot(c) : nil
         removeLocally(c, leavesFolder: true)
         Notifier.cancel(id: "conv|\(c.id)")
         for key in memberKeys(c.id) {
@@ -149,15 +266,26 @@ extension AppModel {
             do { try await svc.trash(String(key.split(separator: "|").last ?? "")) }
             catch { errorMessage = error.localizedDescription }
         }
+        if let snap {
+            UndoHistory.shared.record("Deleted “\(c.title)”") { [weak self] in
+                await self?.restore(snap, untrash: true) ?? false
+            }
+        }
     }
 
     /// Folder: files it under a Gmail label and archives it. (F)
-    func file(_ c: Conversation, labelID: String) async {
+    func file(_ c: Conversation, labelID: String, recordUndo: Bool = true) async {
+        let snap = recordUndo ? snapshot(c) : nil
         let m = meta(c)
         m.completed = true
         save()
         removeLocally(c)
         await relabel(c, add: [labelID], remove: ["INBOX", Config.reminderLabelName, Config.setAsideLabelName])
+        if let snap {
+            UndoHistory.shared.record("Filed “\(c.title)”") { [weak self] in
+                await self?.restore(snap, removeLabels: [labelID]) ?? false
+            }
+        }
     }
 
     /// List: assigns the conversation to a project. (L)
@@ -283,12 +411,22 @@ extension AppModel {
         return t
     }
 
-    func toggleDone(_ t: TodoItem) {
+    func toggleDone(_ t: TodoItem, recordUndo: Bool = true) {
+        let snap = recordUndo ? TodoDTO(t) : nil
         t.done.toggle()
         t.doneAt = t.done ? Date() : nil
         if t.done { spawnNextRepeat(of: t) }
         save()
         scheduleTodo(t)
+        if let snap {
+            let label = t.done ? "Completed “\(t.title)”" : "Reopened “\(t.title)”"
+            UndoHistory.shared.record(label) { [weak self] in
+                snap.apply(to: t)
+                self?.save()
+                self?.scheduleTodo(t)
+                return true
+            }
+        }
     }
 
 
@@ -447,12 +585,21 @@ extension AppModel {
     /// it's really on your calendar.
     @discardableResult
     func saveEvent(account: String, calendarID: String, eventID: String?, title: String,
-                   start: Date, end: Date, allDay: Bool, location: String, notes: String) async -> Bool {
+                   start: Date, end: Date, allDay: Bool, location: String, notes: String,
+                   recordUndo: Bool = true) async -> Bool {
+        let previous = (recordUndo && eventID != nil) ? events.first { $0.eventID == eventID && $0.account == account } : nil
         if account == AppleCalendar.accountKey {
             do {
                 try AppleCalendar.save(calendarID: calendarID, eventID: eventID, title: title, start: start, end: end,
                                        allDay: allDay, location: location, notes: notes)
                 await refresh()
+                if let prev = previous {
+                    UndoHistory.shared.record("Edited “\(title)”") { [weak self] in
+                        await self?.saveEvent(account: prev.account, calendarID: prev.calendarID, eventID: prev.eventID,
+                                              title: prev.title, start: prev.start, end: prev.end, allDay: prev.allDay,
+                                              location: prev.location, notes: prev.notes, recordUndo: false) ?? false
+                    }
+                }
                 return true
             } catch {
                 errorMessage = "Apple Calendar: \(error.localizedDescription)"
@@ -468,6 +615,13 @@ extension AppModel {
             if let eventID { try await CalendarAPI(client: c).update(calendarID: calendarID, eventID: eventID, body) }
             else { try await CalendarAPI(client: c).create(calendarID: calendarID, body) }
             await refresh()
+            if let prev = previous {
+                UndoHistory.shared.record("Edited “\(title)”") { [weak self] in
+                    await self?.saveEvent(account: prev.account, calendarID: prev.calendarID, eventID: prev.eventID,
+                                          title: prev.title, start: prev.start, end: prev.end, allDay: prev.allDay,
+                                          location: prev.location, notes: prev.notes, recordUndo: false) ?? false
+                }
+            }
             return true
         } catch {
             errorMessage = "Couldn't save the event: \(error.localizedDescription)"
@@ -475,7 +629,7 @@ extension AppModel {
         }
     }
 
-    func deleteEvent(_ ev: CalEvent) async {
+    func deleteEvent(_ ev: CalEvent, recordUndo: Bool = true) async {
         do {
             if ev.account == AppleCalendar.accountKey {
                 try AppleCalendar.delete(eventID: ev.eventID)
@@ -484,6 +638,13 @@ extension AppModel {
                 try await CalendarAPI(client: c).delete(calendarID: ev.calendarID, eventID: ev.eventID)
             }
             events.removeAll { $0.id == ev.id }
+            if recordUndo {
+                UndoHistory.shared.record("Deleted “\(ev.title)”") { [weak self] in
+                    await self?.saveEvent(account: ev.account, calendarID: ev.calendarID, eventID: nil,
+                                          title: ev.title, start: ev.start, end: ev.end, allDay: ev.allDay,
+                                          location: ev.location, notes: ev.notes, recordUndo: false) ?? false
+                }
+            }
         } catch { errorMessage = error.localizedDescription }
     }
 
@@ -503,11 +664,20 @@ extension AppModel {
     // MARK: - Completed & deleted to-dos
 
     /// Deleting is reversible: the to-do moves to Recently Deleted.
-    func deleteTodo(_ t: TodoItem) {
+    func deleteTodo(_ t: TodoItem, recordUndo: Bool = true) {
+        let snap = recordUndo ? TodoDTO(t) : nil
         Notifier.cancel(id: "todo-remind|\(t.id)")
         Notifier.cancel(id: "todo-due|\(t.id)")
         t.deletedAt = Date()
         save()
+        if let snap {
+            UndoHistory.shared.record("Deleted “\(t.title)”") { [weak self] in
+                snap.apply(to: t)
+                self?.save()
+                self?.scheduleTodo(t)
+                return true
+            }
+        }
     }
 
     /// Brings back a deleted or cleared to-do.

@@ -5,6 +5,7 @@ import SwiftData
 
 @main
 struct PilotPhoneApp: App {
+    @UIApplicationDelegateAdaptor(PhoneAppDelegate.self) private var appDelegate
     @State private var model = PhoneModel()
     @Environment(\.scenePhase) private var phase
 
@@ -41,6 +42,9 @@ struct PilotPhoneApp: App {
 struct PhoneRoot: View {
     @Environment(PhoneModel.self) private var model
     @AppStorage("phoneTab") private var tab = "inbox"
+    @State private var notifTodo: TodoItem?
+    @State private var missingTodoAlert = false
+    @State private var showRenewSettings = false
 
     var body: some View {
         if model.accounts.isEmpty {
@@ -64,6 +68,47 @@ struct PhoneRoot: View {
             .onOpenURL { url in
                 tab = "inbox"
                 model.composeWithFile(url)
+            }
+            .overlay(alignment: .bottom) {
+                if model.pending == nil {
+                    PhoneUndoToast()
+                        .padding(.bottom, 56)
+                        .animation(.snappy, value: UndoHistory.shared.toast?.id)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .pilotShakeToUndo)) { _ in
+                if model.pending != nil {
+                    model.undo()
+                } else if !UndoHistory.shared.entries.isEmpty {
+                    Task { await UndoHistory.shared.undo() }
+                }
+            }
+            .onChange(of: PhoneNotificationRouter.shared.pending) { _, target in
+                guard let target else { return }
+                PhoneNotificationRouter.shared.pending = nil
+                switch target {
+                case .todo(let id):
+                    tab = "todos"
+                    if let item = PhoneTodos.shared.live.first(where: { $0.id == id }) {
+                        notifTodo = item
+                    } else {
+                        missingTodoAlert = true
+                    }
+                case .renew:
+                    showRenewSettings = true
+                }
+            }
+            .sheet(item: $notifTodo) { item in
+                PhoneTodoEditor(edit: .edit(item))
+            }
+            .sheet(isPresented: $showRenewSettings) {
+                PhoneSettings()
+            }
+            .alert("That to-do was deleted.", isPresented: $missingTodoAlert) {
+                if !UndoHistory.shared.entries.isEmpty {
+                    Button("Undo") { Task { await UndoHistory.shared.undo() } }
+                }
+                Button("OK", role: .cancel) {}
             }
         }
     }
@@ -250,6 +295,7 @@ struct PhoneInbox: View {
             PhoneTabChips(
                 tab: $tab,
                 counts: [
+                    .notes: model.noteThreads.count,
                     .setAside: model.setAsideThreads.count,
                     .waiting: calm.waiting.count,
                     .screener: screened.count
@@ -295,6 +341,36 @@ struct PhoneInbox: View {
                 if let d = model.lastChecked {
                     Text("Checked at \(d.formatted(date: .omitted, time: .shortened)). Pull down to check again.")
                         .frame(maxWidth: .infinity)
+                }
+            }
+        case .notes:
+            let notes = model.noteThreads
+            if notes.isEmpty && PhoneNotes.shared.log.isEmpty {
+                Section {
+                    Text("Emails you send yourself (from eriksr@gmail.com or erik@sebellin-ross.com) appear here. Start one with “to do” or “calendar” to create a to-do or event automatically.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            } else {
+                if !notes.isEmpty {
+                    Section("Notes") {
+                        ForEach(notes) { t in inboxRow(t) }
+                    }
+                }
+                if !PhoneNotes.shared.log.isEmpty {
+                    Section("Recently turned into…") {
+                        ForEach(PhoneNotes.shared.log.prefix(10)) { entry in
+                            HStack(spacing: 10) {
+                                Image(systemName: entry.kind == "calendar" ? "calendar" : "checkmark.circle.fill")
+                                    .foregroundStyle(entry.kind == "calendar" ? .orange : .green)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.subject).font(.subheadline)
+                                    Text(entry.summary).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text(entry.date, style: .relative).font(.caption2).foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
                 }
             }
         case .setAside:

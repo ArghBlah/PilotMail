@@ -25,6 +25,9 @@ swiftc -swift-version 5 \
   "$ROOT/SpamFilterCore.swift" \
   "$ROOT/InvitationsCore.swift" \
   "$ROOT/QuietTimesCore.swift" \
+  "$ROOT/MailDedupe.swift" \
+  "$ROOT/NotesCore.swift" \
+  "$ROOT/UndoCore.swift" \
   "$ROOT/SyncFormat.swift" \
   "$ROOT/Tests/PilotMailCoreTests.swift" \
   -o "$OUT"

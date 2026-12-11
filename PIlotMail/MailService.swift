@@ -26,6 +26,7 @@ protocol MailService: Sendable {
     /// Marks one message (not the whole conversation) read or unread.
     func setMessageUnread(_ message: MailMessage, _ unread: Bool) async throws
     func trash(_ threadID: String) async throws
+    func untrash(_ threadID: String) async throws
     func send(raw: String, threadID: String?) async throws
     func counts() async throws -> MailCounts
 }

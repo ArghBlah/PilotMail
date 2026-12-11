@@ -135,7 +135,7 @@ final class PhoneTodos {
         projects = ((try? context.fetch(FetchDescriptor<Project>())) ?? []).sorted { $0.createdAt < $1.createdAt }
     }
 
-    private func save() {
+    func save() {
         try? context.save()
         reload()
     }
@@ -189,10 +189,19 @@ final class PhoneTodos {
         return t
     }
 
-    func update(_ t: TodoItem, with form: TodoForm) {
+    func update(_ t: TodoItem, with form: TodoForm, recordUndo: Bool = true) {
+        let snap = recordUndo ? TodoDTO(t) : nil
         form.apply(to: t)
         save()
         schedule(t)
+        if let snap {
+            UndoHistory.shared.record("Edited “\(t.title)”") { [weak self] in
+                snap.apply(to: t)
+                self?.save()
+                self?.schedule(t)
+                return true
+            }
+        }
     }
 
     /// (4.3) A new tag, or the one you already have with that name. It syncs to your Mac like any change.
@@ -205,12 +214,22 @@ final class PhoneTodos {
         return t
     }
 
-    func toggleDone(_ t: TodoItem) {
+    func toggleDone(_ t: TodoItem, recordUndo: Bool = true) {
+        let snap = recordUndo ? TodoDTO(t) : nil
         t.done.toggle()
         t.doneAt = t.done ? Date() : nil
         if t.done { spawnNextRepeat(of: t) }
         save()
         schedule(t)
+        if let snap {
+            let label = t.done ? "Completed “\(t.title)”" : "Reopened “\(t.title)”"
+            UndoHistory.shared.record(label) { [weak self] in
+                snap.apply(to: t)
+                self?.save()
+                self?.schedule(t)
+                return true
+            }
+        }
     }
 
     func toggleStep(_ t: TodoItem, _ id: String) {
@@ -232,10 +251,19 @@ final class PhoneTodos {
     }
 
     /// To Recently Deleted on your Mac, where it can be restored.
-    func delete(_ t: TodoItem) {
+    func delete(_ t: TodoItem, recordUndo: Bool = true) {
+        let snap = recordUndo ? TodoDTO(t) : nil
         t.deletedAt = Date()
         save()
         schedule(t)
+        if let snap {
+            UndoHistory.shared.record("Deleted “\(t.title)”") { [weak self] in
+                snap.apply(to: t)
+                self?.save()
+                self?.schedule(t)
+                return true
+            }
+        }
     }
 
     /// Done ones move to the Completed list on your Mac.
@@ -285,6 +313,8 @@ final class PhoneTodos {
             content.sound = .default
             content.interruptionLevel = .timeSensitive     // (4.4) you asked to be told at this time: can come through a Focus
             content.threadIdentifier = "todos"
+            content.categoryIdentifier = PhoneNotificationRouter.todoCategoryID
+            content.userInfo = ["kind": "todo", "id": t.id]
             let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: when)   // (8.6) to the second
             center.add(UNNotificationRequest(identifier: id, content: content,
                                              trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))

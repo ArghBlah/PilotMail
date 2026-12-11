@@ -73,6 +73,24 @@
         "PilotPhone/compile-sources",
       ],
     }, {
+      "path": "MailDedupe.swift",
+      "target-membership": [
+        "PIlotMail/compile-sources",
+        "PilotPhone/compile-sources",
+      ],
+    }, {
+      "path": "NotesCore.swift",
+      "target-membership": [
+        "PIlotMail/compile-sources",
+        "PilotPhone/compile-sources",
+      ],
+    }, {
+      "path": "UndoCore.swift",
+      "target-membership": [
+        "PIlotMail/compile-sources",
+        "PilotPhone/compile-sources",
+      ],
+    }, {
       "kind": "folder",
       "path": "PIlotMail",
       "target-membership": [

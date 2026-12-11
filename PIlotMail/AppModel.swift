@@ -6,7 +6,7 @@ import AuthenticationServices
 
 enum AppMode: Hashable { case mail, todos, calendar, routines }
 enum MailFilter: String, CaseIterable, Identifiable {
-    case inbox = "Inbox", today = "Today", setAside = "Set Aside", upcoming = "Upcoming",
+    case inbox = "Inbox", today = "Today", notes = "Notes", setAside = "Set Aside", upcoming = "Upcoming",
          waiting = "Waiting On", newsletters = "Newsletters", receipts = "Receipts",    // (7.2) receipts
          screener = "Screener"                                                           // (7.5) only shown while it's on
     var id: String { rawValue }
@@ -35,9 +35,13 @@ final class AppModel {
     var accounts: [Account] = [] { didSet { saveAccounts() } }
 
     // Mail
-    var inboxThreads: [MailThread] = []
-    var reminderThreads: [MailThread] = []
-    var setAsideThreads: [MailThread] = []
+    var inboxThreads: [MailThread] = [] { didSet { recomputeTwins() } }
+    var reminderThreads: [MailThread] = [] { didSet { recomputeTwins() } }
+    var setAsideThreads: [MailThread] = [] { didSet { recomputeTwins() } }
+    /// (9.3) The same email in two of your accounts: kept copy's ID → the other copies' IDs.
+    private(set) var twinsOf: [String: [String]] = [:]
+    /// (9.3) The copies left out of lists because another account has the same email: copy → the kept one.
+    private(set) var hiddenTwins: [String: String] = [:]
     var sentThreads: [MailThread] = []                 // recent Sent conversations, for Waiting On
     var searchResults: [MailThread]?
     var searchProblem: String?                          // (8.6) why the last search couldn't be understood
@@ -534,6 +538,7 @@ final class AppModel {
             for t in fresh where old[t.id].map({ $0 != t.messageCount }) ?? false { messageCache[t.id] = nil }
             let changed = fresh.filter { old[$0.id] != $0.messageCount }.count
             inboxThreads = inboxThreads.filter { $0.account != email } + fresh
+            SelfNotes.shared.process(fresh, model: self)           // (9.3) notes to yourself ("to do" / "calendar")
             CalmMail.shared.updateDelivery(self, notify: false)    // so held-back mail never flashes up
             MailCheckProgress.shared.done(email, new: changed, total: fresh.count)
             return nil
@@ -871,8 +876,22 @@ final class AppModel {
     }
 
     func memberKeys(_ conversationKey: String) -> [String] {
-        if let g = groups.first(where: { $0.id == conversationKey }) { return g.memberKeys }
-        return [conversationKey]
+        let base = groups.first(where: { $0.id == conversationKey })?.memberKeys ?? [conversationKey]
+        // (9.3) Acting on an email acts on its copies in your other accounts too.
+        let twins = base.flatMap { twinsOf[$0] ?? [] }
+        return twins.isEmpty ? base : base + twins.filter { !base.contains($0) }
+    }
+
+    /// (9.3) Works out which conversations are the same email in another of your accounts.
+    private func recomputeTwins() {
+        var twins: [String: [String]] = [:]
+        for list in [inboxThreads, reminderThreads, setAsideThreads] where list.count > 1 {
+            for (k, v) in MailDedupe.collapse(list).twins { twins[k, default: []].append(contentsOf: v) }
+        }
+        var hidden: [String: String] = [:]
+        for (kept, copies) in twins { for c in copies { hidden[c] = kept } }
+        if twins != twinsOf { twinsOf = twins }
+        if hidden != hiddenTwins { hiddenTwins = hidden }
     }
 
     /// Lookups for building a list, made once per list instead of once per conversation,
@@ -910,7 +929,9 @@ final class AppModel {
     func conversations(from threads: [MailThread], _ ix: ListIndex) -> [Conversation] {
         var byKey: [String: [MailThread]] = [:]
         var order: [String] = []
-        for t in threads {
+        // (9.3) Leave out a copy only when the kept copy is in the same list (a single account's folder shows its own).
+        let present = hiddenTwins.isEmpty ? [] : Set(threads.map(\.id))
+        for t in threads where !(hiddenTwins[t.id].map(present.contains) ?? false) {
             let key = ix.groupOf[t.id] ?? t.id
             if byKey[key] == nil { order.append(key) }
             if !(byKey[key]?.contains(where: { $0.id == t.id }) ?? false) { byKey[key, default: []].append(t) }
@@ -954,6 +975,8 @@ final class AppModel {
         func inbox() -> [Conversation] {
             conversations(from: inboxThreads.filter { t in
                 guard included.contains(t.account), !calm.held.contains(t.id) else { return false }
+                // (9.3) Emails from yourself go to the Notes tab instead of the Inbox.
+                if SelfNotes.shared.isNote(t, model: self) { return false }
                 // (7.2) Receipts go to their own tab (they often have unsubscribe links too, so they come first).
                 let receipt = Receipts.shared.outOfInbox && Receipts.shared.isReceipt(t)
                 // (7.5) New senders wait on the Screener tab; kept-out ones are on their way to the archive.
@@ -969,6 +992,10 @@ final class AppModel {
         switch tab ?? mailFilter {
         case .inbox:
             return [ConversationSection(title: "Inbox", items: applyFilters(inbox(), ix))]
+
+        case .notes:
+            let notes = conversations(from: inboxThreads.filter { included.contains($0.account) && SelfNotes.shared.isNote($0, model: self) }, ix)
+            return [ConversationSection(title: "Notes", items: applyFilters(notes, ix))]
 
         case .waiting:
             return waitingSections(included, index: ix).map { ConversationSection(title: $0.title, items: applyFilters($0.items, ix, keepOrder: true)) }

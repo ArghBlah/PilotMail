@@ -256,7 +256,11 @@ struct ContentView: View {
             }
             }
         }
-        .onAppear { model.start(context: context); DayRhythm.shared.start(); storeProblem = PilotStore.problem }
+        .overlay(alignment: .bottom) {
+            UndoToastBar()
+                .animation(.snappy, value: UndoHistory.shared.toast?.id)
+        }
+        .onAppear { UndoCenter.setup(); model.start(context: context); DayRhythm.shared.start(); storeProblem = PilotStore.problem }
         .alert("Your saved to-dos couldn't be opened", isPresented: Binding(get: { storeProblem != nil }, set: { if !$0 { storeProblem = nil } })) {
             Button("OK") { storeProblem = nil }
         } message: { Text(storeProblem ?? "") }

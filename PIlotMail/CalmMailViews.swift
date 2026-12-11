@@ -551,6 +551,7 @@ extension MailFilter {
         switch self {
         case .inbox: return "tray"
         case .today: return "sun.max"
+        case .notes: return "note.text"
         case .setAside: return "rectangle.stack"      // (8.0.1) a stack of papers, everywhere Set Aside appears
         case .upcoming: return "calendar.badge.clock"
         case .waiting: return "hourglass"
@@ -563,6 +564,7 @@ extension MailFilter {
         switch self {
         case .inbox: return "Inbox"
         case .today: return "Today: conversations with something due or a reminder today"
+        case .notes: return "Notes: emails you sent yourself (start with “to do” or “calendar” to auto-create)"
         case .setAside: return "Set Aside: out of the Inbox until you're ready"
         case .upcoming: return "Upcoming: reminders still to come"
         case .waiting: return "Waiting On: replies you're expecting"

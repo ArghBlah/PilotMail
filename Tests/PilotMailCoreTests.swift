@@ -303,6 +303,84 @@ private func testSyncAndQuietTimes() {
     expect(wh.contains(satMorning), "WorkHours disabled always allows")
 }
 
+// MARK: - 8. MailDedupe, NotesCore, UndoCore Tests (9.3)
+
+private func testDedupeNotesAndUndo() async {
+    // MailDedupe: prefers received copy over sent copy and tracks twin ID
+    let now = Date()
+    let sentCopy = MailThread(
+        account: "erik@sebellin-ross.com", threadID: "t1", subject: "Ideas",
+        from: "Erik", participants: ["Erik"], snippet: "Automate logistics",
+        date: now, unread: false, messageCount: 1, labelIDs: ["INBOX", "SENT"],
+        fromAddress: "", lastFromMe: true,
+        messageID: "abc-123@sebellin-ross.com",
+        senderAddress: "erik@sebellin-ross.com",
+        recipients: ["eriksr@gmail.com"]
+    )
+    let receivedCopy = MailThread(
+        account: "eriksr@gmail.com", threadID: "t2", subject: "Ideas",
+        from: "Erik", participants: ["Erik"], snippet: "Automate logistics",
+        date: now, unread: true, messageCount: 1, labelIDs: ["INBOX", "UNREAD"],
+        fromAddress: "erik@sebellin-ross.com", lastFromMe: false,
+        messageID: "abc-123@sebellin-ross.com",
+        senderAddress: "erik@sebellin-ross.com",
+        recipients: ["eriksr@gmail.com"]
+    )
+    let collapsed = MailDedupe.collapse([sentCopy, receivedCopy])
+    expectEqual(collapsed.kept.count, 1, "MailDedupe collapses twin copies into 1")
+    expectEqual(collapsed.kept.first?.id, receivedCopy.id, "MailDedupe prefers received copy")
+    expectEqual(collapsed.twins[receivedCopy.id] ?? [], [sentCopy.id], "MailDedupe maps kept ID to twin ID")
+
+    // SelfNoteRules: from own address + only own recipients = note; outside recipient = not a note
+    let myAccounts: Set<String> = ["erik@sebellin-ross.com", "eriksr@gmail.com", "erik.sr@icloud.com"]
+    expect(SelfNoteRules.isNote(receivedCopy, myAccounts: myAccounts), "Self-sent email to own account is a note")
+    var ccOutside = receivedCopy
+    ccOutside.recipients = ["eriksr@gmail.com", "friend@example.com"]
+    expect(!SelfNoteRules.isNote(ccOutside, myAccounts: myAccounts), "Email with outside recipient is NOT a note")
+    var fromOther = receivedCopy
+    fromOther.senderAddress = "erik.sr@icloud.com"
+    expect(!SelfNoteRules.isNote(fromOther, myAccounts: myAccounts), "Only configured note addresses count")
+
+    // NoteParser commands
+    expectEqual(NoteParser.command(subject: "to do buy printer ink tomorrow", body: ""), .todo("buy printer ink tomorrow"), "NoteParser parses 'to do'")
+    expectEqual(NoteParser.command(subject: "To-Do: call HOA Friday 3pm", body: ""), .todo("call HOA Friday 3pm"), "NoteParser parses 'To-Do:'")
+    expectEqual(NoteParser.command(subject: "TODO renew license", body: ""), .todo("renew license"), "NoteParser parses 'TODO'")
+    expectEqual(NoteParser.command(subject: "calendar dentist Friday 3pm at Sutter Health", body: ""), .calendar("dentist Friday 3pm at Sutter Health"), "NoteParser parses 'calendar'")
+    expectEqual(NoteParser.command(subject: "(no subject)", body: "to do grab milk"), .todo("grab milk"), "NoteParser falls back to body when subject empty")
+    expectEqual(NoteParser.command(subject: "Ideas", body: "Just a note"), .plain, "Plain note stays .plain")
+
+    // NoteParser date, location, tags, cleanTitle
+    let calLine = "dentist Friday 3pm at Sutter Health"
+    let w = NoteParser.when(in: calLine)
+    expect(w != nil && w?.allDay == false, "NoteParser detects date+time")
+    let loc = NoteParser.location(in: calLine)
+    expectEqual(loc?.value, "Sutter Health", "NoteParser detects 'at Place' location")
+    let allDayW = NoteParser.when(in: "Sam's birthday Dec 20")
+    expect(allDayW != nil && allDayW?.allDay == true, "NoteParser marks dateless-time as allDay")
+    let meta = NoteParser.tagsAndProject(in: "call HOA #HOA +SFMTA")
+    expectEqual(meta.tags, ["HOA"], "NoteParser extracts #tag")
+    expectEqual(meta.project, "SFMTA", "NoteParser extracts +project")
+
+    // UndoHistory
+    await MainActor.run {
+        let h = UndoHistory.shared
+        h.clear()
+        var undone = false
+        h.record("Test action") {
+            undone = true
+            return true
+        }
+        expectEqual(h.entries.count, 1, "UndoHistory records entry")
+        expectEqual(h.toast?.label, "Test action", "UndoHistory shows toast")
+        _ = undone
+    }
+    let ok = await UndoHistory.shared.undo()
+    expect(ok, "UndoHistory.undo returns true on success")
+    await MainActor.run {
+        expectEqual(UndoHistory.shared.entries.count, 0, "UndoHistory pops entry after undo")
+    }
+}
+
 // MARK: - Main Entry
 
 @main
@@ -315,6 +393,7 @@ struct PilotMailCoreTestRunner {
         testInvitations()
         testSpamFilter()
         testSyncAndQuietTimes()
+        await testDedupeNotesAndUndo()
 
         if failedMessages.isEmpty {
             print("✅ All \(passedCount) PilotMail core unit tests passed!")

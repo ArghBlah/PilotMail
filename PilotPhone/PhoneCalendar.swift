@@ -119,6 +119,14 @@ final class PhoneCalendarStore {
                 return "Apple Calendar didn't save the event: \(error.localizedDescription)"
             }
             await reloadAfterChange(model)
+            if let prev = existing {
+                UndoHistory.shared.record("Edited “\(body.summary)”") { [weak self, weak model] in
+                    guard let self, let model else { return false }
+                    let oldBody = CalendarAPI.body(title: prev.title, start: prev.start, end: prev.end,
+                                                   allDay: prev.allDay, location: prev.location, notes: prev.notes)
+                    return await self.save(oldBody, calendar: nil, existing: prev, model: model) == nil
+                }
+            }
             return nil
         }
         guard let client = model.clients[account] else { return "That account needs to sign in again (Settings → Accounts)." }
@@ -133,6 +141,14 @@ final class PhoneCalendarStore {
             return "Google didn't take the change: \(error.localizedDescription)"
         }
         await reloadAfterChange(model)
+        if let prev = existing {
+            UndoHistory.shared.record("Edited “\(body.summary)”") { [weak self, weak model] in
+                guard let self, let model else { return false }
+                let oldBody = CalendarAPI.body(title: prev.title, start: prev.start, end: prev.end,
+                                               allDay: prev.allDay, location: prev.location, notes: prev.notes)
+                return await self.save(oldBody, calendar: nil, existing: prev, model: model) == nil
+            }
+        }
         return nil
     }
 
@@ -186,6 +202,14 @@ final class PhoneCalendarStore {
                 return "Couldn't delete from Apple Calendar: \(error.localizedDescription)"
             }
             await reloadAfterChange(model)
+            UndoHistory.shared.record("Deleted “\(e.title)”") { [weak self, weak model] in
+                guard let self, let model else { return false }
+                let body = CalendarAPI.body(title: e.title, start: e.start, end: e.end,
+                                            allDay: e.allDay, location: e.location, notes: e.notes)
+                let entry = CalListEntry(id: e.calendarID, summary: e.calendarName, summaryOverride: nil,
+                                         backgroundColor: nil, accessRole: "owner", selected: true)
+                return await self.save(body, calendar: PhoneCalendarChoice(account: e.account, entry: entry), existing: nil, model: model) == nil
+            }
             return nil
         }
         guard let client = model.clients[e.account] else { return "That account needs to sign in again (Settings → Accounts)." }
@@ -195,6 +219,14 @@ final class PhoneCalendarStore {
             return "Couldn't delete it: \(error.localizedDescription)"
         }
         await reloadAfterChange(model)
+        UndoHistory.shared.record("Deleted “\(e.title)”") { [weak self, weak model] in
+            guard let self, let model else { return false }
+            let body = CalendarAPI.body(title: e.title, start: e.start, end: e.end,
+                                        allDay: e.allDay, location: e.location, notes: e.notes)
+            let entry = CalListEntry(id: e.calendarID, summary: e.calendarName, summaryOverride: nil,
+                                     backgroundColor: nil, accessRole: "owner", selected: true)
+            return await self.save(body, calendar: PhoneCalendarChoice(account: e.account, entry: entry), existing: nil, model: model) == nil
+        }
         return nil
     }
 

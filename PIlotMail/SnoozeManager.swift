@@ -106,6 +106,10 @@ final class SnoozeManager {
                 try? await Task.sleep(for: .seconds(6), tolerance: .seconds(0.5))
                 if self?.justSnoozed?.id == item.id { self?.justSnoozed = nil }
             }
+            UndoHistory.shared.record("Snoozed “\(item.subject)”") { [weak self] in
+                self?.unsnoozeNow(item.id)
+                return true
+            }
         }
         napping?.cancel()      // wake the loop so it knows when this one is due
     }

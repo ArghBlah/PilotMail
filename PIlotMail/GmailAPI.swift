@@ -19,6 +19,11 @@ struct MailThread: Identifiable, Hashable, Sendable, Codable {
     var oneClickUnsubscribe = false      // they support one-click unsubscribe
     var lastFromMe = false               // the newest message is one you sent
     var historyID = ""                   // Gmail's change marker: a new one means the conversation changed
+    // (9.3) For spotting the same email in several of your accounts, and notes to yourself.
+    // Optional so older saved lists still load.
+    var messageID: String? = nil         // RFC Message-ID of the newest message (cleaned, lowercased)
+    var senderAddress: String? = nil     // From of the newest message, even when it's you
+    var recipients: [String]? = nil      // To + Cc of the newest message, lowercased addresses
 
     var webURL: URL {
         // Static URL pattern for Gmail web interface; force-unwrap is safe but made explicit.
@@ -186,7 +191,8 @@ struct GmailAPI {
     func summary(_ id: String) async throws -> MailThread? {
         let d = try await client.get(ThreadDetail.self, "\(base)/threads/\(id)", query: [
             ("format", "metadata"), ("metadataHeaders", "Subject"), ("metadataHeaders", "From"),
-            ("metadataHeaders", "List-Unsubscribe"), ("metadataHeaders", "List-Unsubscribe-Post")
+            ("metadataHeaders", "List-Unsubscribe"), ("metadataHeaders", "List-Unsubscribe-Post"),
+            ("metadataHeaders", "Message-ID"), ("metadataHeaders", "To"), ("metadataHeaders", "Cc")
         ])
         guard let msgs = d.messages, let first = msgs.first, let last = msgs.last else { return nil }
         let subject = first.payload?.header("Subject") ?? ""
@@ -211,7 +217,10 @@ struct GmailAPI {
             unsubscribe: latestIn?.payload?.header("List-Unsubscribe") ?? "",
             oneClickUnsubscribe: (latestIn?.payload?.header("List-Unsubscribe-Post") ?? "").lowercased().contains("one-click"),
             lastFromMe: fromMe(last),
-            historyID: d.historyId ?? "")
+            historyID: d.historyId ?? "",
+            messageID: MailDedupe.cleanID(last.payload?.header("Message-ID") ?? last.payload?.header("Message-Id") ?? ""),
+            senderAddress: MIME.address(last.payload?.header("From") ?? "").lowercased(),
+            recipients: MailDedupe.addresses(last.payload?.header("To"), last.payload?.header("Cc")))
     }
 
     /// Every message in a conversation, fully decoded.
@@ -242,6 +251,10 @@ struct GmailAPI {
 
     func trash(_ threadID: String) async throws {
         _ = try await client.request("POST", "\(base)/threads/\(threadID)/trash")
+    }
+
+    func untrash(_ threadID: String) async throws {
+        _ = try await client.request("POST", "\(base)/threads/\(threadID)/untrash")
     }
 
     /// Sends a message built by `MIME.build`. Pass the thread ID when replying so it stays in the conversation.

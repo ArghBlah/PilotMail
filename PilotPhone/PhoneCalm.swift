@@ -27,11 +27,12 @@ struct StoredSettingRecord: Codable, Equatable {
 
 /// The tabs above the Inbox.
 enum PhoneMailTab: String, CaseIterable, Identifiable {
-    case inbox, setAside, waiting, screener, newsletters, receipts
+    case inbox, notes, setAside, waiting, screener, newsletters, receipts
     var id: String { rawValue }
     var title: String {
         switch self {
         case .inbox: return "Inbox"
+        case .notes: return "Notes"
         case .setAside: return "Set Aside"
         case .waiting: return "Waiting On"
         case .screener: return "Screener"
@@ -42,6 +43,7 @@ enum PhoneMailTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .inbox: return "tray"
+        case .notes: return "note.text"
         case .setAside: return "rectangle.stack"
         case .waiting: return "hourglass"
         case .screener: return "person.crop.circle.badge.questionmark"
@@ -560,14 +562,20 @@ final class PhoneCalm {
         !t.lastFromMe && (isBlocked(t.fromAddress) || isKeptOut(t.fromAddress)) || isMuted(t)
     }
 
-    func inbox(_ all: [MailThread], sentTo: Set<String>) -> [MailThread] {
+    func inbox(_ all: [MailThread], sentTo: Set<String>, myAccounts: Set<String> = []) -> [MailThread] {
         let keys = todoKeys()
         let cut = cutoff()
         return all.filter { t in
             if hidden(t) || isHeld(t, cutoff: cut) { return false }
+            if SelfNoteRules.isNote(t, myAccounts: myAccounts) { return false }
             let away = isWaiting(t, sentTo: sentTo) || (receiptsOut && isReceipt(t)) || (newslettersOut && isNewsletter(t))
             return !away || keys.contains(t.id)
         }
+    }
+
+    func notes(_ all: [MailThread], myAccounts: Set<String>) -> [MailThread] {
+        all.filter { !hidden($0) && SelfNoteRules.isNote($0, myAccounts: myAccounts) }
+            .sorted { $0.date > $1.date }
     }
 
     func heldCount(_ all: [MailThread]) -> Int {

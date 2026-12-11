@@ -30,6 +30,8 @@ struct ComposeRequest: Identifiable {
 final class PhoneModel {
     var accounts: [Account] = [] { didSet { saveAccounts() } }
     var inbox: [MailThread] = []
+    /// (9.3) Kept thread ID → duplicate copy IDs in other accounts.
+    private(set) var twinsOf: [String: [String]] = [:]
     var setAsideThreads: [MailThread] = []
     var sentThreads: [MailThread] = []
     var isLoading = false
@@ -263,11 +265,15 @@ final class PhoneModel {
         hidden = hidden.filter { seen.contains($0) }
         let pendingID = pending?.thread.id
         let snoozedIDs = PhoneSnooze.shared.snoozedIDs
+        let filtered = fresh
+            .filter { !hidden.contains($0.id) && !snoozedIDs.contains($0.id) && $0.id != pendingID }
+            .sorted { $0.date > $1.date }
+        let collapsed = MailDedupe.collapse(filtered)
+        twinsOf = collapsed.twins
         withAnimation {
-            inbox = fresh
-                .filter { !hidden.contains($0.id) && !snoozedIDs.contains($0.id) && $0.id != pendingID }
-                .sorted { $0.date > $1.date }
+            inbox = collapsed.kept
         }
+        PhoneNotes.shared.process(collapsed.kept, model: self)
         lastChecked = Date()
         saveInbox()
         updateBadge()
@@ -359,19 +365,19 @@ final class PhoneModel {
     private func move(_ t: MailThread, _ kind: PendingMove.Kind) {
         flushPending()                                  // the one before goes through now
         let index = inbox.firstIndex { $0.id == t.id }
+        let twinIDs = twinsOf[t.id] ?? []
+        let allIDs = [t.id] + twinIDs
         withAnimation {
             if kind == .toInbox {
-                hidden.remove(t.id)
-                away.remove(t.id)
-                setAsideThreads.removeAll { $0.id == t.id }
+                for id in allIDs { hidden.remove(id); away.remove(id) }
+                setAsideThreads.removeAll { allIDs.contains($0.id) }
             } else {
-                hidden.insert(t.id)
-                away.insert(t.id)
+                for id in allIDs { hidden.insert(id); away.insert(id) }
                 if let index { inbox.remove(at: index) }
                 if kind == .setAside {
                     if !setAsideThreads.contains(where: { $0.id == t.id }) { setAsideThreads.insert(t, at: 0) }
                 } else {
-                    setAsideThreads.removeAll { $0.id == t.id }
+                    setAsideThreads.removeAll { allIDs.contains($0.id) }
                 }
             }
             pending = PendingMove(thread: t, kind: kind, index: index ?? 0, wasInInbox: index != nil)
@@ -390,13 +396,14 @@ final class PhoneModel {
         commitTask?.cancel()
         commitTask = nil
         guard let p = pending else { return }
+        let twinIDs = twinsOf[p.thread.id] ?? []
+        let allIDs = [p.thread.id] + twinIDs
         withAnimation {
             pending = nil
             if p.kind == .toInbox {
-                away.insert(p.thread.id)
+                for id in allIDs { away.insert(id) }
             } else {
-                hidden.remove(p.thread.id)
-                away.remove(p.thread.id)
+                for id in allIDs { hidden.remove(id); away.remove(id) }
                 if p.wasInInbox && !inbox.contains(where: { $0.id == p.thread.id }) {
                     inbox.insert(p.thread, at: min(p.index, inbox.count))
                 }
@@ -414,27 +421,86 @@ final class PhoneModel {
         withAnimation { pending = nil }
         guard let svc = mail(p.thread.account) else { return }
         let t = p.thread
+        let twinTargets: [(MailService, String)] = (twinsOf[t.id] ?? []).compactMap { key in
+            let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+            guard parts.count == 2, let s = mail(parts[0]) else { return nil }
+            return (s, parts[1])
+        }
+        let allTargets: [(MailService, String)] = [(svc, t.threadID)] + twinTargets
         withBackgroundTime("Archive") { [weak self] in
             do {
-                switch p.kind {
-                case .archive, .complete:
-                    var rem = ["INBOX"]
-                    if let asideID = try? await svc.labelID(named: Config.setAsideLabelName) { rem.append(asideID) }
-                    try await svc.modify(t.threadID, add: [], remove: rem)
-                case .setAside:
-                    let asideID = try await svc.labelID(named: Config.setAsideLabelName)
-                    try await svc.modify(t.threadID, add: [asideID], remove: ["INBOX"])
-                case .spam:
-                    try await svc.modify(t.threadID, add: ["SPAM"], remove: ["INBOX"])
-                case .trash:
-                    try await svc.trash(t.threadID)
-                case .file(let id, _):
-                    try await svc.modify(t.threadID, add: [id], remove: ["INBOX"])
-                case .toInbox:
-                    var rem = svc.isGmail ? ["SPAM", "TRASH"] : []
-                    if let asideID = try? await svc.labelID(named: Config.setAsideLabelName) { rem.append(asideID) }
-                    try await svc.modify(t.threadID, add: ["INBOX"], remove: rem)
+                for (targetSvc, targetThreadID) in allTargets {
+                    switch p.kind {
+                    case .archive, .complete:
+                        var rem = ["INBOX"]
+                        if let asideID = try? await targetSvc.labelID(named: Config.setAsideLabelName) { rem.append(asideID) }
+                        try await targetSvc.modify(targetThreadID, add: [], remove: rem)
+                    case .setAside:
+                        let asideID = try await targetSvc.labelID(named: Config.setAsideLabelName)
+                        try await targetSvc.modify(targetThreadID, add: [asideID], remove: ["INBOX"])
+                    case .spam:
+                        try await targetSvc.modify(targetThreadID, add: ["SPAM"], remove: ["INBOX"])
+                    case .trash:
+                        try await targetSvc.trash(targetThreadID)
+                    case .file(let id, _):
+                        // Label IDs are per-account, so only apply the chosen label to the primary account; archive twins.
+                        if targetThreadID == t.threadID && targetSvc.isGmail == svc.isGmail {
+                            try await targetSvc.modify(targetThreadID, add: [id], remove: ["INBOX"])
+                        } else {
+                            try await targetSvc.modify(targetThreadID, add: [], remove: ["INBOX"])
+                        }
+                    case .toInbox:
+                        var rem = targetSvc.isGmail ? ["SPAM", "TRASH"] : []
+                        if let asideID = try? await targetSvc.labelID(named: Config.setAsideLabelName) { rem.append(asideID) }
+                        try await targetSvc.modify(targetThreadID, add: ["INBOX"], remove: rem)
+                    }
+                }
+                if p.kind == .toInbox {
                     await self?.refresh()
+                }
+                if let self {
+                    UndoHistory.shared.record("\(p.kind.done) “\(t.subject)”") { [weak self] in
+                        guard let self else { return false }
+                        do {
+                            for (targetSvc, targetThreadID) in allTargets {
+                                switch p.kind {
+                                case .trash:
+                                    try await targetSvc.untrash(targetThreadID)
+                                    if p.wasInInbox { try await targetSvc.modify(targetThreadID, add: ["INBOX"], remove: []) }
+                                case .archive, .complete:
+                                    if p.wasInInbox { try await targetSvc.modify(targetThreadID, add: ["INBOX"], remove: []) }
+                                case .setAside:
+                                    let asideID = try? await targetSvc.labelID(named: Config.setAsideLabelName)
+                                    let rem = asideID.map { [$0] } ?? []
+                                    try await targetSvc.modify(targetThreadID, add: p.wasInInbox ? ["INBOX"] : [], remove: rem)
+                                case .spam:
+                                    try await targetSvc.modify(targetThreadID, add: p.wasInInbox ? ["INBOX"] : [], remove: ["SPAM"])
+                                case .file(let id, _):
+                                    let rem = (targetThreadID == t.threadID && targetSvc.isGmail == svc.isGmail) ? [id] : []
+                                    try await targetSvc.modify(targetThreadID, add: p.wasInInbox ? ["INBOX"] : [], remove: rem)
+                                case .toInbox:
+                                    try await targetSvc.modify(targetThreadID, add: [], remove: ["INBOX"])
+                                }
+                            }
+                            withAnimation {
+                                if p.kind == .toInbox {
+                                    self.inbox.removeAll { $0.id == t.id }
+                                } else {
+                                    self.hidden.remove(t.id)
+                                    self.away.remove(t.id)
+                                    self.setAsideThreads.removeAll { $0.id == t.id }
+                                    if p.wasInInbox && !self.inbox.contains(where: { $0.id == t.id }) {
+                                        self.inbox.insert(t, at: min(p.index, self.inbox.count))
+                                    }
+                                }
+                            }
+                            self.saveInbox()
+                            self.updateBadge()
+                            return true
+                        } catch {
+                            return false
+                        }
+                    }
                 }
             } catch {
                 guard let self else { return }
@@ -479,7 +545,14 @@ final class PhoneModel {
     }
 
     /// Your calm Inbox: what the Inbox tab shows.
-    var calmInbox: [MailThread] { PhoneCalm.shared.inbox(inbox, sentTo: sentToAddresses) }
+    var calmInbox: [MailThread] {
+        PhoneCalm.shared.inbox(inbox, sentTo: sentToAddresses, myAccounts: Set(accounts.map(\.email)))
+    }
+
+    /// Plain self-sent notes (emails from your own addresses to yourself).
+    var noteThreads: [MailThread] {
+        PhoneCalm.shared.notes(inbox, myAccounts: Set(accounts.map(\.email)))
+    }
 
     // MARK: Folders and search (4.0)
 

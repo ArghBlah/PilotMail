@@ -97,6 +97,11 @@ struct PhoneSettings: View {
                     } label: {
                         Label("Calendars", systemImage: "calendar")
                     }
+                    NavigationLink {
+                        PhoneUndoHistoryView()
+                    } label: {
+                        Label("Recent Actions", systemImage: "arrow.uturn.backward.circle")
+                    }
                 } footer: {
                     Text("Signatures, Undo Send, templates, scam-link warnings, spam filter, work hours, and Gmail Out of Office.")
                 }

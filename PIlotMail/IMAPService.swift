@@ -414,7 +414,10 @@ final class IMAPService: MailService, @unchecked Sendable {
                                   fromAddress: MIME.address(latestIn?.from ?? "").lowercased(),
                                   unsubscribe: latestIn?.listUnsubscribe ?? "",
                                   oneClickUnsubscribe: latestIn?.oneClick ?? false,
-                                  lastFromMe: isMe(last)))
+                                  lastFromMe: isMe(last),
+                                  messageID: last.messageID.hasPrefix("uid-") ? "" : last.messageID.lowercased(),
+                                  senderAddress: MIME.address(last.from).lowercased(),
+                                  recipients: last.recipients))
         }
         return out
     }
@@ -668,6 +671,10 @@ final class IMAPService: MailService, @unchecked Sendable {
 
     func trash(_ threadID: String) async throws {
         try await modify(threadID, add: ["TRASH"], remove: [])
+    }
+
+    func untrash(_ threadID: String) async throws {
+        try await modify(threadID, add: ["INBOX"], remove: ["TRASH"])
     }
 
     // MARK: Sending

@@ -96,6 +96,10 @@ final class PhoneSnooze {
                     withAnimation { self?.justSnoozed = nil }
                 }
             }
+            UndoHistory.shared.record("Snoozed “\(item.subject)”") { [weak self] in
+                self?.unsnoozeNow(item.id)
+                return true
+            }
         }
         napping?.cancel()
     }

@@ -216,8 +216,10 @@ struct IMAPHeader {
     /// (6.0) Every message this one says it follows (References + In-Reply-To), for grouping conversations.
     var refs: [String] = []
     var hasRefs: Bool { !refs.isEmpty }
+    /// (9.3) To + Cc addresses, lowercased.
+    var recipients: [String] = []
 
-    static let headerFields = "BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)]"
+    static let headerFields = "BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID REFERENCES IN-REPLY-TO LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)]"
 
     static func parse(_ line: IMAPLine, mailbox: String) -> IMAPHeader? {
         guard line.text.contains(" FETCH ("), let uid = number(after: "UID ", in: line.text) else { return nil }
@@ -237,7 +239,8 @@ struct IMAPHeader {
                                                               inReplyTo: part.header("In-Reply-To") ?? ""),
             listUnsubscribe: part.header("List-Unsubscribe") ?? "",
             oneClick: (part.header("List-Unsubscribe-Post") ?? "").lowercased().contains("one-click"),
-            refs: RawMIME.ids(in: part.header("References") ?? "") + RawMIME.ids(in: part.header("In-Reply-To") ?? ""))
+            refs: RawMIME.ids(in: part.header("References") ?? "") + RawMIME.ids(in: part.header("In-Reply-To") ?? ""),
+            recipients: MailDedupe.addresses(part.header("To"), part.header("Cc")))
     }
 
     static func number(after key: String, in text: String) -> Int? {
