@@ -56,8 +56,10 @@ struct PhoneThreadView: View {
         .toolbar {
             ToolbarItemGroup(placement: .bottomBar) {
                 Button { model.archive(thread); dismiss() } label: { Label("Archive", systemImage: "archivebox") }
+                    .keyboardShortcut("e", modifiers: [])
                 Spacer()
                 Button(role: .destructive) { model.trash(thread); dismiss() } label: { Label("Delete", systemImage: "trash") }
+                    .keyboardShortcut(.delete, modifiers: .command)
                 Spacer()
                 // (2.0) Tap to reply to the latest email from someone else; hold for Reply All and Forward.
                 Menu {
@@ -66,14 +68,17 @@ struct PhoneThreadView: View {
                         Button { model.compose(.reply(to: m, all: false, me: thread.account, myAccounts: myAccts)) } label: {
                             Label("Reply", systemImage: "arrowshape.turn.up.left")
                         }
+                        .keyboardShortcut("r", modifiers: .command)
                         if PhoneDraft.canReplyAll(m, me: thread.account, myAccounts: myAccts) {
                             Button { model.compose(.reply(to: m, all: true, me: thread.account, myAccounts: myAccts)) } label: {
                                 Label("Reply All", systemImage: "arrowshape.turn.up.left.2")
                             }
+                            .keyboardShortcut("r", modifiers: [.command, .shift])
                         }
                         Button { model.compose(.forward(m, me: thread.account), forwarding: m) } label: {
                             Label("Forward", systemImage: "arrowshape.turn.up.right")
                         }
+                        .keyboardShortcut("f", modifiers: [.command, .shift])
                     }
                 } label: {
                     Label("Reply", systemImage: "arrowshape.turn.up.left")
@@ -91,6 +96,7 @@ struct PhoneThreadView: View {
                     }
                     Divider()
                     Button { makingTodo = .new(.from(thread)) } label: { Label("Make a To-do", systemImage: "checklist") }
+                        .keyboardShortcut("t", modifiers: .command)
                     if let m = replyTarget,
                        !model.accounts.allSatisfy(\.isIMAP) || (PhoneAppleCalendar.shared.enabled && PhoneAppleCalendar.shared.hasAccess) {
                         Button {

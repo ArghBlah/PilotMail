@@ -58,6 +58,7 @@ final class SpamFilter {
     // MARK: Learning
 
     func learn(_ threads: [MailThread], spam: Bool) {
+        let span = PilotPerf.begin("Spam learn"); defer { PilotPerf.end(span) }
         let changed = engine.learn(threads, spam: spam)
         guard !changed.isEmpty else { return }
         if !spam { for id in changed { flagged.remove(id) } }
@@ -88,7 +89,8 @@ final class SpamFilter {
         guard !seeded || Date().timeIntervalSince(lastSpamCheck) > 1_800 else { return }
         lastSpamCheck = Date()
         learning = true
-        defer { learning = false }
+        let span = PilotPerf.begin("Spam keepLearning")
+        defer { PilotPerf.end(span); learning = false }
         for a in model.accounts {
             guard let svc = model.mail(a.email),
                   let spam = try? await svc.threads(labelID: "SPAM", query: nil, max: seeded ? 40 : 200) else { continue }

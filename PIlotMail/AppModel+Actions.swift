@@ -378,66 +378,27 @@ extension AppModel {
         if g.memberKeys.count < 2 { unmerge(conversationKey) } else { save() }
     }
 
-    // MARK: - To-dos
+    // MARK: - To-dos (delegated to TodoStore)
 
     @discardableResult
     func addTodo(title: String, notes: String = "", priority: Priority = .normal, due: Date? = nil, remind: Date? = nil,
                  tagIDs: [String] = [], projectID: String? = nil,
                  conversation: Conversation? = nil, message: MailMessage? = nil) -> TodoItem {
-        let t = TodoItem(title: title)
-        t.notes = notes
-        t.priority = priority
-        t.dueDate = due
-        t.remindAt = remind
-        t.tagIDs = tagIDs
-        if let conversation {
-            // Tie it to the exact thread the message is in (so merging/unmerging never loses it).
-            t.conversationKey = message.map { "\($0.account)|\($0.threadID)" } ?? conversation.latest.id
-            t.conversationTitle = conversation.title
-            t.account = message?.account ?? conversation.latest.account
-            t.projectID = projectID ?? metas[conversation.id]?.projectID
-        } else {
-            t.projectID = projectID
-        }
-        t.messageID = message?.id
-        context?.insert(t)
-        todos.append(t)
-        save()
-        scheduleTodo(t)
-        // To-dos from an email get a summary and the key details in their notes (in the background).
-        if t.conversationKey != nil, UserDefaults.standard.object(forKey: "autoEmailNotes") as? Bool ?? true {
-            Task { await EmailNotes.shared.fill(t, model: self) }
-        }
-        return t
+        todoStore.addTodo(
+            title: title, notes: notes, priority: priority, due: due, remind: remind,
+            tagIDs: tagIDs, projectID: projectID,
+            conversation: conversation, message: message,
+            conversationProjectID: conversation.flatMap { metas[$0.id]?.projectID },
+            context: context, save: { self.save() },
+            onEmailNotes: { t in Task { await EmailNotes.shared.fill(t, model: self) } }
+        )
     }
 
     func toggleDone(_ t: TodoItem, recordUndo: Bool = true) {
-        let snap = recordUndo ? TodoDTO(t) : nil
-        t.done.toggle()
-        t.doneAt = t.done ? Date() : nil
-        if t.done { spawnNextRepeat(of: t) }
-        save()
-        scheduleTodo(t)
-        if let snap {
-            let label = t.done ? "Completed “\(t.title)”" : "Reopened “\(t.title)”"
-            UndoHistory.shared.record(label) { [weak self] in
-                snap.apply(to: t)
-                self?.save()
-                self?.scheduleTodo(t)
-                return true
-            }
-        }
+        todoStore.toggleDone(t, recordUndo: recordUndo, onRepeat: { self.spawnNextRepeat(of: $0) }, save: { [weak self] in self?.save() })
     }
 
-
-    func scheduleTodo(_ t: TodoItem) {
-        if let r = t.remindAt, !t.done {
-            Notifier.schedule(id: "todo-remind|\(t.id)", title: "To-do reminder", body: t.title, at: r, level: .urgent, group: .todos)
-        } else { Notifier.cancel(id: "todo-remind|\(t.id)") }
-        if let d = t.dueDate, !t.done {
-            Notifier.schedule(id: "todo-due|\(t.id)", title: "Due now", body: t.title, at: d, level: .urgent, group: .todos)
-        } else { Notifier.cancel(id: "todo-due|\(t.id)") }
-    }
+    func scheduleTodo(_ t: TodoItem) { todoStore.scheduleTodo(t) }
 
     /// Finds the conversation a to-do came from (in any loaded list).
     func conversation(for todo: TodoItem) -> Conversation? {
@@ -504,47 +465,28 @@ extension AppModel {
         focusConversation = groupKey(for: key) ?? key
     }
 
-    // MARK: - Tags & projects
+    // MARK: - Tags & projects (delegated to TodoStore)
 
     @discardableResult
     func createTag(_ name: String, colorHex: String) -> PilotTag {
-        if let existing = tags.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { return existing }
-        let t = PilotTag(name: name, colorHex: colorHex)
-        context?.insert(t)
-        tags.append(t)
-        tags.sort { $0.name.lowercased() < $1.name.lowercased() }
-        save()
-        return t
+        todoStore.createTag(name, colorHex: colorHex, context: context, save: { self.save() })
     }
 
     func deleteTag(_ tag: PilotTag) {
-        for m in metas.values { m.tagIDs.removeAll { $0 == tag.id } }
-        for t in todos { t.tagIDs.removeAll { $0 == tag.id } }
-        tags.removeAll { $0.id == tag.id }
-        context?.delete(tag)
-        save()
+        todoStore.deleteTag(tag, metas: metas, context: context, save: { self.save() })
     }
 
     @discardableResult
     func createProject(_ name: String, colorHex: String) -> Project {
-        let p = Project(name: name, colorHex: colorHex)
-        context?.insert(p)
-        projects.append(p)
-        projects.sort { $0.name.lowercased() < $1.name.lowercased() }
-        save()
-        return p
+        todoStore.createProject(name, colorHex: colorHex, context: context, save: { self.save() })
     }
 
     func deleteProject(_ p: Project) {
-        for m in metas.values where m.projectID == p.id { m.projectID = nil }
-        for t in todos where t.projectID == p.id { t.projectID = nil }
-        projects.removeAll { $0.id == p.id }
-        context?.delete(p)
-        save()
+        todoStore.deleteProject(p, metas: metas, context: context, save: { self.save() })
     }
 
-    func tag(_ id: String) -> PilotTag? { tags.first { $0.id == id } }
-    func project(_ id: String?) -> Project? { id.flatMap { pid in projects.first { $0.id == pid } } }
+    func tag(_ id: String) -> PilotTag? { todoStore.tag(id) }
+    func project(_ id: String?) -> Project? { todoStore.project(id) }
 
     // MARK: - Sending mail
 
@@ -567,7 +509,7 @@ extension AppModel {
         }
     }
 
-    // MARK: - Calendar editing
+    // MARK: - Calendar editing (delegated to CalendarStore)
 
     struct EditableCalendar: Identifiable {
         let account: String
@@ -576,158 +518,53 @@ extension AppModel {
         var accountLabel: String { account == AppleCalendar.accountKey ? "Apple Calendar" : account }
     }
 
-    var editableCalendars: [EditableCalendar] {
-        let google = accounts.flatMap { a in
-            (calendars[a.email] ?? []).filter(\.canEdit).map { EditableCalendar(account: a.email, cal: $0) }
-        }
-        let apple = appleCalendars.filter(\.editable).map { c in
-            EditableCalendar(account: AppleCalendar.accountKey,
-                             cal: CalListEntry(id: c.id, summary: "\(c.title) (\(c.source))", summaryOverride: nil,
-                                               backgroundColor: c.colorHex, accessRole: "owner", selected: nil))
-        }
-        return google + apple
-    }
+    var editableCalendars: [EditableCalendar] { calendar.editableCalendars(accounts: accounts) }
 
-    /// Adds or changes an event. (8.6) Says whether it worked, so a time block is only remembered once
-    /// it's really on your calendar.
     @discardableResult
     func saveEvent(account: String, calendarID: String, eventID: String?, title: String,
                    start: Date, end: Date, allDay: Bool, location: String, notes: String,
                    recordUndo: Bool = true) async -> Bool {
-        let previous = (recordUndo && eventID != nil) ? events.first { $0.eventID == eventID && $0.account == account } : nil
-        if account == AppleCalendar.accountKey {
-            do {
-                try AppleCalendar.save(calendarID: calendarID, eventID: eventID, title: title, start: start, end: end,
-                                       allDay: allDay, location: location, notes: notes)
-                await refresh()
-                if let prev = previous {
-                    UndoHistory.shared.record("Edited “\(title)”") { [weak self] in
-                        await self?.saveEvent(account: prev.account, calendarID: prev.calendarID, eventID: prev.eventID,
-                                              title: prev.title, start: prev.start, end: prev.end, allDay: prev.allDay,
-                                              location: prev.location, notes: prev.notes, recordUndo: false) ?? false
-                    }
-                }
-                return true
-            } catch {
-                errorMessage = "Apple Calendar: \(error.localizedDescription)"
-                return false
-            }
-        }
-        guard let c = clients[account] else {
-            errorMessage = "Couldn't save the event: \(account) isn't signed in. Check Settings → Accounts."
-            return false
-        }
-        let body = CalendarAPI.body(title: title, start: start, end: end, allDay: allDay, location: location, notes: notes)
-        do {
-            if let eventID { try await CalendarAPI(client: c).update(calendarID: calendarID, eventID: eventID, body) }
-            else { try await CalendarAPI(client: c).create(calendarID: calendarID, body) }
-            await refresh()
-            if let prev = previous {
-                UndoHistory.shared.record("Edited “\(title)”") { [weak self] in
-                    await self?.saveEvent(account: prev.account, calendarID: prev.calendarID, eventID: prev.eventID,
-                                          title: prev.title, start: prev.start, end: prev.end, allDay: prev.allDay,
-                                          location: prev.location, notes: prev.notes, recordUndo: false) ?? false
-                }
-            }
-            return true
-        } catch {
-            errorMessage = "Couldn't save the event: \(error.localizedDescription)"
-            return false
-        }
+        await calendar.saveEvent(
+            account: account, calendarID: calendarID, eventID: eventID, title: title,
+            start: start, end: end, allDay: allDay, location: location, notes: notes,
+            clients: clients,
+            refresh: { [weak self] in await self?.refresh() },
+            onError: { [weak self] msg in self?.errorMessage = msg },
+            recordUndo: recordUndo
+        )
     }
 
     func deleteEvent(_ ev: CalEvent, recordUndo: Bool = true) async {
-        do {
-            if ev.account == AppleCalendar.accountKey {
-                try AppleCalendar.delete(eventID: ev.eventID)
-            } else {
-                guard let c = clients[ev.account] else { return }
-                try await CalendarAPI(client: c).delete(calendarID: ev.calendarID, eventID: ev.eventID)
-            }
-            events.removeAll { $0.id == ev.id }
-            if recordUndo {
-                UndoHistory.shared.record("Deleted “\(ev.title)”") { [weak self] in
-                    await self?.saveEvent(account: ev.account, calendarID: ev.calendarID, eventID: nil,
-                                          title: ev.title, start: ev.start, end: ev.end, allDay: ev.allDay,
-                                          location: ev.location, notes: ev.notes, recordUndo: false) ?? false
-                }
-            }
-        } catch { errorMessage = error.localizedDescription }
+        await calendar.deleteEvent(
+            ev, clients: clients,
+            refresh: { [weak self] in await self?.refresh() },
+            onError: { [weak self] msg in self?.errorMessage = msg },
+            recordUndo: recordUndo
+        )
     }
 
-    // MARK: - Ticking off calendar events
+    func isCompleted(_ ev: CalEvent) -> Bool { calendar.isCompleted(ev) }
+    func toggleCompleted(_ ev: CalEvent) { calendar.toggleCompleted(ev) }
+    func restoreEvent(_ key: String, untick: Bool) { calendar.restoreEvent(key, untick: untick) }
+    func isCleared(_ ev: CalEvent) -> Bool { calendar.isCleared(ev) }
 
-    func isCompleted(_ ev: CalEvent) -> Bool { completedEvents["e|\(ev.id)"] != nil }
+    // MARK: - Completed & deleted to-dos (delegated to TodoStore)
 
-    func toggleCompleted(_ ev: CalEvent) {
-        let key = "e|\(ev.id)"
-        if completedEvents[key] != nil { completedEvents[key] = nil }
-        else {
-            completedEvents[key] = CompletedEvent(key: key, title: ev.title, start: ev.start,
-                                                  calendarName: ev.calendarName, completedAt: Date())
-        }
-    }
-
-    // MARK: - Completed & deleted to-dos
-
-    /// Deleting is reversible: the to-do moves to Recently Deleted.
     func deleteTodo(_ t: TodoItem, recordUndo: Bool = true) {
-        let snap = recordUndo ? TodoDTO(t) : nil
-        Notifier.cancel(id: "todo-remind|\(t.id)")
-        Notifier.cancel(id: "todo-due|\(t.id)")
-        t.deletedAt = Date()
-        save()
-        if let snap {
-            UndoHistory.shared.record("Deleted “\(t.title)”") { [weak self] in
-                snap.apply(to: t)
-                self?.save()
-                self?.scheduleTodo(t)
-                return true
-            }
-        }
+        todoStore.deleteTodo(t, recordUndo: recordUndo, save: { [weak self] in self?.save() })
     }
 
-    /// Brings back a deleted or cleared to-do.
-    func restore(_ t: TodoItem) {
-        t.deletedAt = nil
-        t.clearedAt = nil
-        save()
-        scheduleTodo(t)
-    }
+    func restore(_ t: TodoItem) { todoStore.restore(t, save: { self.save() }) }
+    func deleteForever(_ t: TodoItem) { todoStore.deleteForever(t, context: context, save: { self.save() }) }
+    func emptyRecentlyDeleted() { todoStore.emptyRecentlyDeleted(context: context, save: { self.save() }) }
 
-    /// Removes it for good (only from Recently Deleted).
-    func deleteForever(_ t: TodoItem) {
-        todos.removeAll { $0.id == t.id }
-        context?.delete(t)
-        save()
-    }
-
-    func emptyRecentlyDeleted() {
-        for t in todos where t.deletedAt != nil { context?.delete(t) }
-        todos.removeAll { $0.deletedAt != nil }
-        save()
-    }
-
-    /// How many finished items are still showing (crossed out) in your lists and the Cascade.
     var completedToClear: Int {
-        todos.filter { $0.isLive && $0.done }.count + completedEvents.values.filter { $0.clearedAt == nil }.count
+        todoStore.completedUnclearCount + calendar.completedUnclearCount
     }
 
-    /// "Clear Completed": moves crossed-out items to the Completed list, where you can look back or restore them.
     func clearCompleted() {
         let now = Date()
-        for t in todos where t.isLive && t.done { t.clearedAt = now }
-        save()
-        var updated = completedEvents
-        for (k, v) in updated where v.clearedAt == nil { updated[k]?.clearedAt = now }
-        completedEvents = updated
+        todoStore.clearCompleted(at: now, save: { self.save() })
+        calendar.clearCompleted(at: now)
     }
-
-    /// Puts a cleared calendar tick back in the Cascade (or un-ticks it entirely).
-    func restoreEvent(_ key: String, untick: Bool) {
-        if untick { completedEvents[key] = nil } else { completedEvents[key]?.clearedAt = nil }
-    }
-
-    /// Ticked-off events stay in the Cascade until cleared.
-    func isCleared(_ ev: CalEvent) -> Bool { completedEvents["e|\(ev.id)"]?.clearedAt != nil }
 }

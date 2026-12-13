@@ -74,6 +74,7 @@ final class MailDownloader {
     }
 
     private func run(email: String, since: Date?, service: MailService) async {
+        let span = PilotPerf.begin("Download mail"); defer { PilotPerf.end(span) }
         // 1. Find every conversation in the range.
         var ids: [String] = []
         do {

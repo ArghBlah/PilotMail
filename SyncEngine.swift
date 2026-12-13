@@ -187,6 +187,7 @@ final class SyncEngine {
     // MARK: One sync
 
     private func runOnce() async throws {
+        let span = PilotPerf.begin("Sync"); defer { PilotPerf.end(span) }
         let svc = service
         let cloud = makeCloud(svc)
         let model = AppModel.shared

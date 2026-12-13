@@ -110,6 +110,22 @@ struct PhoneRoot: View {
                 }
                 Button("OK", role: .cancel) {}
             }
+            .background {
+                // External keyboard shortcuts (iPad / hardware keyboard parity with Mac).
+                Group {
+                    Button("") { tab = "inbox" }.keyboardShortcut("1", modifiers: .command)
+                    Button("") { tab = "today" }.keyboardShortcut("2", modifiers: .command)
+                    Button("") { tab = "calendar" }.keyboardShortcut("3", modifiers: .command)
+                    Button("") { tab = "todos" }.keyboardShortcut("4", modifiers: .command)
+                    Button("") {
+                        if model.pending != nil { model.undo() }
+                        else if !UndoHistory.shared.entries.isEmpty { Task { await UndoHistory.shared.undo() } }
+                    }.keyboardShortcut("z", modifiers: .command)
+                }
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
         }
     }
 }
@@ -217,6 +233,7 @@ struct PhoneInbox: View {
             .contentMargins(.bottom, 80, for: .scrollContent)      // (4.6) room so the button never covers the last item
             .overlay(alignment: .bottomTrailing) {      // (4.6)
                 PhoneNewButton(title: "New Message", systemImage: "square.and.pencil") { model.composeNew() }
+                    .keyboardShortcut("n", modifiers: .command)
             }
             .sheet(isPresented: $showSettings) { PhoneSettings() }
             .task(id: model.lastChecked) {
