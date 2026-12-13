@@ -428,8 +428,15 @@ struct PhoneEventEditor: View {
     private var editable: Bool { edit.event.map { store.canEdit($0) } ?? true }
 
     var body: some View {
+        let conferences = ConferenceDetector.detect(location: location, notes: notes)
         NavigationStack {
             Form {
+                if !conferences.isEmpty {
+                    Section("Meeting Link & Access") {
+                        PhoneConferenceInfoCard(items: conferences)
+                            .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                    }
+                }
                 Section {
                     TextField("Title", text: $title)
                     Toggle("All day", isOn: $allDay)

@@ -451,13 +451,20 @@ extension AppModel {
     /// archived, another folder), it's fetched and shown on its own. Gmail on the web is only a last resort.
     func open(_ todo: TodoItem) {
         guard let key = todo.conversationKey else { return }
+        openConversation(key: key, title: todo.conversationTitle)
+    }
+
+    /// Jumps to any conversation by key (used by to-dos and the Attachment Hub).
+    /// Switches to the matching list if loaded, or fetches and displays it as a focused conversation.
+    func openConversation(key: String, title: String = "") {
         let target = groupKey(for: key) ?? key
         let ids = Set(memberKeys(target))
+        showMailRequest += 1
         if inboxThreads.contains(where: { ids.contains($0.id) }) { mailFilter = .inbox }
         else if reminderThreads.contains(where: { ids.contains($0.id) }) { mailFilter = .upcoming }
         else if setAsideThreads.contains(where: { ids.contains($0.id) }) { mailFilter = .setAside }
         else {
-            Task { await openUnlisted(key: key, title: todo.conversationTitle) }
+            Task { await openUnlisted(key: key, title: title) }
             return
         }
         closeFolder()

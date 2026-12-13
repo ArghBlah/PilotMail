@@ -170,7 +170,7 @@ struct ThreadView: View {
                                             expanded: expanded.contains(m.id),
                                             registry: registry,
                                             toggle: { if expanded.contains(m.id) { expanded.remove(m.id) } else { expanded.insert(m.id) } },
-                                            reply: { all in openWindow(value: ComposeDraft.reply(to: m, all: all, me: m.account)) },
+                                            reply: { all in openWindow(value: ComposeDraft.reply(to: m, all: all, me: m.account, myAccounts: Set(model.accounts.map(\.email)))) },
                                             forward: { forward(m) },
                                             addTodo: { Task { await makeTodo(from: m) } },
                                             toggleUnread: { Task { await toggleUnread(m) } })
@@ -318,12 +318,12 @@ struct ThreadView: View {
                     .customKeyboardShortcut("print", store: shortcuts)
                     .disabled(messages.isEmpty)
                 Button("") {
-                    if let m = messages.last { openWindow(value: ComposeDraft.reply(to: m, all: false, me: m.account)) }
+                    if let m = messages.last { openWindow(value: ComposeDraft.reply(to: m, all: false, me: m.account, myAccounts: Set(model.accounts.map(\.email)))) }
                 }
                     .customKeyboardShortcut("reply", store: shortcuts)
                     .disabled(messages.isEmpty)
                 Button("") {
-                    if let m = messages.last { openWindow(value: ComposeDraft.reply(to: m, all: true, me: m.account)) }
+                    if let m = messages.last { openWindow(value: ComposeDraft.reply(to: m, all: true, me: m.account, myAccounts: Set(model.accounts.map(\.email)))) }
                 }
                     .customKeyboardShortcut("replyAll", store: shortcuts)
                     .disabled(messages.isEmpty)
@@ -587,10 +587,18 @@ struct MessageCard: View {
 
             if expanded {
                 // (5.4) Pictures: load for this email, always from this sender or website, or not at all.
+                let conferences = ConferenceDetector.detect(message: message)
+                let noteChecklist = SelfNoteRules.isNoteMessage(message, myAccounts: Set(model.accounts.map(\.email)))
+                    ? NoteChecklistParser.extract(html: message.html)
+                    : []
                 Group {
                     if !plain { RemoteImageBar(message: message, loadedOnce: $loadedOnce) }
                     LinkWarningBanner(message: message)
                     if message.mayBeInvitation { InvitationCard(message: message) }      // (7.1) Yes / Maybe / No
+                    if !conferences.isEmpty { ConferenceInfoCard(items: conferences) }
+                    if !noteChecklist.isEmpty {
+                        NoteChecklistCard(messageKey: NoteChecklistStore.shared.key(for: message), items: noteChecklist)
+                    }
                 }
                 .padding(.horizontal, Self.inset)
                 // (7.7) The email itself runs edge to edge; its words line up with the sender above
@@ -694,7 +702,18 @@ struct ActionPickerSheet: View {
                      ? "Leaves your inbox and returns unread with a notification at this time."
                      : "Quietly hides from your inbox and returns at this time.")
                     .font(.caption).foregroundStyle(.secondary)
-                DatePicker("", selection: $date, in: Date()...).datePickerStyle(.graphical).labelsHidden()
+                DatePicker("", selection: $date, in: Date()..., displayedComponents: .date)
+                    .datePickerStyle(.graphical)
+                    .labelsHidden()
+                HStack {
+                    Label("Time", systemImage: "clock")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    DatePicker("", selection: $date, displayedComponents: .hourAndMinute)
+                        .datePickerStyle(.stepperField)
+                        .labelsHidden()
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 150))], alignment: .leading) {
                     ForEach(QuickTimes.all, id: \.name) { qt in
                         Button(qt.name) { applySnooze(qt.date) }.controlSize(.small)
@@ -792,4 +811,193 @@ struct ActionPickerSheet: View {
 func colorName(_ hex: String) -> String {
     ["#E4572E": "Red-orange", "#2E86AB": "Blue", "#3BB273": "Green", "#F3A712": "Amber",
      "#7768AE": "Purple", "#D1495B": "Rose", "#00A6A6": "Teal", "#6C757D": "Gray"][hex] ?? hex
+}
+
+// MARK: - Self-Note Interactive Checklist Card (macOS)
+
+struct NoteChecklistCard: View {
+    let messageKey: String
+    let items: [NoteChecklistItem]
+    @State private var store = NoteChecklistStore.shared
+
+    private var visibleItems: [NoteChecklistItem] {
+        items.filter { !store.isCleared($0, in: messageKey) }
+    }
+    private var checkedCount: Int { store.checkedVisibleCount(in: messageKey, allItems: items) }
+    private var clearedCount: Int { store.clearedCount(in: messageKey, allItems: items) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Label("Checklist", systemImage: "checklist")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                Spacer()
+                if clearedCount > 0 {
+                    Button("Restore \(clearedCount) cleared") {
+                        withPilotAnimation { store.restoreCleared(in: messageKey) }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+
+            if visibleItems.isEmpty {
+                Text("All items cleared.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 2)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(visibleItems) { item in
+                        let checked = store.isChecked(item, in: messageKey)
+                        Button {
+                            withPilotAnimation { store.toggle(item, in: messageKey, allItems: items) }
+                        } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                    .foregroundStyle(checked ? Color.accentColor : Color.secondary)
+                                Text(item.text)
+                                    .font(.callout)
+                                    .strikethrough(checked, color: .secondary)
+                                    .foregroundStyle(checked ? .secondary : .primary)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if checkedCount > 0 {
+                Divider()
+                HStack {
+                    Spacer()
+                    Button {
+                        withPilotAnimation { store.clearChecked(in: messageKey, allItems: items) }
+                    } label: {
+                        Label("Clear \(checkedCount) Checked \(checkedCount == 1 ? "Item" : "Items")", systemImage: "trash")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(12)
+        .background(Color.accentColor.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentColor.opacity(0.18)))
+    }
+}
+
+// MARK: - Conference Links & Passcodes Card (macOS)
+
+struct ConferenceInfoCard: View {
+    let items: [ConferenceInfo]
+    @State private var copiedField: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(items) { info in
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: info.platform.icon)
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                        Text(info.platform.rawValue)
+                            .font(.subheadline.weight(.semibold))
+                        Spacer(minLength: 8)
+                        Button {
+                            copy(info.joinURL.absoluteString, id: "link|\(info.id)")
+                        } label: {
+                            Label(copiedField == "link|\(info.id)" ? "Copied" : "Copy Link",
+                                  systemImage: copiedField == "link|\(info.id)" ? "checkmark" : "doc.on.doc")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button {
+                            NSWorkspace.shared.open(info.joinURL)
+                        } label: {
+                            Label("Join", systemImage: "arrow.up.right")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+
+                    Text(info.joinURL.absoluteString)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+
+                    if info.meetingID != nil || info.passcode != nil || info.pin != nil || info.dialIn != nil {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let id = info.meetingID {
+                                copyableRow(label: "Meeting ID", value: id, fieldID: "id|\(info.id)")
+                            }
+                            if let pw = info.passcode {
+                                copyableRow(label: "Passcode", value: pw, fieldID: "pw|\(info.id)")
+                            }
+                            if let pin = info.pin {
+                                copyableRow(label: "PIN", value: pin, fieldID: "pin|\(info.id)")
+                            }
+                            if let dial = info.dialIn {
+                                copyableRow(label: "Dial-in", value: dial, fieldID: "dial|\(info.id)")
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+
+                    if let extraURL = info.extraURL {
+                        Button {
+                            NSWorkspace.shared.open(extraURL)
+                        } label: {
+                            Label(info.extraURLLabel ?? "Dial-in details", systemImage: "phone")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.link)
+                    }
+                }
+                .padding(12)
+                .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentColor.opacity(0.22)))
+            }
+        }
+    }
+
+    private func copyableRow(label: String, value: String, fieldID: String) -> some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(width: 78, alignment: .leading)
+            Text(value)
+                .font(.callout.monospaced())
+                .textSelection(.enabled)
+            Spacer(minLength: 4)
+            Button {
+                copy(value, id: fieldID)
+            } label: {
+                Image(systemName: copiedField == fieldID ? "checkmark" : "doc.on.doc")
+                    .font(.caption)
+                    .foregroundStyle(copiedField == fieldID ? Color.green : Color.secondary)
+            }
+            .buttonStyle(.borderless)
+            .help("Copy \(label)")
+        }
+    }
+
+    private func copy(_ value: String, id: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        copiedField = id
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if copiedField == id { copiedField = nil }
+        }
+    }
 }

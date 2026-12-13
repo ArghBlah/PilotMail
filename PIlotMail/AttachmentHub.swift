@@ -194,16 +194,41 @@ final class AttachmentHub: ObservableObject {
         return result.sorted { sort($0, $1) }
     }
 
-    /// Opens the conversation containing this attachment in the main Mail window.
-    func openConversation(for item: AttachmentItem, model: AppModel) {
-        model.focusConversation = model.groupKey(for: item.conversationID) ?? item.conversationID
-        model.showMailRequest += 1
-        NSApp.activate(ignoringOtherApps: true)
+    /// A filesystem-safe filename with a sensible extension (especially for inline images like "Inline: cid").
+    func suggestedFilename(for item: AttachmentItem) -> String {
+        var base = item.filename
+            .replacingOccurrences(of: "Inline: ", with: "")
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if base.isEmpty { base = "Attachment" }
+        if (base as NSString).pathExtension.isEmpty, let ext = item.type.preferredFilenameExtension, !ext.isEmpty {
+            base += "." + ext
+        }
+        return base
     }
 
-    /// Downloads the attachment's raw data from the account's mail service.
+    /// Opens the conversation containing this attachment in the main Mail window.
+    func openConversation(for item: AttachmentItem, model: AppModel) {
+        model.openConversation(key: item.conversationID, title: item.filename)
+        NSApp.activate(ignoringOtherApps: true)
+        // Bring the main Pilot Mail window in front of the Attachment Hub window.
+        if let mainWin = NSApp.windows.first(where: { win in
+            win.isVisible && win.canBecomeKey && !win.title.hasPrefix("Attachments") && win != NSApp.keyWindow
+        }) ?? NSApp.windows.first(where: { $0.canBecomeKey && !$0.title.hasPrefix("Attachments") }) {
+            mainWin.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    /// Downloads the attachment's raw data (checking cached inline data first, then the account's mail service).
     func fetchData(for item: AttachmentItem, model: AppModel) async -> Data? {
-        guard let attID = item.attachmentID else { return nil }
+        if item.isInline, let cid = item.contentID {
+            let cachedMsgs = model.messageCache[item.conversationID] ?? MessageCache.load(item.conversationID)
+            if let msg = cachedMsgs?.first(where: { $0.id == item.messageID }), let data = msg.inlineData[cid], !data.isEmpty {
+                return data
+            }
+        }
+        guard let attID = item.attachmentID, !attID.isEmpty else { return nil }
         let info = AttachmentInfo(messageID: item.messageID, attachmentID: attID, filename: item.filename,
                                   mimeType: item.mimeType, size: item.size)
         return await model.downloadAttachment(info, account: item.account)
@@ -216,24 +241,42 @@ final class AttachmentHub: ObservableObject {
             try data.write(to: url, options: .atomic)
             return true
         } catch {
+            model.errorMessage = "Couldn't save \(item.filename): \(error.localizedDescription)"
             return false
         }
     }
 
-    /// Downloads an attachment to a temporary file for Quick Look.
+    /// Downloads an attachment to a temporary file for Quick Look or Copy.
     func quickLook(_ item: AttachmentItem, model: AppModel) async -> URL? {
         guard let data = await fetchData(for: item, model: model) else { return nil }
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("PilotAttachmentHub/\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let safe = item.filename.replacingOccurrences(of: "/", with: "-")
-        let url = dir.appendingPathComponent(safe.isEmpty ? "Attachment" : safe)
+        let safe = suggestedFilename(for: item)
+        let url = dir.appendingPathComponent(safe)
         do {
             try data.write(to: url, options: .atomic)
             return url
         } catch {
             return nil
         }
+    }
+
+    /// Copies the attachment to the clipboard (both as a file URL and as an NSImage when applicable).
+    func copyToClipboard(_ item: AttachmentItem, model: AppModel) async -> Bool {
+        guard let data = await fetchData(for: item, model: model) else { return false }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PilotAttachmentHub/\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(suggestedFilename(for: item))
+        guard (try? data.write(to: url, options: .atomic)) != nil else { return false }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        var objects: [NSPasteboardWriting] = [url as NSURL]
+        if item.type.conforms(to: .image), let img = NSImage(data: data) {
+            objects.append(img)
+        }
+        return pb.writeObjects(objects)
     }
 }
 
@@ -373,7 +416,8 @@ struct AttachmentHubView: View {
 
     private func saveAs(_ item: AttachmentHub.AttachmentItem) {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = item.filename
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = hub.suggestedFilename(for: item)
         if panel.runModal() == .OK, let url = panel.url {
             Task { _ = await hub.save(item, to: url, model: model) }
         }
@@ -383,22 +427,20 @@ struct AttachmentHubView: View {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
         panel.prompt = "Save Here"
         guard panel.runModal() == .OK, let dir = panel.url else { return }
         let items = hub.filteredAttachments.filter { selectedItems.contains($0.id) }
         Task {
             for item in items {
-                let dest = dir.appendingPathComponent(item.filename.replacingOccurrences(of: "/", with: "-"))
+                let dest = dir.appendingPathComponent(hub.suggestedFilename(for: item))
                 _ = await hub.save(item, to: dest, model: model)
             }
         }
     }
 
     private func copyToClipboard(_ item: AttachmentHub.AttachmentItem) async {
-        guard let url = await hub.quickLook(item, model: model) else { return }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.writeObjects([url as NSURL])
+        _ = await hub.copyToClipboard(item, model: model)
     }
 
     private func copySelected() async {
@@ -489,7 +531,9 @@ struct AttachmentDetailView: View {
     let item: AttachmentHub.AttachmentItem
     @Environment(AppModel.self) private var model
     @State private var previewURL: URL?
-    @State private var isLoading = false
+    @State private var busyAction: String? = nil
+    @State private var statusText: String? = nil
+    @State private var statusIsError = false
 
     var body: some View {
         ScrollView {
@@ -543,6 +587,7 @@ struct AttachmentDetailView: View {
                     .pilotGlassButtons(prominent: true, classic: .borderedProminent)
                     .controlSize(.regular)
                     .keyboardShortcut(" ", modifiers: [])
+                    .disabled(busyAction != nil)
 
                     PilotQuietActionButton(title: "Save As…", icon: "square.and.arrow.down", tint: .accentColor) {
                         saveAs()
@@ -552,6 +597,15 @@ struct AttachmentDetailView: View {
                     }
                     PilotQuietActionButton(title: "Open Conversation", icon: "envelope", tint: .accentColor) {
                         openConversation()
+                    }
+
+                    if let busyAction {
+                        ProgressView().controlSize(.small)
+                        Text(busyAction).font(.caption).foregroundStyle(.secondary)
+                    } else if let statusText {
+                        Label(statusText, systemImage: statusIsError ? "exclamationmark.triangle" : "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(statusIsError ? Color.red : Color.green)
                     }
 
                     Spacer()
@@ -582,25 +636,56 @@ struct AttachmentDetailView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .themedBackground()
         .quickLookPreview($previewURL)
+        .onChange(of: item.id) { statusText = nil; statusIsError = false }
+    }
+
+    private func showStatus(_ text: String, error: Bool = false) {
+        statusText = text
+        statusIsError = error
+        if !error {
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                if statusText == text { statusText = nil }
+            }
+        }
     }
 
     private func quickLook() async {
-        previewURL = await AttachmentHub.shared.quickLook(item, model: model)
+        busyAction = "Loading…"
+        defer { busyAction = nil }
+        if let url = await AttachmentHub.shared.quickLook(item, model: model) {
+            previewURL = url
+        } else {
+            showStatus("Couldn't download attachment", error: true)
+        }
     }
 
     private func saveAs() {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = item.filename
-        if panel.runModal() == .OK, let url = panel.url {
-            Task { _ = await AttachmentHub.shared.save(item, to: url, model: model) }
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = AttachmentHub.shared.suggestedFilename(for: item)
+        let finish: (URL) -> Void = { url in
+            Task {
+                busyAction = "Saving…"
+                defer { busyAction = nil }
+                let ok = await AttachmentHub.shared.save(item, to: url, model: model)
+                showStatus(ok ? "Saved to \(url.lastPathComponent)" : "Couldn't download attachment", error: !ok)
+            }
+        }
+        if let win = NSApp.keyWindow {
+            panel.beginSheetModal(for: win) { response in
+                if response == .OK, let url = panel.url { finish(url) }
+            }
+        } else if panel.runModal() == .OK, let url = panel.url {
+            finish(url)
         }
     }
 
     private func copyToClipboard() async {
-        guard let url = await AttachmentHub.shared.quickLook(item, model: model) else { return }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.writeObjects([url as NSURL])
+        busyAction = "Copying…"
+        defer { busyAction = nil }
+        let ok = await AttachmentHub.shared.copyToClipboard(item, model: model)
+        showStatus(ok ? "Copied" : "Couldn't copy attachment", error: !ok)
     }
 
     private func openConversation() {

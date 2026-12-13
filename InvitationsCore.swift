@@ -409,3 +409,265 @@ struct EventPrefill: Identifiable, Equatable {
                             location: location, notes: notes, guests: Array(guests.prefix(25)), guestNames: Array(names.prefix(25)))
     }
 }
+
+// MARK: - Conference Links & Passcodes Detector (Shared macOS & iOS)
+
+enum ConferencePlatform: String, Codable, Hashable, Sendable {
+    case googleMeet = "Google Meet"
+    case zoom = "Zoom"
+    case teams = "Microsoft Teams"
+    case webex = "Webex"
+    case facetime = "FaceTime"
+    case chime = "Amazon Chime"
+    case jitsi = "Jitsi Meet"
+    case goToMeeting = "GoTo Meeting"
+    case blueJeans = "BlueJeans"
+    case whereby = "Whereby"
+    case other = "Video Meeting"
+
+    var icon: String {
+        switch self {
+        case .googleMeet: return "video.fill"
+        case .zoom: return "video.badge.checkmark"
+        case .teams: return "person.2.wave.2.fill"
+        case .webex: return "video.circle.fill"
+        case .facetime: return "video.bubble.left.fill"
+        case .chime, .jitsi, .goToMeeting, .blueJeans, .whereby, .other: return "video.fill"
+        }
+    }
+}
+
+struct ConferenceInfo: Identifiable, Hashable, Sendable {
+    var id: String { joinURL.absoluteString.lowercased() }
+    let platform: ConferencePlatform
+    let joinURL: URL
+    var meetingID: String?
+    var passcode: String?
+    var pin: String?
+    var dialIn: String?
+    var extraURL: URL?
+    var extraURLLabel: String?
+}
+
+enum ConferenceDetector {
+    /// Detects video conference links, meeting IDs, passcodes, PINs, and dial-in numbers from an email message.
+    static func detect(message: MailMessage) -> [ConferenceInfo] {
+        var combined = MIME.plainText(message.html)
+        if let cal = message.calendarText, !cal.isEmpty {
+            combined += "\n" + cal
+        }
+        return detect(in: combined, html: message.html)
+    }
+
+    /// Detects video conference links and access details from a calendar event.
+    static func detect(event: CalEvent) -> [ConferenceInfo] {
+        detect(location: event.location, notes: event.notes)
+    }
+
+    /// Detects video conference links and access details from location and notes fields.
+    static func detect(location: String, notes: String) -> [ConferenceInfo] {
+        let combined = [location, notes].filter { !$0.isEmpty }.joined(separator: "\n")
+        return detect(in: combined, html: nil)
+    }
+
+    /// Scans plain text and optional HTML for conference join URLs and nearby meeting IDs, passcodes, PINs, and dial-in info.
+    static func detect(in text: String, html: String?) -> [ConferenceInfo] {
+        let rawURLs = extractCandidateURLs(text: text, html: html)
+        guard !rawURLs.isEmpty else { return [] }
+
+        var found: [ConferenceInfo] = []
+        var seen: Set<String> = []
+        var dialInInfoURL: URL?
+
+        for url in rawURLs {
+            let host = (url.host ?? "").lowercased()
+            let abs = url.absoluteString
+            if abs.lowercased().contains("tel.meet") || abs.lowercased().contains("zoom.us/u/") {
+                if dialInInfoURL == nil { dialInInfoURL = url }
+                continue
+            }
+            guard let platform = classify(url: url, host: host) else { continue }
+            let normKey = normalizedKey(for: url)
+            guard seen.insert(normKey).inserted else { continue }
+
+            let details = extractDetails(from: text, platform: platform, url: url)
+            found.append(ConferenceInfo(
+                platform: platform,
+                joinURL: url,
+                meetingID: details.meetingID,
+                passcode: details.passcode,
+                pin: details.pin,
+                dialIn: details.dialIn,
+                extraURL: dialInInfoURL,
+                extraURLLabel: dialInInfoURL != nil ? "More phone numbers" : nil
+            ))
+        }
+
+        // Attach a dial-in link discovered after the join URL if the first meeting lacks one.
+        if let dialURL = dialInInfoURL, !found.isEmpty, found[0].extraURL == nil {
+            found[0].extraURL = dialURL
+            found[0].extraURLLabel = "More phone numbers"
+        }
+
+        return found
+    }
+
+    private static func classify(url: URL, host: String) -> ConferencePlatform? {
+        let path = url.path.lowercased()
+        let abs = url.absoluteString.lowercased()
+        if host == "meet.google.com" && path.count > 3 && !path.hasPrefix("/landing") && !path.hasPrefix("/about") {
+            return .googleMeet
+        }
+        if (host == "zoom.us" || host.hasSuffix(".zoom.us") || host == "zoom.com" || host.hasSuffix(".zoom.com"))
+            && (path.contains("/j/") || path.contains("/w/") || path.contains("/my/") || path.contains("/s/") || path.contains("/wc/join/")) {
+            return .zoom
+        }
+        if (host == "teams.microsoft.com" || host == "teams.live.com")
+            && (path.contains("/meetup-join/") || path.contains("/meet/") || path.contains("/l/meetup-join")) {
+            return .teams
+        }
+        if host.hasSuffix(".webex.com") && (path.contains("/meet/") || path.contains("/join/") || path.contains("/j.php") || path.contains("/wbxmjs/") || abs.contains("mtid=")) {
+            return .webex
+        }
+        if host == "facetime.apple.com" && path.contains("/join") {
+            return .facetime
+        }
+        if host == "chime.aws" && path.count > 2 {
+            return .chime
+        }
+        if host == "meet.jit.si" && path.count > 2 {
+            return .jitsi
+        }
+        if (host == "gotomeet.me" || host == "global.gotomeeting.com" || host == "app.gotomeeting.com" || host == "meet.goto.com") && path.count > 2 {
+            return .goToMeeting
+        }
+        if (host == "bluejeans.com" || host.hasSuffix(".bluejeans.com")) && path.count > 2 {
+            return .blueJeans
+        }
+        if host == "whereby.com" && path.count > 2 {
+            return .whereby
+        }
+        return nil
+    }
+
+    private static func normalizedKey(for url: URL) -> String {
+        var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        comps?.fragment = nil
+        return (comps?.string ?? url.absoluteString).lowercased()
+    }
+
+    private static func extractCandidateURLs(text: String, html: String?) -> [URL] {
+        var out: [URL] = []
+        var seen: Set<String> = []
+
+        func add(_ raw: String) {
+            var cleaned = MIME.decodeEntities(raw)
+                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "<>()[]\"'.,;")))
+            if cleaned.hasSuffix(".") || cleaned.hasSuffix(",") || cleaned.hasSuffix(")") {
+                cleaned = String(cleaned.dropLast())
+            }
+            guard let url = URL(string: cleaned),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "https" || scheme == "http" else { return }
+            if seen.insert(url.absoluteString).inserted {
+                out.append(url)
+            }
+        }
+
+        // 1. Extract href="..." links from HTML (catches buttons/hyperlinks where visible text isn't the URL).
+        if let html, !html.isEmpty,
+           let hrefRegex = try? NSRegularExpression(pattern: #"(?i)href\s*=\s*["'](https?://[^"'\s>]+)["']"#) {
+            let ns = html as NSString
+            for m in hrefRegex.matches(in: html, range: NSRange(location: 0, length: min(ns.length, 60_000))) {
+                add(ns.substring(with: m.range(at: 1)))
+            }
+        }
+
+        // 2. Extract raw URLs from plain text.
+        if let urlRegex = try? NSRegularExpression(pattern: #"https?://[^\s<>\"'\)\]]+"#) {
+            let ns = text as NSString
+            for m in urlRegex.matches(in: text, range: NSRange(location: 0, length: min(ns.length, 40_000))) {
+                add(ns.substring(with: m.range))
+            }
+        }
+
+        return out
+    }
+
+    private struct ExtractedDetails {
+        var meetingID: String?
+        var passcode: String?
+        var pin: String?
+        var dialIn: String?
+    }
+
+    private static func extractDetails(from text: String, platform: ConferencePlatform, url: URL) -> ExtractedDetails {
+        var d = ExtractedDetails()
+
+        // Meeting ID from Zoom URL path (/j/1234567890) if not explicitly written in text
+        if platform == .zoom, let regex = try? NSRegularExpression(pattern: #"/(?:j|w|s)/(\d{9,12})"#) {
+            let abs = url.absoluteString
+            let ns = abs as NSString
+            if let m = regex.firstMatch(in: abs, range: NSRange(location: 0, length: ns.length)) {
+                d.meetingID = formatMeetingID(ns.substring(with: m.range(at: 1)))
+            }
+        }
+
+        // Explicit Meeting ID / Webinar ID / Conference ID in text
+        if let id = firstCapture(
+            in: text,
+            pattern: #"(?im)(?:meeting\s*id|webinar\s*id|conference\s*id|meeting\s*number|access\s*code)\s*[:#]?\s*([0-9][0-9 \-]{6,18}[0-9])"#
+        ) {
+            d.meetingID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        // Passcode / Password in text
+        if let pw = firstCapture(
+            in: text,
+            pattern: #"(?im)(?:passcode|password|meeting\s*passcode|meeting\s*password)\s*[:#]?\s*([A-Za-z0-9@#\$%\-_.*]{3,32})"#
+        ) {
+            d.passcode = pw.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        // PIN (Google Meet / phone conference PIN)
+        if let pin = firstCapture(
+            in: text,
+            pattern: #"(?im)\bPIN\s*[:#]?\s*([0-9][0-9 \-]{2,15}#?)"#
+        ) {
+            d.pin = pin.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        // Dial-in phone number (US/international formats near dial/phone/call keywords)
+        if let phone = firstCapture(
+            in: text,
+            pattern: #"(?im)(?:dial(?:\s+by\s+your\s+location)?|phone|call\s+in|one\s+tap\s+mobile|or\s+dial)\b[^\n]{0,40}?(\+?\d[\d\-\(\) \.]{7,18}\d(?:,,[0-9#*]+)?)"#
+        ) {
+            d.dialIn = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        return d
+    }
+
+    private static func firstCapture(in text: String, pattern: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let ns = text as NSString
+        guard let m = regex.firstMatch(in: text, range: NSRange(location: 0, length: min(ns.length, 30_000))),
+              m.numberOfRanges > 1 else { return nil }
+        let r = m.range(at: 1)
+        guard r.location != NSNotFound else { return nil }
+        let val = ns.substring(with: r).trimmingCharacters(in: .whitespacesAndNewlines)
+        return val.isEmpty ? nil : val
+    }
+
+    private static func formatMeetingID(_ digits: String) -> String {
+        let clean = digits.filter(\.isNumber)
+        if clean.count == 11 {
+            return "\(clean.prefix(3)) \(clean.dropFirst(3).prefix(4)) \(clean.suffix(4))"
+        } else if clean.count == 10 {
+            return "\(clean.prefix(3)) \(clean.dropFirst(3).prefix(3)) \(clean.suffix(4))"
+        } else if clean.count == 9 {
+            return "\(clean.prefix(3)) \(clean.dropFirst(3).prefix(3)) \(clean.suffix(3))"
+        }
+        return digits
+    }
+}

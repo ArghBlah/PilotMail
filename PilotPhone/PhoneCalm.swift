@@ -99,18 +99,25 @@ final class PhoneCalm {
     }
     /// People you've written to (from Sent), so the Screener doesn't stop them.
     private(set) var wroteTo: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "phoneWroteTo") ?? [])
-    /// Conversations you're waiting for a reply on.
+    @ObservationIgnored private var applyingSync = false
+    /// Conversations you're waiting for a reply on (synced with macOS via "waitingOn").
     private(set) var waiting: [String: PhoneWaitInfo] = {
         guard let data = UserDefaults.standard.data(forKey: "phoneWaitingOn"),
               let map = try? JSONDecoder().decode([String: PhoneWaitInfo].self, from: data) else { return [:] }
         return map
     }() {
         didSet {
-            if let data = try? JSONEncoder().encode(waiting) { UserDefaults.standard.set(data, forKey: "phoneWaitingOn") }
+            if let data = try? JSONEncoder().encode(waiting) {
+                UserDefaults.standard.set(data, forKey: "phoneWaitingOn")
+                if !applyingSync { setData("waitingOn", data) }
+            }
         }
     }
     var waitingDays: Int = max(1, UserDefaults.standard.integer(forKey: "phoneWaitingDays") == 0 ? 3 : UserDefaults.standard.integer(forKey: "phoneWaitingDays")) {
-        didSet { UserDefaults.standard.set(waitingDays, forKey: "phoneWaitingDays") }
+        didSet {
+            UserDefaults.standard.set(waitingDays, forKey: "phoneWaitingDays")
+            if !applyingSync { setInt("waitingDays", waitingDays) }
+        }
     }
     @ObservationIgnored private var pendingTracks: [PhonePendingTrack] = {
         guard let data = UserDefaults.standard.data(forKey: "phonePendingTracks"),
@@ -129,6 +136,9 @@ final class PhoneCalm {
         deliveredUntil = UserDefaults.standard.object(forKey: "phoneDeliveredUntil") as? Date
         load()
         rebuild()
+        NoteChecklistStore.shared.onSave = { [weak self] data in
+            self?.setData(NoteChecklistStore.storageKey, data)
+        }
     }
 
     // MARK: Saved on the iPhone
@@ -175,6 +185,46 @@ final class PhoneCalm {
         }
         lists = l
         values = v
+        mirrorSyncedState()
+    }
+
+    /// Mirrors synced macOS settings (Waiting On, Self-Note rules, Note Checklists) into local iOS stores.
+    private func mirrorSyncedState() {
+        applyingSync = true
+        defer { applyingSync = false }
+        if case .x(let data) = values["waitingOn"],
+           let remote = try? JSONDecoder().decode([String: PhoneWaitInfo].self, from: data),
+           remote != waiting {
+            waiting = remote
+        }
+        if case .i(let days) = values["waitingDays"], days >= 1, Int(days) != waitingDays {
+            waitingDays = Int(days)
+        }
+        if let on = boolValue(SelfNoteRules.enabledKey) {
+            SelfNoteRules.isOn = on
+        }
+        if case .a(let arr) = values[SelfNoteRules.addressesKey] {
+            let addrs = arr.compactMap { if case .s(let s) = $0 { return s }; return nil }
+            if !addrs.isEmpty { SelfNoteRules.addresses = addrs }
+        }
+        if case .s(let calTitle) = values[SelfNoteRules.calendarTitleKey], !calTitle.isEmpty {
+            SelfNoteRules.calendarTitle = calTitle
+        }
+        if case .s(let calSource) = values[SelfNoteRules.calendarSourceKey], !calSource.isEmpty {
+            SelfNoteRules.calendarSource = calSource
+        }
+        if case .x(let data) = values[NoteChecklistStore.storageKey] {
+            UserDefaults.standard.set(data, forKey: NoteChecklistStore.storageKey)
+            NoteChecklistStore.shared.reload()
+        }
+    }
+
+    private func boolValue(_ key: String) -> Bool? {
+        switch values[key] {
+        case .b(let v): return v
+        case .i(let n): return n != 0
+        default: return nil
+        }
     }
 
     // MARK: Sync's side
@@ -205,6 +255,18 @@ final class PhoneCalm {
 
     func setBool(_ key: String, _ value: Bool) {
         guard let text = SyncCoding.text(PhoneSettingValue.b(value)) else { return }
+        records[key] = StoredSettingRecord(h: SyncCoding.hash(text), d: text)
+        changed()
+    }
+
+    func setInt(_ key: String, _ value: Int) {
+        guard let text = SyncCoding.text(PhoneSettingValue.i(Int64(value))) else { return }
+        records[key] = StoredSettingRecord(h: SyncCoding.hash(text), d: text)
+        changed()
+    }
+
+    func setData(_ key: String, _ data: Data) {
+        guard let text = SyncCoding.text(PhoneSettingValue.x(data)) else { return }
         records[key] = StoredSettingRecord(h: SyncCoding.hash(text), d: text)
         changed()
     }

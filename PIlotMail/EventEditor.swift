@@ -27,7 +27,13 @@ struct EventEditor: View {
     private var isSeries: Bool { event?.seriesID != nil }
 
     var body: some View {
+        let conferences = ConferenceDetector.detect(location: location, notes: notes)
         Form {
+            if !conferences.isEmpty {
+                Section("Meeting Link & Access") {
+                    ConferenceInfoCard(items: conferences)
+                }
+            }
             TextField("Title", text: $title)
             if event == nil {
                 Picker("Calendar", selection: $calendarKey) {

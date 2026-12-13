@@ -49,7 +49,7 @@ enum SyncSettingsList {
         "accounts", "settingsPage", "mailListWidth", "todoPanelWidth", "expandedFolderAccounts", "toldAboutMenuBar",
         "morningShown", "eveningShown", "checkInsStarted", "needsDateOpen", "deliveredUntil", "spamFilterSeeded",
         "contactHarvested", "contactBook", "contactForgotten", "hasMailDownloads", "useAppleCalendar", "apple",
-        "focusRecords", "completedEvents", "waitingOn", "pendingTracks", "dismissedWaiting", "stalledSnooze",
+        "focusRecords", "completedEvents", "pendingTracks", "stalledSnooze",
         "consideredSeries", "passedTrayOpen", "goodFitsFolded", "cascadePlanPanel",
         "safeBrowsingKey", "spamhausDQSKey"      // (8.6) link-check keys: in the Keychain now, never synced
     ]
@@ -118,6 +118,10 @@ enum SyncSettingsList {
             case .list: d.set(list, forKey: key)
             case .json: if let data = try? JSONEncoder().encode(list) { d.set(data, forKey: key) }
             }
+        }
+        Task { @MainActor in
+            CalmMail.shared.reloadFromDefaults()
+            NoteChecklistStore.shared.reload()
         }
     }
 }

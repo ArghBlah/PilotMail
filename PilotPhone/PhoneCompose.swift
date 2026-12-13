@@ -78,24 +78,43 @@ struct PhoneDraft: Codable, Identifiable, Hashable {
 
     // MARK: Reply and forward
 
-    static func reply(to m: MailMessage, all: Bool, me: String) -> PhoneDraft {
+    static func reply(to m: MailMessage, all: Bool, me: String, myAccounts: Set<String> = []) -> PhoneDraft {
         var d = PhoneDraft(from: me)
-        let mine = me.lowercased()
-        let wroteIt = MIME.address(m.from).lowercased() == mine
-        // Replying to your own email goes to the people you sent it to.
-        let primary = wroteIt ? m.to : (m.replyTo.isEmpty ? m.from : m.replyTo)
-        d.to = primary
-        if all {
-            let taken = Set(splitAddresses(primary).map { MIME.address($0).lowercased() }).union([mine])
-            var seen = taken
-            var others: [String] = []
-            for p in splitAddresses(wroteIt ? m.cc : m.to + "," + m.cc) {
+        let mine = Set(myAccounts.map { $0.lowercased() }).union([me.lowercased()])
+        let wroteIt = mine.contains(MIME.address(m.from).lowercased())
+        if wroteIt {
+            // Replying to a message you sent (reply or forward): address the original recipients, never yourself.
+            var seen = mine
+            var origTo: [String] = []
+            for p in splitAddresses(m.to) {
                 let a = MIME.address(p).lowercased()
-                guard !a.isEmpty, !seen.contains(a) else { continue }
-                seen.insert(a)
-                others.append(p)
+                guard !a.isEmpty, seen.insert(a).inserted else { continue }
+                origTo.append(p)
             }
-            d.cc = others.joined(separator: ", ")
+            d.to = origTo.isEmpty ? m.to : origTo.joined(separator: ", ")
+            if all {
+                var others: [String] = []
+                for p in splitAddresses(m.cc) {
+                    let a = MIME.address(p).lowercased()
+                    guard !a.isEmpty, seen.insert(a).inserted else { continue }
+                    others.append(p)
+                }
+                d.cc = others.joined(separator: ", ")
+            }
+        } else {
+            let primary = m.replyTo.isEmpty ? m.from : m.replyTo
+            d.to = primary
+            if all {
+                var seen = mine
+                for p in splitAddresses(primary) { seen.insert(MIME.address(p).lowercased()) }
+                var others: [String] = []
+                for p in splitAddresses(m.to + "," + m.cc) {
+                    let a = MIME.address(p).lowercased()
+                    guard !a.isEmpty, seen.insert(a).inserted else { continue }
+                    others.append(p)
+                }
+                d.cc = others.joined(separator: ", ")
+            }
         }
         d.subject = m.subject.lowercased().hasPrefix("re:") ? m.subject : "Re: \(m.subject)"
         let text = MIME.plainText(m.html)
@@ -126,8 +145,8 @@ struct PhoneDraft: Codable, Identifiable, Hashable {
     }
 
     /// Whether Reply All would add anyone beyond the sender.
-    static func canReplyAll(_ m: MailMessage, me: String) -> Bool {
-        let d = reply(to: m, all: true, me: me)
+    static func canReplyAll(_ m: MailMessage, me: String, myAccounts: Set<String> = []) -> Bool {
+        let d = reply(to: m, all: true, me: me, myAccounts: myAccounts)
         return !d.cc.isEmpty || splitAddresses(d.to).count > 1
     }
 

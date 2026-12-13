@@ -98,6 +98,23 @@ final class CalmMail {
         return try? JSONDecoder().decode(type, from: data)
     }
 
+    /// Refreshes synced Calm Mail preferences and Waiting On state after cloud sync updates UserDefaults.
+    func reloadFromDefaults() {
+        let d = UserDefaults.standard
+        batchOn = d.bool(forKey: "batchOn")
+        if let sched = Self.load([[Int]].self, "batchSchedule"), sched.count == 7 { schedule = sched }
+        vipSenders = Self.load([String].self, "vipSenders") ?? []
+        vipThreads = Self.load([String].self, "vipThreads") ?? []
+        vipNotify = d.object(forKey: "vipNotify") as? Bool ?? true
+        newslettersOutOfInbox = d.object(forKey: "newslettersOutOfInbox") as? Bool ?? true
+        notNewsletters = Self.load([String].self, "notNewsletters") ?? []
+        alwaysNewsletters = Self.load([String].self, "alwaysNewsletters") ?? []
+        waitingDays = d.object(forKey: "waitingDays") as? Int ?? 3
+        suggestWaiting = d.object(forKey: "suggestWaiting") as? Bool ?? true
+        waiting = Self.load([String: WaitInfo].self, "waitingOn") ?? [:]
+        dismissedWaiting = Self.load([String].self, "dismissedWaiting") ?? []
+    }
+
     // MARK: - Batched delivery
 
     var hasTimes: Bool { schedule.contains { !$0.isEmpty } }

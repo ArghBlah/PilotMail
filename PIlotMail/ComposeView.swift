@@ -40,18 +40,44 @@ struct ComposeDraft: Codable, Hashable {
 
     static func new(from: String) -> ComposeDraft { ComposeDraft(from: from) }
 
-    static func reply(to m: MailMessage, all: Bool, me: String) -> ComposeDraft {
+    static func reply(to m: MailMessage, all: Bool, me: String, myAccounts: Set<String> = []) -> ComposeDraft {
         var d = ComposeDraft(from: me)
-        let primary = m.replyTo.isEmpty ? m.from : m.replyTo
-        if all {
-            let others = MIME.splitAddressList(m.to + "," + m.cc)      // (8.3) "Lee, Sam" stays one person
+        let mine = Set(myAccounts.map { $0.lowercased() }).union([me.lowercased()])
+        let fromAddr = MIME.address(m.from).lowercased()
+        let wroteIt = mine.contains(fromAddr)
+        if wroteIt {
+            // Replying to a message you sent (reply or forward): address the original recipients, never yourself.
+            let origTo = MIME.splitAddressList(m.to)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty && MIME.address($0).lowercased() != me.lowercased()
-                          && MIME.address($0).lowercased() != MIME.address(primary).lowercased() }
-            d.to = primary
-            d.cc = others.joined(separator: ", ")
+                .filter { !$0.isEmpty && !mine.contains(MIME.address($0).lowercased()) }
+            var seen = mine
+            var dedupTo: [String] = []
+            for p in origTo {
+                let a = MIME.address(p).lowercased()
+                if seen.insert(a).inserted { dedupTo.append(p) }
+            }
+            d.to = dedupTo.isEmpty ? m.to : dedupTo.joined(separator: ", ")
+            if all {
+                var dedupCc: [String] = []
+                for p in MIME.splitAddressList(m.cc).map({ $0.trimmingCharacters(in: .whitespaces) }) where !p.isEmpty {
+                    let a = MIME.address(p).lowercased()
+                    if seen.insert(a).inserted { dedupCc.append(p) }
+                }
+                d.cc = dedupCc.joined(separator: ", ")
+            }
         } else {
+            let primary = m.replyTo.isEmpty ? m.from : m.replyTo
             d.to = primary
+            if all {
+                var seen = mine
+                seen.insert(MIME.address(primary).lowercased())
+                var others: [String] = []
+                for p in MIME.splitAddressList(m.to + "," + m.cc).map({ $0.trimmingCharacters(in: .whitespaces) }) where !p.isEmpty {
+                    let a = MIME.address(p).lowercased()
+                    if seen.insert(a).inserted { others.append(p) }
+                }
+                d.cc = others.joined(separator: ", ")
+            }
         }
         d.subject = m.subject.lowercased().hasPrefix("re:") ? m.subject : "Re: \(m.subject)"
         d.quote = quote(m)
@@ -674,6 +700,7 @@ struct ComposeView: View {
             }
             Divider()
             DatePicker("Custom", selection: $laterDate, in: Date()...)
+                .datePickerStyle(.stepperField)
             HStack {
                 Spacer()
                 Button("Schedule") { showLater = false; Task { await send(at: laterDate) } }

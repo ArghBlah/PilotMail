@@ -318,14 +318,23 @@ final class PhoneModel {
 
     func archive(_ t: MailThread) {
         PhoneSpamFilter.shared.learnHandled(t)
+        PhoneTodos.shared.updateMeta(for: t.id, title: t.subject, from: t.from) { m in
+            m.setAside = false; m.remindAt = nil
+        }
         move(t, .archive)
     }
     func complete(_ t: MailThread) {
         PhoneSpamFilter.shared.learnHandled(t)
+        PhoneTodos.shared.updateMeta(for: t.id, title: t.subject, from: t.from) { m in
+            m.completed = true; m.completedAt = Date(); m.setAside = false; m.remindAt = nil
+        }
         move(t, .complete)
     }
     func setAside(_ t: MailThread) {
         PhoneSpamFilter.shared.learnHandled(t)
+        PhoneTodos.shared.updateMeta(for: t.id, title: t.subject, from: t.from) { m in
+            m.setAside = true; m.remindAt = nil; m.completed = false
+        }
         move(t, .setAside)
     }
     func spam(_ t: MailThread) {
@@ -343,6 +352,9 @@ final class PhoneModel {
     func moveToInbox(_ t: MailThread) {
         if t.labelIDs.contains("SPAM") || PhoneSpamFilter.shared.isSuspect(t) {
             PhoneSpamFilter.shared.notSpam(t)
+        }
+        PhoneTodos.shared.updateMeta(for: t.id, title: t.subject, from: t.from) { m in
+            m.setAside = false; m.remindAt = nil; m.completed = false
         }
         move(t, .toInbox)
     }

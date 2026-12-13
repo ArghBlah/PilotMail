@@ -124,6 +124,7 @@ final class PhoneTodos {
     private(set) var todos: [TodoItem] = []
     private(set) var tags: [PilotTag] = []
     private(set) var projects: [Project] = []
+    private(set) var metas: [String: ConversationMeta] = [:]
 
     @ObservationIgnored let context = PhoneStore.container.mainContext
 
@@ -133,6 +134,24 @@ final class PhoneTodos {
         todos = (try? context.fetch(FetchDescriptor<TodoItem>())) ?? []
         tags = ((try? context.fetch(FetchDescriptor<PilotTag>())) ?? []).sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
         projects = ((try? context.fetch(FetchDescriptor<Project>())) ?? []).sorted { $0.createdAt < $1.createdAt }
+        let list = (try? context.fetch(FetchDescriptor<ConversationMeta>())) ?? []
+        metas = Dictionary(list.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// Updates or creates ConversationMeta for a thread so Set Aside, Completed, and Reminders sync with macOS.
+    func updateMeta(for key: String, title: String = "", from: String = "", _ mutate: (ConversationMeta) -> Void) {
+        let m: ConversationMeta
+        if let existing = metas[key] {
+            m = existing
+        } else {
+            m = ConversationMeta(key: key)
+            context.insert(m)
+            metas[key] = m
+        }
+        if !title.isEmpty { m.cachedTitle = title }
+        if !from.isEmpty { m.cachedFrom = from }
+        mutate(m)
+        save()
     }
 
     func save() {
@@ -357,7 +376,7 @@ final class PhoneSync {
 
     /// The iPhone carries to-dos, tags and projects, and (4.1) the settings: it keeps an exact copy of every
     /// setting record and only changes the ones you change here (Calm Mail, the Screener, VIPs…).
-    private let kinds: [SyncKind] = [.todo, .tag, .project, .setting, .snooze]
+    private let kinds: [SyncKind] = [.todo, .tag, .project, .meta, .setting, .snooze]
 
     @ObservationIgnored private var soon: Task<Void, Never>?
     @ObservationIgnored private var loop: Task<Void, Never>?
@@ -646,6 +665,7 @@ struct PhoneLocalState {
     var todos: [String: TodoItem] = [:]
     var tags: [String: PilotTag] = [:]
     var projects: [String: Project] = [:]
+    var metas: [String: ConversationMeta] = [:]
 
     private static func record<T: Encodable>(_ dto: T) -> LocalRecord? {
         SyncCoding.text(dto).map { LocalRecord(h: SyncCoding.hash($0), d: $0) }
@@ -661,6 +681,9 @@ struct PhoneLocalState {
         }
         for p in (try? context.fetch(FetchDescriptor<Project>())) ?? [] {
             projects[p.id] = p; recs[.project, default: [:]][p.id] = Self.record(ProjectDTO(p))
+        }
+        for m in (try? context.fetch(FetchDescriptor<ConversationMeta>())) ?? [] {
+            metas[m.key] = m; recs[.meta, default: [:]][m.key] = Self.record(MetaDTO(m))
         }
         for s in PhoneSnooze.shared.snoozed {
             recs[.snooze, default: [:]][s.id] = Self.record(SnoozeDTO(s))
@@ -691,6 +714,17 @@ struct PhoneLocalState {
                 }
             } else if let p = projects[id] { context.delete(p); projects[id] = nil }
             done.insert("project|\(id)")
+        }
+        for (id, r) in changes[.meta] ?? [:] {
+            if let text = r.d {
+                guard let dto = SyncCoding.decode(MetaDTO.self, text) else { continue }
+                let m: ConversationMeta
+                if let existing = metas[id] { m = existing } else {
+                    m = ConversationMeta(key: id); context.insert(m); metas[id] = m
+                }
+                dto.apply(to: m)
+            } else if let m = metas[id] { context.delete(m); metas[id] = nil }
+            done.insert("meta|\(id)")
         }
         for (id, r) in changes[.todo] ?? [:] {
             if let text = r.d {

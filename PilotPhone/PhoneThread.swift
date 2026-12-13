@@ -62,11 +62,12 @@ struct PhoneThreadView: View {
                 // (2.0) Tap to reply to the latest email from someone else; hold for Reply All and Forward.
                 Menu {
                     if let m = replyTarget {
-                        Button { model.compose(.reply(to: m, all: false, me: thread.account)) } label: {
+                        let myAccts = Set(model.accounts.map(\.email))
+                        Button { model.compose(.reply(to: m, all: false, me: thread.account, myAccounts: myAccts)) } label: {
                             Label("Reply", systemImage: "arrowshape.turn.up.left")
                         }
-                        if PhoneDraft.canReplyAll(m, me: thread.account) {
-                            Button { model.compose(.reply(to: m, all: true, me: thread.account)) } label: {
+                        if PhoneDraft.canReplyAll(m, me: thread.account, myAccounts: myAccts) {
+                            Button { model.compose(.reply(to: m, all: true, me: thread.account, myAccounts: myAccts)) } label: {
                                 Label("Reply All", systemImage: "arrowshape.turn.up.left.2")
                             }
                         }
@@ -77,7 +78,7 @@ struct PhoneThreadView: View {
                 } label: {
                     Label("Reply", systemImage: "arrowshape.turn.up.left")
                 } primaryAction: {
-                    if let m = replyTarget { model.compose(.reply(to: m, all: false, me: thread.account)) }
+                    if let m = replyTarget { model.compose(.reply(to: m, all: false, me: thread.account, myAccounts: Set(model.accounts.map(\.email)))) }
                 }
                 .disabled(replyTarget == nil)
                 Spacer()
@@ -263,8 +264,18 @@ struct PhoneMessageCard: View {
             .accessibilityHint(isOpen ? "Closes this email" : "Opens this email")
 
             if isOpen {
+                let conferences = ConferenceDetector.detect(message: message)
+                let noteChecklist = SelfNoteRules.isNoteMessage(message, myAccounts: Set(model.accounts.map(\.email)))
+                    ? NoteChecklistParser.extract(html: message.html)
+                    : []
                 if message.mayBeInvitation {
                     PhoneInvitationCard(message: message)
+                }
+                if !conferences.isEmpty {
+                    PhoneConferenceInfoCard(items: conferences)
+                }
+                if !noteChecklist.isEmpty {
+                    PhoneNoteChecklistCard(messageKey: NoteChecklistStore.shared.key(for: message), items: noteChecklist)
                 }
                 PhoneLinkWarnings(messageID: message.id)
                 PhoneMessageWebView(
@@ -289,7 +300,7 @@ struct PhoneMessageCard: View {
                             .padding(.horizontal, 10).padding(.vertical, 6)
                             .background(Color.primary.opacity(0.06), in: Capsule())
                     }
-                    if PhoneDraft.canReplyAll(message, me: me) {
+                    if PhoneDraft.canReplyAll(message, me: me, myAccounts: Set(model.accounts.map(\.email))) {
                         Button { reply(.replyAll) } label: {
                             Label("Reply All", systemImage: "arrowshape.turn.up.left.2")
                                 .padding(.horizontal, 10).padding(.vertical, 6)
@@ -323,9 +334,10 @@ struct PhoneMessageCard: View {
     private var me: String { message.account }
 
     private func reply(_ kind: ReplyKind) {
+        let myAccts = Set(model.accounts.map(\.email))
         switch kind {
-        case .reply: model.compose(.reply(to: message, all: false, me: me))
-        case .replyAll: model.compose(.reply(to: message, all: true, me: me))
+        case .reply: model.compose(.reply(to: message, all: false, me: me, myAccounts: myAccts))
+        case .replyAll: model.compose(.reply(to: message, all: true, me: me, myAccounts: myAccts))
         case .forward: model.compose(.forward(message, me: me), forwarding: message)
         }
     }
@@ -510,6 +522,178 @@ struct PhoneMessageWebView: UIViewRepresentable {
             }
             let scheme = action.request.url?.scheme ?? "about"
             return scheme == "about" && action.targetFrame?.isMainFrame == true ? .allow : .cancel
+        }
+    }
+}
+
+// MARK: - Self-Note Interactive Checklist Card (iOS)
+
+struct PhoneNoteChecklistCard: View {
+    let messageKey: String
+    let items: [NoteChecklistItem]
+    @State private var store = NoteChecklistStore.shared
+
+    private var visibleItems: [NoteChecklistItem] {
+        items.filter { !store.isCleared($0, in: messageKey) }
+    }
+    private var checkedCount: Int { store.checkedVisibleCount(in: messageKey, allItems: items) }
+    private var clearedCount: Int { store.clearedCount(in: messageKey, allItems: items) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Checklist", systemImage: "checklist")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                Spacer()
+                if clearedCount > 0 {
+                    Button("Restore \(clearedCount) cleared") {
+                        withAnimation { store.restoreCleared(in: messageKey) }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+
+            if visibleItems.isEmpty {
+                Text("All items cleared.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(visibleItems) { item in
+                        let checked = store.isChecked(item, in: messageKey)
+                        Button {
+                            withAnimation { store.toggle(item, in: messageKey, allItems: items) }
+                        } label: {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                    .font(.body)
+                                    .foregroundStyle(checked ? Color.accentColor : Color.secondary)
+                                Text(item.text)
+                                    .font(.subheadline)
+                                    .strikethrough(checked, color: .secondary)
+                                    .foregroundStyle(checked ? .secondary : .primary)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 0)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if checkedCount > 0 {
+                Divider()
+                Button {
+                    withAnimation { store.clearChecked(in: messageKey, allItems: items) }
+                } label: {
+                    Label("Clear \(checkedCount) Checked \(checkedCount == 1 ? "Item" : "Items")", systemImage: "trash")
+                        .font(.caption.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(10)
+        .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentColor.opacity(0.2)))
+    }
+}
+
+// MARK: - Conference Links & Passcodes Card (iOS)
+
+struct PhoneConferenceInfoCard: View {
+    let items: [ConferenceInfo]
+    @State private var copiedField: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(items) { info in
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: info.platform.icon)
+                            .foregroundStyle(Color.accentColor)
+                        Text(info.platform.rawValue)
+                            .font(.subheadline.weight(.semibold))
+                        Spacer(minLength: 6)
+                        Button {
+                            copy(info.joinURL.absoluteString, id: "link|\(info.id)")
+                        } label: {
+                            Label(copiedField == "link|\(info.id)" ? "Copied" : "Copy",
+                                  systemImage: copiedField == "link|\(info.id)" ? "checkmark" : "doc.on.doc")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+
+                        Link(destination: info.joinURL) {
+                            Label("Join", systemImage: "arrow.up.right")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                    }
+
+                    Text(info.joinURL.absoluteString)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if let id = info.meetingID {
+                        copyRow(label: "Meeting ID", value: id, fieldID: "id|\(info.id)")
+                    }
+                    if let pw = info.passcode {
+                        copyRow(label: "Passcode", value: pw, fieldID: "pw|\(info.id)")
+                    }
+                    if let pin = info.pin {
+                        copyRow(label: "PIN", value: pin, fieldID: "pin|\(info.id)")
+                    }
+                    if let dial = info.dialIn {
+                        copyRow(label: "Dial-in", value: dial, fieldID: "dial|\(info.id)")
+                    }
+                    if let extraURL = info.extraURL {
+                        Link(destination: extraURL) {
+                            Label(info.extraURLLabel ?? "Dial-in details", systemImage: "phone")
+                                .font(.caption)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentColor.opacity(0.22)))
+            }
+        }
+    }
+
+    private func copyRow(label: String, value: String, fieldID: String) -> some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(width: 72, alignment: .leading)
+            Text(value)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+            Spacer(minLength: 4)
+            Button {
+                copy(value, id: fieldID)
+            } label: {
+                Image(systemName: copiedField == fieldID ? "checkmark" : "doc.on.doc")
+                    .font(.caption)
+                    .foregroundStyle(copiedField == fieldID ? Color.green : Color.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func copy(_ value: String, id: String) {
+        UIPasteboard.general.string = value
+        copiedField = id
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            if copiedField == id { copiedField = nil }
         }
     }
 }

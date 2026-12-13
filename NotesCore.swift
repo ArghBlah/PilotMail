@@ -217,3 +217,184 @@ enum NoteParser {
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
+
+// MARK: - Self-Note Bulleted Lists → Interactive Checklists (Shared macOS & iOS)
+
+extension SelfNoteRules {
+    /// True when a single message is a self-note (from one of your note addresses, addressed only to your own accounts).
+    static func isNoteMessage(_ m: MailMessage, myAccounts: Set<String>) -> Bool {
+        guard isOn else { return false }
+        let sender = MIME.address(m.from).lowercased()
+        guard addressSet.contains(sender) else { return false }
+        let recips = MIME.splitAddressList(m.to + (m.cc.isEmpty ? "" : "," + m.cc))
+            .map { MIME.address($0).lowercased() }
+            .filter { $0.contains("@") }
+        guard !recips.isEmpty else { return false }
+        let allowed = Set(myAccounts.map { $0.lowercased() }).union(addressSet)
+        return recips.allSatisfy { allowed.contains($0) }
+    }
+}
+
+struct NoteChecklistItem: Identifiable, Hashable, Sendable {
+    /// Stable ID derived from item index and normalized text so checked/cleared state survives reloads & sync.
+    let id: String
+    let text: String
+    let initiallyChecked: Bool
+}
+
+struct NoteChecklistState: Codable, Equatable, Sendable {
+    var checked: [String] = []
+    var cleared: [String] = []
+}
+
+enum NoteChecklistParser {
+    /// Extracts bulleted list items from a self-note's HTML or plain text.
+    /// Supports HTML `<ul><li>...</li></ul>` as well as plain-text `- `, `* `, `• `, `◦ `, `▪ `, `[ ] `, `[x] ` lines.
+    static func extract(html: String) -> [NoteChecklistItem] {
+        guard !html.isEmpty else { return [] }
+        var rawItems: [(text: String, checked: Bool)] = []
+
+        // 1. Check for HTML <li> items inside <ul> (or standalone <li>).
+        if let liRegex = try? NSRegularExpression(pattern: #"(?is)<li\b[^>]*>(.*?)</li>"#) {
+            let ns = html as NSString
+            let matches = liRegex.matches(in: html, range: NSRange(location: 0, length: ns.length))
+            for m in matches {
+                let inner = ns.substring(with: m.range(at: 1))
+                let plain = NoteParser.plainText(fromHTML: inner)
+                    .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !plain.isEmpty else { continue }
+                let (cleaned, checked) = stripCheckboxPrefix(plain)
+                if !cleaned.isEmpty { rawItems.append((cleaned, checked)) }
+            }
+        }
+
+        // 2. Fallback to plain-text bullet lines if no HTML <li> elements were found.
+        if rawItems.isEmpty {
+            let text = NoteParser.plainText(fromHTML: html)
+            let bulletPattern = #"^\s*(?:[-*•◦▪‣⁃–—]|\[[ xX]\])\s+(.+)$"#
+            if let regex = try? NSRegularExpression(pattern: bulletPattern) {
+                for line in text.components(separatedBy: .newlines) {
+                    let ns = line as NSString
+                    guard let m = regex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) else { continue }
+                    let full = line.trimmingCharacters(in: .whitespaces)
+                    let body = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !body.isEmpty else { continue }
+                    let checkedPrefix = full.lowercased().hasPrefix("[x]")
+                    let (cleaned, innerChecked) = stripCheckboxPrefix(body)
+                    if !cleaned.isEmpty {
+                        rawItems.append((cleaned, checkedPrefix || innerChecked))
+                    }
+                }
+            }
+        }
+
+        guard !rawItems.isEmpty else { return [] }
+        var seenCounts: [String: Int] = [:]
+        return rawItems.map { item in
+            let norm = item.text.lowercased()
+            let occ = seenCounts[norm, default: 0]
+            seenCounts[norm] = occ + 1
+            let key = "\(occ)|\(norm)"
+            return NoteChecklistItem(id: key, text: item.text, initiallyChecked: item.checked)
+        }
+    }
+
+    private static func stripCheckboxPrefix(_ s: String) -> (String, Bool) {
+        if s.hasPrefix("[ ] ") { return (String(s.dropFirst(4)).trimmingCharacters(in: .whitespaces), false) }
+        if s.lowercased().hasPrefix("[x] ") { return (String(s.dropFirst(4)).trimmingCharacters(in: .whitespaces), true) }
+        if s.hasPrefix("☐ ") { return (String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces), false) }
+        if s.hasPrefix("☑ ") || s.hasPrefix("✓ ") || s.hasPrefix("✔ ") {
+            return (String(s.dropFirst(2)).trimmingCharacters(in: .whitespaces), true)
+        }
+        return (s, false)
+    }
+}
+
+/// Persists checked & cleared state for self-note checklists, keyed by message key.
+/// Saved in UserDefaults under `storageKey` (and mirrored through sync on macOS & iOS).
+@MainActor @Observable
+final class NoteChecklistStore {
+    static let shared = NoteChecklistStore()
+    static let storageKey = "noteChecklistState"
+
+    private(set) var states: [String: NoteChecklistState] = [:]
+    /// Optional hook set by iOS (PhoneCalm) so changes also push into the iOS sync store.
+    @ObservationIgnored var onSave: ((Data) -> Void)?
+
+    private init() { reload() }
+
+    func reload() {
+        guard let data = UserDefaults.standard.data(forKey: Self.storageKey),
+              let decoded = try? JSONDecoder().decode([String: NoteChecklistState].self, from: data) else {
+            return
+        }
+        states = decoded
+    }
+
+    private func persist() {
+        guard let data = try? JSONEncoder().encode(states) else { return }
+        UserDefaults.standard.set(data, forKey: Self.storageKey)
+        onSave?(data)
+    }
+
+    func key(for message: MailMessage) -> String {
+        let base = !message.messageIDHeader.isEmpty ? message.messageIDHeader : "\(message.account)|\(message.id)"
+        return base.lowercased()
+    }
+
+    func isChecked(_ item: NoteChecklistItem, in messageKey: String) -> Bool {
+        if let s = states[messageKey] {
+            return s.checked.contains(item.id)
+        }
+        return item.initiallyChecked
+    }
+
+    func isCleared(_ item: NoteChecklistItem, in messageKey: String) -> Bool {
+        states[messageKey]?.cleared.contains(item.id) ?? false
+    }
+
+    func toggle(_ item: NoteChecklistItem, in messageKey: String, allItems: [NoteChecklistItem]) {
+        var s = states[messageKey] ?? NoteChecklistState(
+            checked: allItems.filter(\.initiallyChecked).map(\.id),
+            cleared: []
+        )
+        if let idx = s.checked.firstIndex(of: item.id) {
+            s.checked.remove(at: idx)
+        } else {
+            s.checked.append(item.id)
+        }
+        states[messageKey] = s
+        persist()
+    }
+
+    func clearChecked(in messageKey: String, allItems: [NoteChecklistItem]) {
+        var s = states[messageKey] ?? NoteChecklistState(
+            checked: allItems.filter(\.initiallyChecked).map(\.id),
+            cleared: []
+        )
+        let toClear = s.checked
+        guard !toClear.isEmpty else { return }
+        for id in toClear where !s.cleared.contains(id) { s.cleared.append(id) }
+        s.checked.removeAll()
+        states[messageKey] = s
+        persist()
+    }
+
+    func restoreCleared(in messageKey: String) {
+        guard var s = states[messageKey], !s.cleared.isEmpty else { return }
+        s.cleared.removeAll()
+        states[messageKey] = s
+        persist()
+    }
+
+    func clearedCount(in messageKey: String, allItems: [NoteChecklistItem]) -> Int {
+        guard let s = states[messageKey] else { return 0 }
+        let valid = Set(allItems.map(\.id))
+        return s.cleared.filter { valid.contains($0) }.count
+    }
+
+    func checkedVisibleCount(in messageKey: String, allItems: [NoteChecklistItem]) -> Int {
+        allItems.filter { !isCleared($0, in: messageKey) && isChecked($0, in: messageKey) }.count
+    }
+}
