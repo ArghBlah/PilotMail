@@ -476,21 +476,36 @@ enum ConferenceDetector {
         guard !rawURLs.isEmpty else { return [] }
 
         var found: [ConferenceInfo] = []
-        var seen: Set<String> = []
+        var keyToIndex: [String: Int] = [:]
         var dialInInfoURL: URL?
 
         for url in rawURLs {
             let host = (url.host ?? "").lowercased()
-            let abs = url.absoluteString
-            if abs.lowercased().contains("tel.meet") || abs.lowercased().contains("zoom.us/u/") {
+            let abs = url.absoluteString.lowercased()
+            if abs.contains("tel.meet") || abs.contains("zoom.us/u/") || abs.contains("dialin.teams.microsoft.com") {
                 if dialInInfoURL == nil { dialInInfoURL = url }
                 continue
             }
             guard let platform = classify(url: url, host: host) else { continue }
-            let normKey = normalizedKey(for: url)
-            guard seen.insert(normKey).inserted else { continue }
-
             let details = extractDetails(from: text, platform: platform, url: url)
+            let key = dedupeKey(for: url, platform: platform, details: details)
+
+            if let existingIndex = keyToIndex[key] {
+                mergeDuplicate(at: existingIndex, in: &found, newURL: url, platform: platform, details: details, dialInInfoURL: dialInInfoURL)
+                continue
+            }
+
+            // Microsoft Teams invites routinely include both a short `/meet/<id>` link and a legacy `/l/meetup-join/...` link
+            // for the same meeting; collapse them even if one lacks an explicit Meeting ID in the URL.
+            if platform == .teams, let existingIndex = found.firstIndex(where: { existing in
+                existing.platform == .teams && isSameTeamsMeeting(existing: existing, newURL: url, newDetails: details)
+            }) {
+                mergeDuplicate(at: existingIndex, in: &found, newURL: url, platform: platform, details: details, dialInInfoURL: dialInInfoURL)
+                keyToIndex[key] = existingIndex
+                continue
+            }
+
+            keyToIndex[key] = found.count
             found.append(ConferenceInfo(
                 platform: platform,
                 joinURL: url,
@@ -510,6 +525,129 @@ enum ConferenceDetector {
         }
 
         return found
+    }
+
+    private static func mergeDuplicate(
+        at index: Int,
+        in found: inout [ConferenceInfo],
+        newURL: URL,
+        platform: ConferencePlatform,
+        details: ExtractedDetails,
+        dialInInfoURL: URL?
+    ) {
+        var existing = found[index]
+        let oldScore = urlPreferenceScore(for: existing.joinURL, platform: platform)
+        let newScore = urlPreferenceScore(for: newURL, platform: platform)
+        if newScore > oldScore || (newScore == oldScore && newURL.absoluteString.count < existing.joinURL.absoluteString.count) {
+            existing = ConferenceInfo(
+                platform: existing.platform,
+                joinURL: newURL,
+                meetingID: existing.meetingID ?? details.meetingID,
+                passcode: existing.passcode ?? details.passcode,
+                pin: existing.pin ?? details.pin,
+                dialIn: existing.dialIn ?? details.dialIn,
+                extraURL: existing.extraURL ?? dialInInfoURL,
+                extraURLLabel: existing.extraURLLabel ?? (dialInInfoURL != nil ? "More phone numbers" : nil)
+            )
+        } else {
+            if existing.meetingID == nil { existing.meetingID = details.meetingID }
+            if existing.passcode == nil { existing.passcode = details.passcode }
+            if existing.pin == nil { existing.pin = details.pin }
+            if existing.dialIn == nil { existing.dialIn = details.dialIn }
+            if existing.extraURL == nil, let dialInInfoURL {
+                existing.extraURL = dialInInfoURL
+                existing.extraURLLabel = "More phone numbers"
+            }
+        }
+        found[index] = existing
+    }
+
+    private static func isSameTeamsMeeting(existing: ConferenceInfo, newURL: URL, newDetails: ExtractedDetails) -> Bool {
+        let oldPath = existing.joinURL.path.lowercased()
+        let newPath = newURL.path.lowercased()
+        let oldIsMeet = oldPath.contains("/meet/")
+        let newIsMeet = newPath.contains("/meet/")
+        let oldIsLegacy = oldPath.contains("/meetup-join")
+        let newIsLegacy = newPath.contains("/meetup-join")
+
+        // One is `/meet/<id>` and the other is `/l/meetup-join/...`: treat as the same meeting unless they have conflicting IDs.
+        if (oldIsMeet && newIsLegacy) || (oldIsLegacy && newIsMeet) {
+            let oldDigits = digitsOnly(existing.meetingID)
+            let newDigits = digitsOnly(newDetails.meetingID)
+            return oldDigits.isEmpty || newDigits.isEmpty || oldDigits == newDigits
+        }
+        return false
+    }
+
+    private static func dedupeKey(for url: URL, platform: ConferencePlatform, details: ExtractedDetails) -> String {
+        switch platform {
+        case .googleMeet:
+            let code = url.pathComponents.last(where: { $0 != "/" && !$0.isEmpty })?.lowercased() ?? normalizedKey(for: url)
+            return "meet:\(code)"
+        case .zoom:
+            if let digits = zoomDigits(from: url) ?? nonEmptyDigits(details.meetingID) {
+                return "zoom:\(digits)"
+            }
+            return "zoom:\(normalizedKey(for: url))"
+        case .teams:
+            if let digits = teamsMeetDigits(from: url) ?? nonEmptyDigits(details.meetingID) {
+                return "teams:\(digits)"
+            }
+            return "teams:\(normalizedKey(for: url))"
+        default:
+            if let digits = nonEmptyDigits(details.meetingID) {
+                return "\(platform.rawValue):\(digits)"
+            }
+            return "\(platform.rawValue):\(normalizedKey(for: url))"
+        }
+    }
+
+    private static func urlPreferenceScore(for url: URL, platform: ConferencePlatform) -> Int {
+        let path = url.path.lowercased()
+        let query = (url.query ?? "").lowercased()
+        switch platform {
+        case .teams:
+            var score = 0
+            if path.contains("/meet/") { score += 20 }
+            else if path.contains("/meetup-join") { score += 5 }
+            if query.contains("p=") { score += 10 }
+            return score
+        case .zoom:
+            var score = 0
+            if query.contains("pwd=") { score += 20 }
+            if path.contains("/j/") || path.contains("/w/") { score += 10 }
+            else if path.contains("/wc/join/") { score += 5 }
+            return score
+        case .googleMeet:
+            return query.isEmpty ? 10 : 5
+        default:
+            return 0
+        }
+    }
+
+    private static func zoomDigits(from url: URL) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: #"/(?:j|w|s|wc/join)/(\d{9,12})"#) else { return nil }
+        let abs = url.absoluteString
+        let ns = abs as NSString
+        guard let m = regex.firstMatch(in: abs, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        return ns.substring(with: m.range(at: 1))
+    }
+
+    private static func teamsMeetDigits(from url: URL) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: #"/meet/(\d{9,20})"#) else { return nil }
+        let abs = url.absoluteString
+        let ns = abs as NSString
+        guard let m = regex.firstMatch(in: abs, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        return ns.substring(with: m.range(at: 1))
+    }
+
+    private static func digitsOnly(_ s: String?) -> String {
+        (s ?? "").filter(\.isNumber)
+    }
+
+    private static func nonEmptyDigits(_ s: String?) -> String? {
+        let d = digitsOnly(s)
+        return d.count >= 6 ? d : nil
     }
 
     private static func classify(url: URL, host: String) -> ConferencePlatform? {
@@ -605,18 +743,14 @@ enum ConferenceDetector {
         var d = ExtractedDetails()
 
         // Meeting ID from Zoom URL path (/j/1234567890) if not explicitly written in text
-        if platform == .zoom, let regex = try? NSRegularExpression(pattern: #"/(?:j|w|s)/(\d{9,12})"#) {
-            let abs = url.absoluteString
-            let ns = abs as NSString
-            if let m = regex.firstMatch(in: abs, range: NSRange(location: 0, length: ns.length)) {
-                d.meetingID = formatMeetingID(ns.substring(with: m.range(at: 1)))
-            }
+        if platform == .zoom, let digits = zoomDigits(from: url) {
+            d.meetingID = formatMeetingID(digits)
         }
 
-        // Explicit Meeting ID / Webinar ID / Conference ID in text
+        // Explicit Meeting ID / Webinar ID / Conference ID in text (excluding "Phone conference ID")
         if let id = firstCapture(
             in: text,
-            pattern: #"(?im)(?:meeting\s*id|webinar\s*id|conference\s*id|meeting\s*number|access\s*code)\s*[:#]?\s*([0-9][0-9 \-]{6,18}[0-9])"#
+            pattern: #"(?im)(?:meeting\s*id|webinar\s*id|(?<!phone\s)conference\s*id|meeting\s*number|access\s*code)\s*[:#]?\s*([0-9][0-9 \-]{6,22}[0-9])"#
         ) {
             d.meetingID = id.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -629,20 +763,26 @@ enum ConferenceDetector {
             d.passcode = pw.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        // PIN (Google Meet / phone conference PIN)
+        // PIN or Teams Phone Conference ID
         if let pin = firstCapture(
             in: text,
-            pattern: #"(?im)\bPIN\s*[:#]?\s*([0-9][0-9 \-]{2,15}#?)"#
+            pattern: #"(?im)(?:\bPIN|phone\s+conference\s+id)\s*[:#]?\s*([0-9][0-9 \-]{2,15}#?)"#
         ) {
             d.pin = pin.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        // Dial-in phone number (US/international formats near dial/phone/call keywords)
+        // Dial-in phone number (require a real phone format and skip "Phone conference ID")
         if let phone = firstCapture(
             in: text,
-            pattern: #"(?im)(?:dial(?:\s+by\s+your\s+location)?|phone|call\s+in|one\s+tap\s+mobile|or\s+dial)\b[^\n]{0,40}?(\+?\d[\d\-\(\) \.]{7,18}\d(?:,,[0-9#*]+)?)"#
+            pattern: #"(?im)(?:dial(?:\s+in|\s+by\s+phone|\s+by\s+your\s+location)?|dial-in|phone(?!\s+conference\s+id)|call\s+in|one\s+tap\s+mobile|or\s+dial|tel:)\b[^\n]{0,60}?(\+\d[\d\-\(\) \.]{7,18}\d(?:,,[0-9#*]+)?|\(?\d{3}\)?[\- \.]\d{3}[\- \.]\d{4}(?:,,[0-9#*]+)?)"#
         ) {
-            d.dialIn = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+            let phoneDigits = digitsOnly(trimmed)
+            let idDigits = digitsOnly(d.meetingID)
+            let pinDigits = digitsOnly(d.pin)
+            if phoneDigits.count >= 8, phoneDigits != idDigits, phoneDigits != pinDigits {
+                d.dialIn = trimmed
+            }
         }
 
         return d
