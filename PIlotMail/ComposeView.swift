@@ -165,19 +165,22 @@ struct ComposeView: View {
                 }
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 Divider()
-                ComposeField(label: "To", text: $draft.to, placeholder: "Start typing a name or address", addresses: true)
+                HStack(alignment: .top, spacing: 0) {
+                    ComposeField(label: "To", text: $draft.to, placeholder: "Start typing a name or address", addresses: true)
+                    if !showCc && draft.cc.isEmpty && draft.bcc.isEmpty {
+                        Button("Cc / Bcc") { withPilotAnimation { showCc = true } }
+                            .buttonStyle(.plain)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10).padding(.vertical, 7)
+                            .help("Show Cc and Bcc fields")
+                    }
+                }
                 Divider()
                 if showCc || !draft.cc.isEmpty || !draft.bcc.isEmpty {
                     ComposeField(label: "Cc", text: $draft.cc, addresses: true)
                     Divider()
                     ComposeField(label: "Bcc", text: $draft.bcc, addresses: true)
-                    Divider()
-                } else {
-                    HStack {
-                        Button("Add Cc / Bcc") { showCc = true }.buttonStyle(.link)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 5)
                     Divider()
                 }
                 ComposeField(label: "Subject", text: $draft.subject)
@@ -187,30 +190,44 @@ struct ComposeView: View {
             // (5.4) Rich text, Markdown, or plain text, for this message.
             HStack(spacing: 8) {
                 if draft.isPlain {
-                    Label("Plain text: just the words, reads the same everywhere", systemImage: "doc.plaintext")
+                    Label("Plain text", systemImage: "doc.plaintext")
                         .font(.caption).foregroundStyle(.secondary)
                         .padding(.horizontal, 10).padding(.vertical, 6)
                     Spacer()
                 } else if draft.useMarkdown {
-                    Label("Markdown: write with Markdown syntax, sent as HTML", systemImage: "text.alignleft")
+                    Label("Markdown (sent as HTML)", systemImage: "text.alignleft")
                         .font(.caption).foregroundStyle(.secondary)
                         .padding(.horizontal, 10).padding(.vertical, 6)
                     Spacer()
                 } else {
                     FormattingBar(controller: richText)
                 }
-                PilotSegments(selection: Binding(
-                    get: { draft.isPlain ? 2 : (draft.useMarkdown ? 1 : 0) },
-                    set: { newValue in
-                        if newValue == 2 { setPlain(true) }
-                        else { setPlain(false); draft.useMarkdown = (newValue == 1) }
-                    }),
-                              options: [(0, "Rich Text"), (1, "Markdown"), (2, "Plain Text")])
-                    .fixedSize()
-                    .controlSize(.small)
-                    .pilotTip("Rich text: bold, lists, links (sent as HTML). Markdown: write with Markdown syntax, sent as HTML. Plain text: just the words.")
-                    .padding(.trailing, 8)
+                Menu {
+                    Button {
+                        setPlain(false); draft.useMarkdown = false
+                    } label: {
+                        if !draft.isPlain && !draft.useMarkdown { Label("Rich Text", systemImage: "checkmark") } else { Text("Rich Text") }
+                    }
+                    Button {
+                        setPlain(false); draft.useMarkdown = true
+                    } label: {
+                        if !draft.isPlain && draft.useMarkdown { Label("Markdown", systemImage: "checkmark") } else { Text("Markdown") }
+                    }
+                    Button {
+                        setPlain(true)
+                    } label: {
+                        if draft.isPlain { Label("Plain Text", systemImage: "checkmark") } else { Text("Plain Text") }
+                    }
+                } label: {
+                    Text(draft.isPlain ? "Plain Text" : (draft.useMarkdown ? "Markdown" : "Rich Text"))
+                        .font(.caption.weight(.medium))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .pilotTip("Rich text: bold, lists, links (sent as HTML). Markdown: write with Markdown syntax, sent as HTML. Plain text: just the words.")
+                .padding(.trailing, 10)
             }
+            .background(Color.primary.opacity(0.025))
             Divider()
             // (8.2) Your message on top, the earlier email underneath, the way other mail apps show it.
             // Drag the line between them to give either more room.
@@ -274,16 +291,15 @@ struct ComposeView: View {
             }
             ToolbarItem {
                 Toggle(isOn: Binding(get: { draft.trackReply ?? false }, set: { draft.trackReply = $0 })) {
-                    Label("Track the reply", systemImage: "hourglass")
+                    Label("Track the reply", systemImage: (draft.trackReply ?? false) ? "hourglass.circle.fill" : "hourglass")
                 }
                 .toggleStyle(.button)
-                .labelStyle(.titleAndIcon)
-                .help("Shows this under Waiting On, and nudges you after \(CalmMail.shared.waitingDays) days if nobody answers")
+                .help("Track the reply: shows under Waiting On and nudges you after \(CalmMail.shared.waitingDays) days if nobody answers")
             }
             ToolbarItem {
                 Button { showLater = true } label: { Label("Send Later…", systemImage: "clock.arrow.circlepath") }
-                    .labelStyle(.titleAndIcon)
                     .disabled(cannotSend)
+                    .help("Schedule this message to send later")
                     .popover(isPresented: $showLater) { sendLaterPicker }
             }
             // PGP Sign/Encrypt
@@ -334,13 +350,13 @@ struct ComposeView: View {
                         }
                     }
                 } label: {
-                    Label {
-                        Text(pgpToolbarLabel)
-                    } icon: {
-                        Image(systemName: pgpToolbarIcon)
+                    if draft.pgpSign || draft.pgpEncrypt {
+                        Label(pgpToolbarLabel, systemImage: pgpToolbarIcon)
+                            .labelStyle(.titleAndIcon)
+                    } else {
+                        Label("PGP", systemImage: pgpToolbarIcon)
                     }
                 }
-                .labelStyle(.titleAndIcon)
                 .help("PGP sign and/or encrypt this message")
             }
             // (7.8) Replies get Send & Archive next to Send. Settings → Writing decides which one ⌘Return does.
@@ -463,7 +479,7 @@ struct ComposeView: View {
     // MARK: Window size and title (7.9)
 
     /// Wide enough that Send, Send & Archive and the rest all show, instead of folding into ».
-    static let comfortableWidth: CGFloat = 1000
+    static let comfortableWidth: CGFloat = 780
 
     /// A writing window that opens narrower than that (macOS remembers sizes) is widened once, as it opens.
     /// You can still make it narrower yourself afterwards.
@@ -640,8 +656,9 @@ struct ComposeView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                    .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                    .padding(10)
+                    .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.06)))
             }
         }
         .padding(.horizontal, 12).padding(.bottom, 6)

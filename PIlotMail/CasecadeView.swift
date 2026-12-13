@@ -47,6 +47,8 @@ struct CascadeView: View {
     @State private var blockRequest: BlockRequest?
     @State private var dropDay: Date?
     @AppStorage("calendarStyle") private var style: CalendarStyle = .list
+    @State private var showRoutinesPopover = false
+    @State private var showFitPopover = false
 
     /// The to-do panel only appears when there's room for it beside the calendar.
     private var planFits: Bool { width >= 760 }
@@ -56,14 +58,19 @@ struct CascadeView: View {
         let passed = passedItems(now: now)
         VStack(spacing: 0) {
             controls
+            calendarPulseRail
             Divider()
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    TodayRoutinesStrip()
+                    if !RoutineStore.shared.lastAutoMoved.isEmpty {
+                        AutoMovedBanner()
+                            .padding(.horizontal, 16).padding(.vertical, 8)
+                            .background(Color.purple.opacity(0.06))
+                        Divider()
+                    }
                     if style == .month {
                         MonthCalendarView(compact: width - (showPlan && planFits ? 260 : 0) < 900, blockRequest: $blockRequest)
                     } else {
-                        DayFitBanner()
                         // Things whose time has passed but that you haven't dealt with collect here, above the list,
                         // instead of scrolling away.
                         if !passed.isEmpty { PassedTray(items: passed, now: now, edit: { editing = $0 }, editTodo: { todoDraft = TodoDraft(editing: $0) }) }
@@ -193,17 +200,83 @@ struct CascadeView: View {
         }
     }
 
+    /// Sleek horizontal Liquid Glass rail replacing the stacked Routines & Day Fit strips.
+    @ViewBuilder private var calendarPulseRail: some View {
+        let store = RoutineStore.shared
+        let todayRoutines = store.occurrences(on: Date(), model: model)
+        let fit = style == .list ? model.dayFit(Date()) : nil
+        let showFit = fit != nil && (fit!.planned > 0 || fit!.unestimated > 0)
+        if !todayRoutines.isEmpty || showFit {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if !todayRoutines.isEmpty {
+                        let habits = todayRoutines.filter { $0.routine.kind == .habit }
+                        let doneCount = habits.filter { store.isDone($0.routine, on: Date()) }.count
+                        let label = habits.isEmpty
+                            ? "\(todayRoutines.count) routine\(todayRoutines.count == 1 ? "" : "s")"
+                            : "\(doneCount)/\(habits.count) routines"
+                        Button { showRoutinesPopover.toggle() } label: {
+                            PilotPulsePill(icon: "repeat.circle.fill", text: label, tint: .purple, active: !habits.isEmpty && doneCount == habits.count)
+                        }
+                        .buttonStyle(.plain)
+                        .popover(isPresented: $showRoutinesPopover, arrowEdge: .bottom) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Label("Today's routines", systemImage: "repeat.circle.fill")
+                                        .font(.headline).foregroundStyle(.purple)
+                                    Spacer()
+                                    Button("All routines") {
+                                        showRoutinesPopover = false
+                                        store.showPage = true
+                                    }
+                                    .buttonStyle(.link).font(.caption)
+                                }
+                                WrapLayout(spacing: 6) {
+                                    ForEach(todayRoutines) { o in
+                                        RoutineChip(occurrence: o) {
+                                            showRoutinesPopover = false
+                                            routineDraft = o.routine
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(14)
+                            .frame(width: 340, alignment: .leading)
+                        }
+                    }
+                    if let fit, showFit {
+                        let fits = fit.over <= 0
+                        let text = fit.planned > 0
+                            ? (fits ? "~\(estimateText(fit.planned)) fits" : "~\(estimateText(fit.over)) over today")
+                            : "\(fit.unestimated) unestimated"
+                        Button { showFitPopover.toggle() } label: {
+                            PilotPulsePill(icon: fits ? "checkmark.circle" : "scalemass", text: text, tint: fits ? .green : .orange, active: !fits)
+                        }
+                        .buttonStyle(.plain)
+                        .popover(isPresented: $showFitPopover, arrowEdge: .bottom) {
+                            DayFitBanner()
+                                .frame(width: 360)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16).padding(.bottom, 10)
+            }
+        }
+    }
+
     private var controls: some View {
         @Bindable var model = model
-        return HStack(spacing: 12) {
-            PilotSegments(selection: $style, options: [(CalendarStyle.list, "List"), (CalendarStyle.month, "Month")])
-            .fixedSize()
-            .help("List: everything coming up, in order. Month: a traditional calendar.")
+        return HStack(spacing: 10) {
             Text(style == .list ? "Cascade" : "Month").font(.title2.bold())
+            PilotSegments(selection: $style, options: [(CalendarStyle.list, "List"), (CalendarStyle.month, "Month")])
+                .fixedSize()
+                .help("List: everything coming up, in order. Month: a traditional calendar.")
             Picker("Look ahead", selection: $model.cascadeMonths) {
-                ForEach([1, 2, 3, 6, 12], id: \.self) { Text("\($0) month\($0 == 1 ? "" : "s")").tag($0) }
+                ForEach([1, 2, 3, 6, 12], id: \.self) { Text("\($0) mo").tag($0) }
             }
+            .labelsHidden()
             .fixedSize()
+            .help("How far ahead to load events")
             .onChange(of: model.cascadeMonths) { Task { await model.refresh() } }
             Menu {
                 Toggle("To-do due dates", isOn: $showDue)
@@ -213,18 +286,24 @@ struct CascadeView: View {
                 Picker("All-day events", selection: $allDayStyle) { ForEach(AllDayStyle.allCases) { Text($0.rawValue).tag($0) } }
                 Picker("Event color", selection: $colorStyle) { ForEach(CascadeColor.allCases) { Text($0.rawValue).tag($0) } }
             } label: {
-                Label("Show", systemImage: "eye")
+                Label("View", systemImage: "eye")
             }
+            .menuStyle(.borderlessButton)
             .fixedSize()
             Spacer()
             if planFits {
-                Toggle(isOn: $showPlan) { Label("To-dos", systemImage: "sidebar.right") }
-                    .toggleStyle(.button)
-                    .help("Show your to-dos beside the calendar, to drag onto a day")
+                PilotQuietActionButton(title: "To-dos", icon: "sidebar.right", tint: .accentColor, showLabel: true) {
+                    withPilotAnimation { showPlan.toggle() }
+                }
+                .help("Show your to-dos beside the calendar, to drag onto a day")
             }
-            Button { showCalendars.toggle() } label: { Label("Calendars", systemImage: "line.3.horizontal.decrease.circle") }
-                .popover(isPresented: $showCalendars) { CalendarToggles().padding().frame(width: 320) }
+            PilotQuietActionButton(title: "Calendars", icon: "line.3.horizontal.decrease.circle", tint: .accentColor, showLabel: true) {
+                showCalendars.toggle()
+            }
+            .popover(isPresented: $showCalendars) { CalendarToggles().padding().frame(width: 320) }
             Button { creating = true } label: { Label("New event", systemImage: "plus") }
+                .pilotGlassButtons(prominent: true, classic: .borderedProminent)
+                .controlSize(.small)
                 .keyboardShortcut("e", modifiers: [.command, .shift])
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
@@ -511,10 +590,16 @@ struct CascadeRow: View {
             }
             .padding(.horizontal, 10).padding(.vertical, compact ? 4 : 8)
             .background {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(colorStyle == .tint ? color.opacity(0.14) : Color(nsColor: .controlBackgroundColor))
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(colorStyle == .tint ? color.opacity(0.11) : Color(nsColor: .controlBackgroundColor))
             }
-            .overlay { if happening { HappeningBand(color: color) } }
+            .overlay {
+                if happening {
+                    HappeningBand(color: color)
+                } else {
+                    RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.06))
+                }
+            }
             .opacity(done ? 0.5 : (finished ? 0.45 : 1))
         }
         .contentShape(Rectangle())
@@ -699,9 +784,10 @@ struct PassedTray: View {
                 .frame(maxHeight: min(CGFloat(items.count) * 44 + 4, 220))
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 10)
-        .background(Color.orange.opacity(0.06))
-        .overlay(alignment: .bottom) { Divider() }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(Color.orange.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.orange.opacity(0.18)))
+        .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 4)
     }
 
     @ViewBuilder private func row(_ entry: CascadeEntry) -> some View {

@@ -183,19 +183,40 @@ struct RoutinesView: View {
         let habits = store.routines.filter { $0.kind == .habit }
         let blocks = store.routines.filter { $0.kind == .block }
         let candidates = store.candidates(model: model)
+        let todayHabits = store.occurrences(on: Date(), model: model).filter { $0.routine.kind == .habit }
+        let doneToday = todayHabits.filter { store.isDone($0.routine, on: Date()) }.count
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Text("Routines").font(.title2.bold())
-                Spacer()
-                Toggle("Spot routines in my calendar", isOn: $autoDetect)
-                    .toggleStyle(.checkbox)
-                    .onChange(of: autoDetect) { store.autoDetect = autoDetect }
-                    .help("Repeating events just for you (no other guests) that look like routines move here automatically. Meetings never move.")
-                Button { Task { await store.detect(model: model) } } label: {
-                    if store.detecting { ProgressView().controlSize(.small) } else { Label("Check now", systemImage: "sparkle.magnifyingglass") }
+                if !todayHabits.isEmpty {
+                    PilotPulsePill(
+                        icon: doneToday == todayHabits.count ? "checkmark.circle.fill" : "repeat.circle",
+                        text: "\(doneToday)/\(todayHabits.count) today",
+                        tint: doneToday == todayHabits.count ? .green : .purple,
+                        active: doneToday == todayHabits.count
+                    )
+                    .pilotRollingNumber(doneToday)
                 }
-                .disabled(store.detecting)
+                Spacer()
+                Menu {
+                    Toggle("Spot routines in my calendar automatically", isOn: $autoDetect)
+                        .onChange(of: autoDetect) { store.autoDetect = autoDetect }
+                    Divider()
+                    Button("Check calendar now") { Task { await store.detect(model: model) } }
+                        .disabled(store.detecting)
+                } label: {
+                    if store.detecting {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("Calendar spotting", systemImage: "sparkle.magnifyingglass")
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Repeating events just for you (no other guests) that look like routines can move here automatically. Meetings never move.")
                 Button { editing = Routine(title: "", rule: .daily) } label: { Label("New routine", systemImage: "plus") }
+                    .pilotGlassButtons(prominent: true, classic: .borderedProminent)
+                    .controlSize(.small)
             }
             .padding(.horizontal, 16).padding(.vertical, 10)
             Divider()
@@ -276,7 +297,13 @@ private struct RoutineRow: View {
             Spacer()
             if r.kind == .habit {
                 let s = store.streak(r, model: model)
-                if s >= 2 { Label("\(s) in a row", systemImage: "flame.fill").font(.caption).foregroundStyle(.orange) }
+                if s >= 2 {
+                    Label("\(s) in a row", systemImage: "flame.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Color.orange.opacity(0.10), in: Capsule())
+                }
             }
             Menu {
                 Button("Edit…", action: edit)
@@ -293,8 +320,9 @@ private struct RoutineRow: View {
             } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton).fixedSize()
         }
-        .padding(10)
-        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+        .padding(11)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.06)))
         .contentShape(Rectangle())
         .onTapGesture(count: 2, perform: edit)
     }
@@ -331,16 +359,18 @@ private struct WeekGlance: View {
         let cal = Calendar.current
         let days = (0..<7).map { cal.date(byAdding: .day, value: $0, to: cal.startOfDay(for: Date()))! }
         if !store.routines.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 Text("This week").font(.headline)
                 HStack(alignment: .top, spacing: 6) {
                     ForEach(days, id: \.self) { day in
+                        let isToday = cal.isDateInToday(day)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(cal.isDateInToday(day) ? "Today" : day.formatted(.dateTime.weekday(.abbreviated)))
-                                .font(.caption.bold()).foregroundStyle(cal.isDateInToday(day) ? .purple : .secondary)
+                            Text(isToday ? "Today" : day.formatted(.dateTime.weekday(.abbreviated)))
+                                .font(.caption.bold())
+                                .foregroundStyle(isToday ? .purple : .secondary)
                             ForEach(store.occurrences(on: day, model: model)) { o in
                                 let done = store.isDone(o.routine, on: day)
-                                HStack(spacing: 3) {
+                                HStack(spacing: 4) {
                                     Circle().fill(Color(hex: o.routine.colorHex)).frame(width: 6, height: 6)
                                     Text(o.routine.title).lineLimit(1).strikethrough(done)
                                 }
@@ -349,10 +379,14 @@ private struct WeekGlance: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .topLeading)
-                        .padding(6)
-                        .background(cal.isDateInToday(day) ? Color.purple.opacity(0.07) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                        .padding(8)
+                        .background(isToday ? Color.purple.opacity(0.09) : Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(isToday ? Color.purple.opacity(0.22) : Color.clear))
                     }
                 }
+                .padding(8)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.06)))
             }
         }
     }

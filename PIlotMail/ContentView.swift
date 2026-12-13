@@ -74,14 +74,6 @@ struct ContentView: View {
         .toolbar(id: "pilotMain") {
             // (4.8.4) Every item stays in the toolbar all the time: items that came and went upset macOS's
             // saved toolbar layout ("autosavesConfiguration … after initial items were loaded").
-            ToolbarItem(id: "mailView", placement: .principal) {
-                if current.area == .mail {
-                    MailViewPill()
-                } else {
-                    Color.clear.frame(width: 1, height: 1)
-                }
-            }
-            .customizationBehavior(.disabled)
             // Only shows while something's happening, so it can't be removed by accident.
             ToolbarItem(id: "timer") { TimerPill() }
                 .customizationBehavior(.disabled)
