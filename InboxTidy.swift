@@ -28,28 +28,8 @@ final class Receipts {
         alwaysReceipts = d.stringArray(forKey: "alwaysReceipts") ?? []
     }
 
-    /// Words in a subject that mean a receipt or something about an order.
-    private static let subjectWords: [String] = [
-        "receipt", "your order", "order confirm", "order #", "order no", "order number", "order is ", "order has ",
-        "has shipped", "have shipped", "shipped:", "shipment", "out for delivery", "delivered:", "was delivered",
-        "has been delivered", "delivery update", "tracking number", "invoice", "payment received", "payment confirm",
-        "thanks for your payment", "thank you for your payment", "your payment", "purchase", "booking confirm",
-        "reservation confirm", "your booking", "your reservation", "your trip", "e-ticket", "itinerary", "refund",
-        "subscription renew", "renewal confirm", "your bill", "billing statement", "statement is ready",
-        "thank you for your order", "thanks for your order", "order received", "pickup", "ready for pickup"
-    ]
-    /// Parts of an address that are only ever used for receipts.
-    private static let senderWords = ["receipt", "orders@", "order@", "order-update", "shipment", "shipping@",
-                                      "billing@", "invoice", "payments@", "auto-confirm", "ship-confirm",
-                                      "digital-no-reply", "bookings@", "reservations@", "tickets@"]
-
     func isReceipt(_ t: MailThread) -> Bool {
-        let a = t.fromAddress
-        if t.lastFromMe || notReceipts.contains(a) { return false }
-        if alwaysReceipts.contains(a) { return true }
-        let s = t.subject.lowercased()
-        if Self.subjectWords.contains(where: s.contains) { return true }
-        return Self.senderWords.contains(where: a.contains)
+        CalmMailRules.isReceipt(t, notReceipts: notReceipts, alwaysReceipts: alwaysReceipts)
     }
 
     func markNotReceipt(_ address: String) {

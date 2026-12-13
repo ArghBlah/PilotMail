@@ -120,31 +120,14 @@ final class CalmMail {
     var hasTimes: Bool { schedule.contains { !$0.isEmpty } }
     var isBatching: Bool { batchOn && hasTimes }
 
-    private func time(_ minutes: Int, on day: Date) -> Date {
-        Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: day) ?? day
-    }
-
     /// The most recent delivery (scheduled, or when you pressed Deliver now). Mail newer than this waits.
     func cutoff(_ now: Date = Date()) -> Date {
-        let cal = Calendar.current
-        var best = Date.distantPast
-        for back in 0...7 {
-            let day = cal.date(byAdding: .day, value: -back, to: cal.startOfDay(for: now))!
-            let wd = cal.component(.weekday, from: day) - 1
-            if let t = schedule[wd].map({ time($0, on: day) }).filter({ $0 <= now }).max() { best = t; break }
-        }
-        return max(best, deliveredUntil ?? .distantPast)
+        CalmMailRules.cutoff(schedule: schedule, deliveredUntil: deliveredUntil, now: now)
     }
 
     /// The next scheduled delivery.
     func nextDelivery(_ now: Date = Date()) -> Date? {
-        let cal = Calendar.current
-        for ahead in 0...7 {
-            let day = cal.date(byAdding: .day, value: ahead, to: cal.startOfDay(for: now))!
-            let wd = cal.component(.weekday, from: day) - 1
-            if let t = schedule[wd].map({ time($0, on: day) }).filter({ $0 > now }).min() { return t }
-        }
-        return nil
+        CalmMailRules.nextDelivery(schedule: schedule, now: now)
     }
 
     /// Works out what's held back. Called after mail loads and once a minute (that's what makes a delivery happen).
@@ -178,9 +161,7 @@ final class CalmMail {
     // MARK: - VIPs
 
     func isVIPSender(_ address: String) -> Bool {
-        let a = address.lowercased()
-        guard !a.isEmpty else { return false }
-        return vipSenders.contains { v in v.hasPrefix("@") ? a.hasSuffix(v) : v == a }
+        CalmMailRules.isVIPSender(address, vipSenders: vipSenders)
     }
 
     func isVIP(_ t: MailThread, _ m: AppModel) -> Bool {
@@ -204,10 +185,7 @@ final class CalmMail {
     // MARK: - Newsletters
 
     func isNewsletter(_ t: MailThread, _ m: AppModel) -> Bool {
-        let a = t.fromAddress
-        if t.lastFromMe || notNewsletters.contains(a) || isVIP(t, m) { return false }
-        if alwaysNewsletters.contains(a) { return true }
-        return !t.unsubscribe.isEmpty || t.labelIDs.contains("CATEGORY_PROMOTIONS")
+        CalmMailRules.isNewsletter(t, isVIP: isVIP(t, m), notNewsletters: notNewsletters, alwaysNewsletters: alwaysNewsletters)
     }
 
     func markNotNewsletter(_ address: String) {

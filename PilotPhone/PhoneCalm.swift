@@ -386,37 +386,16 @@ final class PhoneCalm {
 
     // MARK: Who's who (the Mac's rules)
 
-    static func normalize(_ s: String) -> String? {
-        var t = MIME.address(s).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        if !t.contains("@") { t = "@" + t }
-        guard !t.contains(" "), let at = t.lastIndex(of: "@") else { return nil }
-        let domain = t[t.index(after: at)...]
-        guard domain.contains("."), !domain.hasPrefix("."), !domain.hasSuffix(".") else { return nil }
-        return t
-    }
+    static func normalize(_ s: String) -> String? { CalmMailRules.normalizeEntry(s) }
 
-    static func domain(of address: String) -> String? {
-        guard let at = address.lastIndex(of: "@") else { return nil }
-        let d = String(address[address.index(after: at)...])
-        return d.isEmpty ? nil : d
-    }
+    static func domain(of address: String) -> String? { CalmMailRules.domain(of: address) }
 
     /// Big free mail services: "everyone at gmail.com" is never offered.
-    static let sharedDomains: Set<String> = [
-        "gmail.com", "googlemail.com", "icloud.com", "me.com", "mac.com", "outlook.com", "hotmail.com", "live.com",
-        "msn.com", "yahoo.com", "aol.com", "proton.me", "protonmail.com", "gmx.com", "mail.com", "comcast.net",
-        "att.net", "verizon.net"
-    ]
-
-    /// "@example.com" also covers its subdomains (news.example.com).
-    private static func matches(_ address: String, _ entry: String) -> Bool {
-        if entry.hasPrefix("@") { return address.hasSuffix(entry) || address.hasSuffix("." + entry.dropFirst()) }
-        return address == entry
-    }
+    static var sharedDomains: Set<String> { CalmMailRules.sharedDomains }
 
     private func listed(_ address: String, _ key: String) -> Bool {
         let a = address.lowercased()
-        return !a.isEmpty && list(key).contains { Self.matches(a, $0) }
+        return !a.isEmpty && list(key).contains { CalmMailRules.matches(a, $0) }
     }
 
     func isAllowed(_ a: String) -> Bool { listed(a, "allowedSenders") }
@@ -429,9 +408,7 @@ final class PhoneCalm {
 
     // VIPs
     func isVIPSender(_ address: String) -> Bool {
-        let a = address.lowercased()
-        guard !a.isEmpty else { return false }
-        return list("vipSenders").contains { v in v.hasPrefix("@") ? a.hasSuffix(v) : v == a }
+        CalmMailRules.isVIPSender(address, vipSenders: list("vipSenders"))
     }
     func isVIP(_ t: MailThread) -> Bool { isVIPSender(t.fromAddress) || list("vipThreads").contains(t.id) }
 
@@ -446,38 +423,17 @@ final class PhoneCalm {
     var newslettersOut: Bool { bool("newslettersOutOfInbox", true) }
 
     func isNewsletter(_ t: MailThread) -> Bool {
-        let a = t.fromAddress
-        if t.lastFromMe || list("notNewsletters").contains(a) || isVIP(t) { return false }
-        if list("alwaysNewsletters").contains(a) { return true }
-        return !t.unsubscribe.isEmpty || t.labelIDs.contains("CATEGORY_PROMOTIONS")
+        CalmMailRules.isNewsletter(t, isVIP: isVIP(t), notNewsletters: list("notNewsletters"), alwaysNewsletters: list("alwaysNewsletters"))
     }
 
     func markNotNewsletter(_ a: String) { remove("alwaysNewsletters", a); add("notNewsletters", a); changed() }
     func markNewsletter(_ a: String) { remove("notNewsletters", a); add("alwaysNewsletters", a); changed() }
 
-    // Receipts (the same words as the Mac's InboxTidy.swift)
+    // Receipts (shared rules in CalmMailCore.swift)
     var receiptsOut: Bool { bool("receiptsOutOfInbox", true) }
 
-    private static let subjectWords: [String] = [
-        "receipt", "your order", "order confirm", "order #", "order no", "order number", "order is ", "order has ",
-        "has shipped", "have shipped", "shipped:", "shipment", "out for delivery", "delivered:", "was delivered",
-        "has been delivered", "delivery update", "tracking number", "invoice", "payment received", "payment confirm",
-        "thanks for your payment", "thank you for your payment", "your payment", "purchase", "booking confirm",
-        "reservation confirm", "your booking", "your reservation", "your trip", "e-ticket", "itinerary", "refund",
-        "subscription renew", "renewal confirm", "your bill", "billing statement", "statement is ready",
-        "thank you for your order", "thanks for your order", "order received", "pickup", "ready for pickup"
-    ]
-    private static let senderWords = ["receipt", "orders@", "order@", "order-update", "shipment", "shipping@",
-                                      "billing@", "invoice", "payments@", "auto-confirm", "ship-confirm",
-                                      "digital-no-reply", "bookings@", "reservations@", "tickets@"]
-
     func isReceipt(_ t: MailThread) -> Bool {
-        let a = t.fromAddress
-        if t.lastFromMe || list("notReceipts").contains(a) { return false }
-        if list("alwaysReceipts").contains(a) { return true }
-        let s = t.subject.lowercased()
-        if Self.subjectWords.contains(where: s.contains) { return true }
-        return Self.senderWords.contains(where: a.contains)
+        CalmMailRules.isReceipt(t, notReceipts: list("notReceipts"), alwaysReceipts: list("alwaysReceipts"))
     }
 
     func markNotReceipt(_ a: String) { remove("alwaysReceipts", a); add("notReceipts", a); changed() }
@@ -578,32 +534,13 @@ final class PhoneCalm {
 
     var isBatching: Bool { batchOn && schedule.contains { !$0.isEmpty } }
 
-    private func time(_ minutes: Int, on day: Date) -> Date {
-        Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: day) ?? day
-    }
-
     /// The most recent delivery. Mail newer than this waits.
     func cutoff(_ now: Date = Date()) -> Date {
-        let cal = Calendar.current
-        let s = schedule
-        var best = Date.distantPast
-        for back in 0...7 {
-            let day = cal.date(byAdding: .day, value: -back, to: cal.startOfDay(for: now))!
-            let wd = cal.component(.weekday, from: day) - 1
-            if let t = s[wd].map({ time($0, on: day) }).filter({ $0 <= now }).max() { best = t; break }
-        }
-        return max(best, deliveredUntil ?? .distantPast)
+        CalmMailRules.cutoff(schedule: schedule, deliveredUntil: deliveredUntil, now: now)
     }
 
     func nextDelivery(_ now: Date = Date()) -> Date? {
-        let cal = Calendar.current
-        let s = schedule
-        for ahead in 0...7 {
-            let day = cal.date(byAdding: .day, value: ahead, to: cal.startOfDay(for: now))!
-            let wd = cal.component(.weekday, from: day) - 1
-            if let t = s[wd].map({ time($0, on: day) }).filter({ $0 > now }).min() { return t }
-        }
-        return nil
+        CalmMailRules.nextDelivery(schedule: schedule, now: now)
     }
 
     func isHeld(_ t: MailThread, cutoff: Date) -> Bool {

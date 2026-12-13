@@ -244,9 +244,10 @@ struct PhoneInbox: View {
                 await calm.checkSent(model.inbox.filter { calm.isWaiting($0, sentTo: sentTo) }, model: model)
             }
             .task {
-                // While the Inbox is on screen, check every 2 minutes (iOS pauses this in the background).
+                // While the Inbox is on screen, poll every 2 minutes normally, or every 5 minutes in Low Power Mode / low battery.
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(120), tolerance: .seconds(15))
+                    let interval = PhonePowerState.pollIntervalSeconds
+                    try? await Task.sleep(for: .seconds(interval), tolerance: .seconds(15))
                     if Task.isCancelled { break }
                     await model.refresh()
                 }

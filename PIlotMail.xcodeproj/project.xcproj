@@ -91,6 +91,12 @@
         "PilotPhone/compile-sources",
       ],
     }, {
+      "path": "CalmMailCore.swift",
+      "target-membership": [
+        "PIlotMail/compile-sources",
+        "PilotPhone/compile-sources",
+      ],
+    }, {
       "kind": "folder",
       "path": "PIlotMail",
       "target-membership": [
