@@ -79,15 +79,17 @@ struct ThreadView: View {
     @State private var cachedWordCount = 0
     @State private var viewportHeight: CGFloat = 600
     @State private var contentHeight: CGFloat = 0
+    @AppStorage("snoozeNotifyDefault") private var snoozeNotifyDefault = true
 
     var body: some View {
         let gated = calm.isHard(conversation) && !revealed
         let totalWords = cachedWordCount
         let totalReadingTime = max(1, totalWords / 200)
+        let isLongRead = !messages.isEmpty && totalWords >= 350
 
         VStack(spacing: 0) {
-            // Reading progress bar at the top
-            if !messages.isEmpty {
+            // Reading progress bar at the top (only for long messages / newsletters)
+            if isLongRead {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Rectangle()
@@ -121,8 +123,8 @@ struct ThreadView: View {
                             SpamBanner(conversation: conversation)
                             CalmThreadBanner(conversation: conversation, messages: messages)
 
-                            // Reading time indicator
-                            if !messages.isEmpty {
+                            // Reading time indicator (only for long messages)
+                            if isLongRead {
                                 HStack(spacing: 12) {
                                     Label("\(totalWords.formatted()) words", systemImage: "text.word.spacing")
                                     Label("\(totalReadingTime) min read", systemImage: "clock")
@@ -141,7 +143,6 @@ struct ThreadView: View {
                                 }
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                                .padding(.horizontal, MessageCard.inset)
                             }
 
                             if loading { ProgressView().frame(maxWidth: .infinity).padding() }
@@ -250,57 +251,52 @@ struct ThreadView: View {
     /// The newest sender who isn't you (for Block / Always allow).
     private var sender: String { conversation.threads.map(\.fromAddress).first { !$0.isEmpty } ?? "" }
 
-    // MARK: - The action row (8.0)
+    // MARK: - The action row
     //
-    // One row of buttons for the conversation, under its subject. The five you use most are buttons;
-    // everything else is in ⋯ More. (Before 8.0 there was a second, longer bar at the bottom of the page.)
+    // Quiet, borderless hover-tinted actions under the subject, with unified Snooze and a prominent New To-do.
     private var actionRow: some View {
-        HStack(spacing: 6) {
-            Group {
-                Button { Task { await model.complete(conversation) } } label: { Label("Complete", systemImage: "checkmark.circle") }
-                    .pilotTip("Complete: done with this email, it leaves your inbox (Space in the list)")
-                Button { Task { await model.archive(conversation) } } label: { Label("Archive", systemImage: "archivebox") }
-                    .pilotTip("Archive: out of your inbox, still searchable (E)")
-                Button { Task { await model.setAside(conversation) } } label: { Label("Set Aside", systemImage: "rectangle.stack") }
-                    .pilotTip("Set Aside: park it to deal with later (S)")
-                Menu {
-                    ForEach(QuickTimes.all, id: \.name) { qt in
-                        Button(qt.name) { Task { await model.remind(conversation, at: qt.date) } }
-                    }
-                    Divider()
-                    Button("Pick a Date and Time…") { sheet = .remind }
-                } label: {
-                    Label("Remind", systemImage: "bell")
-                } primaryAction: {
-                    sheet = .remind
-                }
-                .menuStyle(.button)
-                .pilotTip("Remind me: it leaves your inbox and comes back, unread, when you choose (R, or 1–9 for days). Hold the mouse down for quick times")
-                Button { Task { await model.delete(conversation) } } label: { Label("Delete", systemImage: "trash") }
-                    .pilotTip("Delete: moves it to Deleted Items (⌫)")
-                // Snooze: hides the conversation until a chosen time.
-                Menu {
-                    ForEach(SnoozeOption.allCases) { opt in
-                        if let d = opt.date() {
-                            Button(opt.label) { Task { await snooze(conversation, until: d) } }
-                        } else {
-                            Divider()
-                            Button(opt.label) { sheet = .snooze }
-                        }
-                    }
-                } label: {
-                    Label("Snooze", systemImage: "moon.zzz")
-                } primaryAction: {
-                    sheet = .snooze
-                }
-                .menuStyle(.button)
-                .pilotTip("Snooze: it leaves your inbox and comes back at the time you choose. Hold for quick times.")
-                moreMenu
+        HStack(spacing: 4) {
+            PilotQuietActionButton(title: "Complete", icon: "checkmark.circle", tint: .green, showLabel: false) {
+                Task { await model.complete(conversation) }
             }
-            .labelStyle(.iconOnly)
-            .imageScale(.large)
-            .buttonStyle(.bordered)     // (8.0) standard buttons: Apple keeps the glass look for toolbars, not the page
-            .controlSize(.large)
+            .pilotTip("Complete: done with this email, it leaves your inbox (Space in the list)")
+
+            PilotQuietActionButton(title: "Archive", icon: "archivebox", tint: .blue, showLabel: false) {
+                Task { await model.archive(conversation) }
+            }
+            .pilotTip("Archive: out of your inbox, still searchable (E)")
+
+            PilotQuietActionButton(title: "Set Aside", icon: "rectangle.stack", tint: .orange, showLabel: false) {
+                Task { await model.setAside(conversation) }
+            }
+            .pilotTip("Set Aside: park it to deal with later (S)")
+
+            // Unified Snooze / Remind control
+            Menu {
+                ForEach(QuickTimes.all, id: \.name) { qt in
+                    Button(qt.name) { Task { await snoozeUnified(conversation, until: qt.date) } }
+                }
+                Divider()
+                Button("Pick a Date and Time…") { sheet = .snooze }
+            } label: {
+                Image(systemName: "moon.zzz")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.82))
+                    .padding(.horizontal, 7).padding(.vertical, 5)
+            } primaryAction: {
+                sheet = .snooze
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .pilotTip("Snooze: leaves your inbox and returns when you choose (R, or 1–9 for days). Hold for quick times.")
+
+            PilotQuietActionButton(title: "Delete", icon: "trash", tint: .red, showLabel: false, role: .destructive) {
+                Task { await model.delete(conversation) }
+            }
+            .pilotTip("Delete: moves it to Deleted Items (⌫)")
+
+            moreMenu
 
             Spacer(minLength: 8)
 
@@ -311,7 +307,7 @@ struct ThreadView: View {
                 Label("New To-do", systemImage: "plus.circle.fill")
             }
             .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .controlSize(.regular)
             .disabled(messages.isEmpty)
             .pilotTip("Make a to-do from the newest email in this conversation (N)")
         }
@@ -380,10 +376,14 @@ struct ThreadView: View {
             Button { printAll(toPDF: true) } label: { Label("Save as PDF…", systemImage: "doc") }
                 .disabled(messages.isEmpty)
         } label: {
-            Label("More", systemImage: "ellipsis")
+            Image(systemName: "ellipsis")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.primary.opacity(0.82))
+                .padding(.horizontal, 7).padding(.vertical, 5)
         }
-        .menuStyle(.button)
+        .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .fixedSize()
         .pilotTip("More: projects, tags, folders, unread, spam, block, mute, print")
     }
 
@@ -503,11 +503,12 @@ struct ThreadView: View {
         Task { await MailPrinter.print(list, title: conversation.title, model: model, toPDF: toPDF) }
     }
 
-    /// Snoozes a conversation: hides it from the inbox until the given time.
-    private func snooze(_ conversation: Conversation, until: Date) async {
-        // Find the thread in the inbox to snooze
-        if let thread = model.inboxThreads.first(where: { model.groupKey(for: $0.id) == conversation.id }) {
-            SnoozeManager.shared.snooze(thread, until: until)
+    /// Unified snooze: notifies & marks unread on return when `snoozeNotifyDefault` is on, or hides quietly when off.
+    private func snoozeUnified(_ conversation: Conversation, until: Date) async {
+        if snoozeNotifyDefault {
+            await model.remind(conversation, at: until)
+        } else {
+            SnoozeManager.shared.snooze(conversation, until: until)
         }
     }
 
@@ -544,14 +545,8 @@ struct MessageCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Reply, forward and the rest sit at the top of an open email (4.4.2), so you don't have to
-            // scroll past a long message to answer it.
-            if expanded {
-                actionBar.padding(.horizontal, Self.inset)
-                Divider().padding(.horizontal, Self.inset)
-            }
-            // (5.3) Not one big button any more, so the sender's address inside can have buttons of its own.
-            HStack(alignment: .top) {
+            // Sender header row with inline Reply / Reply All / Forward / ⋯ controls on the right when expanded.
+            HStack(alignment: .top, spacing: 10) {
                 Circle().fill(model.accountColor(message.account)).frame(width: 28, height: 28)
                     .overlay(Text(String(message.fromName.prefix(1)).uppercased()).font(.caption.bold()).foregroundStyle(.white))
                 VStack(alignment: .leading, spacing: 2) {
@@ -561,8 +556,12 @@ struct MessageCard: View {
                         }
                         Text(message.fromName).fontWeight(message.unread ? .bold : .semibold)
                         if expanded { SenderAddress(message: message) }
-                        Spacer()
-                        Text(message.date.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                        Spacer(minLength: 6)
+                        Text(message.date.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption).foregroundStyle(.secondary)
+                        if expanded {
+                            inlineMessageActions
+                        }
                     }
                     if expanded {
                         Text("To: \(message.to)\(message.cc.isEmpty ? "" : "  Cc: \(message.cc)")")
@@ -624,43 +623,46 @@ struct MessageCard: View {
         }
     }
 
-    /// Reply, Reply All, Forward, Mark Unread, and the to-do button. When the reading pane is narrow,
-    /// the buttons drop their names and show just their icons (the names are in the tooltips).
-    private var actionBar: some View {
-        ViewThatFits(in: .horizontal) {
-            actionButtons(titled: true)
-            actionButtons(titled: false)
-        }
-        .controlSize(.small)
-        .pilotGlassButtons()
-    }
-
-    private func actionButtons(titled: Bool) -> some View {
-        HStack {
-            Button { reply(false) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
-                .pilotTip("Reply to \(message.fromName)")
-            Button { reply(true) } label: { Label("Reply All", systemImage: "arrowshape.turn.up.left.2") }
-                .pilotTip("Reply to everyone on this email")
-            Button(action: forward) { Label("Forward", systemImage: "arrowshape.turn.up.right") }
-                .pilotTip("Forward this email to someone else")
-            Button(action: toggleUnread) {
-                Label(message.unread ? "Mark Read" : "Mark Unread", systemImage: message.unread ? "envelope.open" : "envelope.badge")
+    /// Compact inline actions on the right side of the sender header row.
+    private var inlineMessageActions: some View {
+        HStack(spacing: 2) {
+            PilotQuietActionButton(title: "Reply", icon: "arrowshape.turn.up.left", tint: .accentColor, showLabel: false) {
+                reply(false)
             }
-            .pilotTip("\(message.unread ? "Mark Read" : "Mark Unread"): changes just this message, not the whole conversation")
-            Button { newEvent = EventPrefill.from(message) } label: { Label("Make Event", systemImage: "calendar.badge.plus") }
-                .pilotTip("Make a calendar event from this email: the date, place and people are filled in for you")
-            Button(action: printThis) { Label("Print", systemImage: "printer") }
-                .pilotTip("Print this message, or save it as a PDF from the print window")
-            Button { plain.toggle() } label: {
-                Label(plain ? "Original" : "Plain Text", systemImage: plain ? "doc.richtext" : "doc.plaintext")
+            .pilotTip("Reply to \(message.fromName)")
+            PilotQuietActionButton(title: "Reply All", icon: "arrowshape.turn.up.left.2", tint: .accentColor, showLabel: false) {
+                reply(true)
             }
-            .pilotTip(plain ? "Show this email as it was designed, with its layout and pictures"
-                            : "Show just the words of this email: no pictures, colours or layout")
-            Spacer(minLength: 8)
-            Button(action: addTodo) { Label("Add to-do from this email", systemImage: "checklist.checked") }
-                .pilotTip("Add to-do from this email. Tip: highlight a sentence first to turn just that request into a to-do")
+            .pilotTip("Reply to everyone on this email")
+            PilotQuietActionButton(title: "Forward", icon: "arrowshape.turn.up.right", tint: .accentColor, showLabel: false) {
+                forward()
+            }
+            .pilotTip("Forward this email to someone else")
+            Menu {
+                Button(action: addTodo) { Label("Add to-do from this email", systemImage: "checklist.checked") }
+                Button { newEvent = EventPrefill.from(message) } label: { Label("Make Event from This Email…", systemImage: "calendar.badge.plus") }
+                Divider()
+                Button(action: toggleUnread) {
+                    Label(message.unread ? "Mark Message as Read" : "Mark Message as Unread",
+                          systemImage: message.unread ? "envelope.open" : "envelope.badge")
+                }
+                Button { plain.toggle() } label: {
+                    Label(plain ? "Show Original Layout" : "Show Plain Text",
+                          systemImage: plain ? "doc.richtext" : "doc.plaintext")
+                }
+                Divider()
+                Button(action: printThis) { Label("Print This Message…", systemImage: "printer") }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4).padding(.vertical, 4)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .pilotTip("More actions for this message")
         }
-        .labelStyle(SwitchableLabelStyle(titled: titled))
     }
 
     private func printThis() {
@@ -681,33 +683,31 @@ struct ActionPickerSheet: View {
     @State private var date = QuickTimes.morning(daysAhead: 1)
     @State private var newName = ""
     @State private var newColor = pilotPalette[0]
+    @AppStorage("snoozeNotifyDefault") private var notifyWhenBack = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             switch kind {
-            case .remind:
-                Text("Remind me about this").font(.headline)
-                Text("It leaves your inbox and comes back, unread, at this time.").font(.caption).foregroundStyle(.secondary)
+            case .remind, .snooze:
+                Label("Snooze", systemImage: "moon.zzz").font(.headline)
+                Text(notifyWhenBack
+                     ? "Leaves your inbox and returns unread with a notification at this time."
+                     : "Quietly hides from your inbox and returns at this time.")
+                    .font(.caption).foregroundStyle(.secondary)
                 DatePicker("", selection: $date, in: Date()...).datePickerStyle(.graphical).labelsHidden()
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 150))], alignment: .leading) {
                     ForEach(QuickTimes.all, id: \.name) { qt in
-                        Button(qt.name) { remind(qt.date) }.controlSize(.small)
+                        Button(qt.name) { applySnooze(qt.date) }.controlSize(.small)
                     }
                 }
-                HStack { Spacer(); Button("Cancel") { dismiss() }; Button("Remind") { remind(date) }.buttonStyle(.borderedProminent) }
-
-            case .snooze:
-                Text("Snooze this conversation").font(.headline)
-                Text("It leaves your inbox and comes back at the time you choose.").font(.caption).foregroundStyle(.secondary)
-                DatePicker("", selection: $date, in: Date()...).datePickerStyle(.graphical).labelsHidden()
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150))], alignment: .leading) {
-                    ForEach(SnoozeOption.allCases) { opt in
-                        if let d = opt.date() {
-                            Button(opt.label) { Task { await onSnooze?(conversations.first!, d); dismiss() } }.controlSize(.small)
-                        }
-                    }
+                Toggle("Notify & mark unread when it returns", isOn: $notifyWhenBack)
+                    .toggleStyle(.checkbox)
+                    .font(.callout)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { dismiss() }
+                    Button("Snooze") { applySnooze(date) }.buttonStyle(.borderedProminent)
                 }
-                HStack { Spacer(); Button("Cancel") { dismiss() }; Button("Snooze") { Task { await onSnooze?(conversations.first!, date); dismiss() } }.buttonStyle(.borderedProminent) }
 
             case .project:
                 Text("Add to project").font(.headline)
@@ -767,13 +767,12 @@ struct ActionPickerSheet: View {
         .frame(width: 380)
     }
 
-    private func remind(_ d: Date) {
-        Task { for c in conversations { await model.remind(c, at: d) } }
-        dismiss()
-    }
-
-    private func pickSnooze(_ d: Date) async {
-        for c in conversations { await onSnooze?(c, d) }
+    private func applySnooze(_ d: Date) {
+        if notifyWhenBack {
+            Task { for c in conversations { await model.remind(c, at: d) } }
+        } else {
+            Task { for c in conversations { await onSnooze?(c, d) } }
+        }
         dismiss()
     }
 

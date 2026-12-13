@@ -158,55 +158,46 @@ private struct GlassButtons: ViewModifier {
 // MARK: - Hover actions on mail rows
 
 /// Point at a conversation and its most-used actions appear at the end of the row (Modern only):
-/// Complete, Set Aside, Remind… and To-do. The list stays clean; the actions are one click away.
+/// Complete, Set Aside, Snooze… and To-do. The list stays clean; the actions are one click away.
 struct RowHoverActions: ViewModifier {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(PilotLook.key) private var classic = false
     let conversation: Conversation
     @Binding var selection: Set<String>
     @Binding var sheet: ActionSheet?
-    @State private var overRow = false
-    @State private var overButtons = false
     @State private var shown = false
-    @State private var hideTask: Task<Void, Never>?
-    @State private var tip: String?
 
     func body(content: Content) -> some View {
         if classic {
             content
         } else {
             content
-                .onHover { overRow = $0; update() }
                 .overlay(alignment: .trailing) {
-                    if shown {
-                        HStack(spacing: 6) {
-                            // The name of the button you're pointing at, straight away (the system tooltip takes ~1 s).
-                            if let tip {
-                                Text(tip)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 8).padding(.vertical, 3)
-                                    .background(Capsule().fill(Color.black.opacity(0.78)))
-                                    .transition(.opacity)
-                                    .id(tip)
-                            }
-                            HStack(spacing: 4) {
-                                action("Complete", "checkmark", .green) { Task { await model.complete(conversation) } }
-                                action("Set Aside", "tray.full.fill", .orange) { Task { await model.setAside(conversation) } }
-                                action("Remind me…", "bell.fill", .indigo) { openThen { sheet = .remind } }
-                                action("Make a to-do", "checklist", .purple) { openThen { model.pendingNewTodo = conversation.id } }
-                            }
-                            .padding(4)
-                            .background(Capsule().fill(.background))
-                            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12)))
-                            .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
+                    HStack(spacing: 2) {
+                        HoverIconButton(title: "Complete", icon: "checkmark", tint: .green) {
+                            Task { await model.complete(conversation) }
                         }
-                        .padding(.trailing, 6)
-                        .animation(.easeOut(duration: 0.1), value: tip)
-                        // The buttons sit on top of the row, so pointing at them must count as still being here.
-                        .onHover { overButtons = $0; if !$0 { tip = nil }; update() }
-                        .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
+                        HoverIconButton(title: "Set Aside", icon: "rectangle.stack", tint: .orange) {
+                            Task { await model.setAside(conversation) }
+                        }
+                        HoverIconButton(title: "Snooze…", icon: "moon.zzz", tint: .indigo) {
+                            openThen { sheet = .snooze }
+                        }
+                        HoverIconButton(title: "Make a to-do", icon: "checklist", tint: .purple) {
+                            openThen { model.pendingNewTodo = conversation.id }
+                        }
                     }
+                    .padding(.horizontal, 4).padding(.vertical, 3)
+                    .glassEffect(.regular, in: Capsule())
+                    .fixedSize()
+                    .padding(.trailing, 6)
+                    .opacity(shown ? 1 : 0)
+                    .allowsHitTesting(shown)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: shown)
+                }
+                .onHover { inside in
+                    if shown != inside { shown = inside }
                 }
         }
     }
@@ -214,8 +205,6 @@ struct RowHoverActions: ViewModifier {
     /// Puts the buttons away, opens the conversation, and only then shows the window that goes with it.
     /// Doing all three in one go could send SwiftUI into an update loop (the 4.1 freeze).
     private func openThen(_ next: @escaping @MainActor () -> Void) {
-        hideTask?.cancel()
-        overRow = false; overButtons = false; tip = nil
         shown = false
         Task { @MainActor in
             await Task.yield()
@@ -224,35 +213,104 @@ struct RowHoverActions: ViewModifier {
             next()
         }
     }
+}
 
-    /// Shows at once; hides after a short pause, so moving between the row and its buttons never flickers.
-    private func update() {
-        hideTask?.cancel()
-        if overRow || overButtons {
-            if !shown { withPilotAnimation { shown = true } }
-        } else {
-            hideTask = Task {
-                try? await Task.sleep(for: .milliseconds(180))
-                guard !Task.isCancelled else { return }
-                withPilotAnimation { shown = false }
-            }
-        }
-    }
+private struct HoverIconButton: View {
+    let title: String
+    let icon: String
+    let tint: Color
+    let run: () -> Void
+    @State private var hovering = false
 
-    private func action(_ title: String, _ icon: String, _ tint: Color, _ run: @escaping () -> Void) -> some View {
+    var body: some View {
         Button(action: run) {
             Image(systemName: icon)
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 26, height: 26)
-                .background(Circle().fill(tint.gradient))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(hovering ? tint : .secondary)
+                .frame(width: 26, height: 24)
+                .background(hovering ? tint.opacity(0.14) : Color.clear, in: Circle())
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .onHover { inside in
-            if inside { tip = title } else if tip == title { tip = nil }
-        }
+        .onHover { hovering = $0 }
         .help(title)
         .accessibilityLabel(title)
+    }
+}
+
+// MARK: - Quiet hover-tinted action button & Liquid Glass pulse pill
+
+/// Borderless, calm toolbar/header button that reveals a soft tinted glass/pill wash on hover.
+struct PilotQuietActionButton: View {
+    let title: String
+    let icon: String
+    var tint: Color = .accentColor
+    var showLabel: Bool = true
+    var role: ButtonRole? = nil
+    let action: () -> Void
+    @State private var hovering = false
+    @AppStorage(PilotLook.key) private var classic = false
+
+    var body: some View {
+        Button(role: role, action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 12.5, weight: .medium))
+                if showLabel {
+                    Text(title)
+                        .font(.callout)
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(hovering ? (role == .destructive ? Color.red : tint) : Color.primary.opacity(0.82))
+            .padding(.horizontal, showLabel ? 9 : 7)
+            .padding(.vertical, 5)
+            .background(
+                hovering
+                    ? (role == .destructive ? Color.red.opacity(0.12) : tint.opacity(0.12))
+                    : (classic ? Color.primary.opacity(0.05) : Color.clear),
+                in: Capsule()
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel(title)
+    }
+}
+
+/// Compact Liquid Glass pill used in the To-do Dashboard's Today Pulse rail.
+struct PilotPulsePill: View {
+    let icon: String
+    let text: String
+    var tint: Color = .secondary
+    var active: Bool = false
+    @AppStorage(PilotLook.key) private var classic = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(active ? tint : tint.opacity(0.9))
+            Text(text)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background {
+            if classic {
+                Capsule()
+                    .fill(active ? tint.opacity(0.16) : Color.primary.opacity(0.06))
+                    .overlay(Capsule().strokeBorder(active ? tint.opacity(0.35) : Color.primary.opacity(0.10)))
+            } else {
+                Capsule()
+                    .fill(active ? tint.opacity(0.14) : Color.clear)
+                    .glassEffect(.regular, in: Capsule())
+            }
+        }
+        .contentShape(Capsule())
     }
 }
 

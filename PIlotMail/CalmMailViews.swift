@@ -544,16 +544,21 @@ private struct AddTimeButton: View {
     }
 }
 
-// MARK: - The mail tabs at the top of the window
+// MARK: - The mail views (Sidebar + Toolbar view pill)
 
 extension MailFilter {
+    /// Human-facing label (keeps `.upcoming` rawValue intact for persistence while displaying "Snoozed").
+    var displayTitle: String {
+        self == .upcoming ? "Snoozed" : rawValue
+    }
+
     var icon: String {
         switch self {
         case .inbox: return "tray"
         case .today: return "sun.max"
         case .notes: return "note.text"
         case .setAside: return "rectangle.stack"      // (8.0.1) a stack of papers, everywhere Set Aside appears
-        case .upcoming: return "calendar.badge.clock"
+        case .upcoming: return "moon.zzz"
         case .waiting: return "hourglass"
         case .newsletters: return "newspaper"
         case .receipts: return "bag"
@@ -566,16 +571,125 @@ extension MailFilter {
         case .today: return "Today: conversations with something due or a reminder today"
         case .notes: return "Notes: emails you sent yourself (start with “to do” or “calendar” to auto-create)"
         case .setAside: return "Set Aside: out of the Inbox until you're ready"
-        case .upcoming: return "Upcoming: reminders still to come"
+        case .upcoming: return "Snoozed: conversations set to return later"
         case .waiting: return "Waiting On: replies you're expecting"
         case .newsletters: return "Newsletters: mail with an unsubscribe link, grouped by sender"
         case .receipts: return "Receipts: orders, receipts, invoices, deliveries and bookings, by month"
         case .screener: return "Screener: people writing to you for the first time. Let them in or keep them out"
         }
     }
+
+    /// Triage smart views shown at the top of the Sidebar and View Pill.
+    @MainActor static var triageViews: [MailFilter] {
+        let order: [MailFilter] = [.inbox, .today, .setAside, .upcoming, .waiting]
+        let vis = Set(visible)
+        return order.filter { vis.contains($0) }
+    }
+
+    /// Calm Mail smart views shown cleanly grouped below Triage.
+    @MainActor static var calmViews: [MailFilter] {
+        let order: [MailFilter] = [.screener, .newsletters, .receipts, .notes]
+        let vis = Set(visible)
+        return order.filter { vis.contains($0) }
+    }
 }
 
-/// Inbox / Today / Set Aside / Upcoming / Waiting On / Newsletters.
+/// Compact Liquid Glass view-title pill for the toolbar's `.principal` slot.
+/// Keeps instant switching across all smart views even when the sidebar is collapsed.
+struct MailViewPill: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage(PilotLook.key) private var classic = false
+    @State private var snooze = SnoozeManager.shared
+
+    private var activeCount: Int {
+        guard model.currentFolder == nil, model.searchResults == nil else { return 0 }
+        let ix = model.listIndex()
+        if model.mailFilter == .inbox {
+            let included = Set(model.includedAccounts.map(\.email))
+            return model.inboxThreads.filter { $0.unread && included.contains($0.account) }.count
+        }
+        let base = model.count(model.mailFilter, index: ix)
+        return model.mailFilter == .upcoming ? base + snooze.snoozed.count : base
+    }
+
+    var body: some View {
+        let ix = model.listIndex()
+        let counts = Dictionary(uniqueKeysWithValues: MailFilter.visible.map { f -> (MailFilter, Int) in
+            if f == .inbox { return (f, 0) }
+            let n = model.count(f, index: ix)
+            return (f, f == .upcoming ? n + snooze.snoozed.count : n)
+        })
+        let currentTitle = model.searchResults != nil
+            ? "Search"
+            : (model.currentFolder?.name ?? model.mailFilter.displayTitle)
+        let currentIcon = model.searchResults != nil
+            ? "magnifyingglass"
+            : (model.currentFolder?.icon ?? model.mailFilter.icon)
+
+        Menu {
+            Section("Triage") {
+                ForEach(MailFilter.triageViews) { f in
+                    Button {
+                        model.clearSearch()
+                        model.closeFolder()
+                        withPilotAnimation { model.mailFilter = f }
+                    } label: {
+                        let c = counts[f, default: 0]
+                        Label(c > 0 ? "\(f.displayTitle) (\(c))" : f.displayTitle, systemImage: f.icon)
+                    }
+                }
+            }
+            if !MailFilter.calmViews.isEmpty {
+                Section("Calm Mail") {
+                    ForEach(MailFilter.calmViews) { f in
+                        Button {
+                            model.clearSearch()
+                            model.closeFolder()
+                            withPilotAnimation { model.mailFilter = f }
+                        } label: {
+                            let c = counts[f, default: 0]
+                            Label(c > 0 ? "\(f.displayTitle) (\(c))" : f.displayTitle, systemImage: f.icon)
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: currentIcon)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
+                Text(currentTitle)
+                    .font(.callout.weight(.semibold))
+                    .lineLimit(1)
+                if activeCount > 0 {
+                    Text(activeCount > 99 ? "99+" : "\(activeCount)")
+                        .font(.caption2.monospacedDigit().bold())
+                        .pilotRollingNumber(activeCount)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                }
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background {
+                if classic {
+                    Capsule().fill(Color.primary.opacity(0.07))
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .pilotDimWhenInactive()
+        .help("Switch mail view")
+    }
+}
+
+/// Inbox / Today / Set Aside / Snoozed / Waiting On / Newsletters.
 /// Hand-built rather than a segmented control, so counts changing can't make the toolbar rearrange or clip.
 /// Full labels when the window is wide, icons with counts when it's narrower, a menu when it's tight.
 struct MailTabBar: View {
@@ -603,11 +717,11 @@ struct MailTabBar: View {
                 Menu {
                     ForEach(MailFilter.visible) { f in
                         Button { model.mailFilter = f } label: {
-                            Label(counts[f, default: 0] > 0 ? "\(f.rawValue) (\(counts[f, default: 0]))" : f.rawValue, systemImage: f.icon)
+                            Label(counts[f, default: 0] > 0 ? "\(f.displayTitle) (\(counts[f, default: 0]))" : f.displayTitle, systemImage: f.icon)
                         }
                     }
                 } label: {
-                    Label(model.mailFilter.rawValue, systemImage: model.mailFilter.icon).labelStyle(.titleAndIcon)
+                    Label(model.mailFilter.displayTitle, systemImage: model.mailFilter.icon).labelStyle(.titleAndIcon)
                 }
                 .fixedSize()
             } else {
@@ -644,7 +758,7 @@ struct MailTabBar: View {
         return Button { withPilotAnimation { model.mailFilter = f } } label: {
             HStack(spacing: 4) {
                 Image(systemName: f.icon)
-                if style == .full { Text(f.rawValue).lineLimit(1) }
+                if style == .full { Text(f.displayTitle).lineLimit(1) }
                 if count > 0 {
                     Text(count > 99 ? "99+" : "\(count)")
                         .font(.caption2.monospacedDigit().bold())

@@ -51,7 +51,7 @@ struct CommandBar: View {
             .padding(14)
 
             if query.isEmpty {
-                Text("Try “tom” (remind tomorrow), “focus”, “waiting”, “calendar”, a sender's name, or anything to make it a to-do.")
+                Text("Try “tom” (snooze until tomorrow), “focus”, “waiting”, “calendar”, a sender's name, or anything to make it a to-do.")
                     .font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14).padding(.bottom, 10)
@@ -261,8 +261,8 @@ struct CommandBar: View {
                 for c in selected { Task { await model.setAside(c) } }
             })
             for qt in QuickTimes.all {
-                list.append(CommandItem(id: "remind|" + qt.name, kind: .action, title: "Remind me \(qt.name.lowercased())", subtitle: what,
-                                        keywords: "snooze later bring back", icon: "bell", tint: .indigo) {
+                list.append(CommandItem(id: "remind|" + qt.name, kind: .action, title: "Snooze until \(qt.name.lowercased())", subtitle: what,
+                                        keywords: "snooze remind later bring back", icon: "moon.zzz", tint: .indigo) {
                     for c in selected { Task { await model.remind(c, at: qt.date) } }
                 })
             }
@@ -311,8 +311,8 @@ struct CommandBar: View {
             },
         ]
         for f in MailFilter.reachable {                  // (7.5) the Screener only while it's on; (8.0) hidden tabs still here
-            list.append(CommandItem(id: "tab|" + f.rawValue, kind: .action, title: "Show \(f.rawValue)", subtitle: "Mail",
-                                    keywords: f.helpText, icon: f.icon, tint: .blue) {
+            list.append(CommandItem(id: "tab|" + f.rawValue, kind: .action, title: "Show \(f.displayTitle)", subtitle: "Mail",
+                                    keywords: f.rawValue + " " + f.helpText, icon: f.icon, tint: .blue) {
                 sidebar = .mail
                 model.closeFolder()
                 model.searchResults = nil

@@ -72,27 +72,11 @@ struct ContentView: View {
         // When the window is too narrow, macOS tucks the buttons that don't fit into a » menu at the end.
         // Keyboard shortcuts live in the hidden buttons below, so they work even for buttons you remove.
         .toolbar(id: "pilotMain") {
-            ToolbarItem(id: "areas", placement: .navigation) {
-                // Always-visible switcher between the main areas (Modern: the highlight slides, like the mail tabs).
-                AreaSwitcher(area: Binding(
-                    get: { current.area },
-                    set: { area in
-                        switch area {
-                        case .mail: sidebar = .mail
-                        case .todos: sidebar = .todos
-                        case .calendar: sidebar = .calendar
-                        case .routines: sidebar = .routines
-                        }
-                    }))
-                .help("Switch between Mail (⌘1), To-dos (⌘2), Calendar (⌘3) and Routines (⌘4)")
-            }
-            .customizationBehavior(.disabled)
             // (4.8.4) Every item stays in the toolbar all the time: items that came and went upset macOS's
             // saved toolbar layout ("autosavesConfiguration … after initial items were loaded").
-            ToolbarItem(id: "mailTabs", placement: .principal) {
-                if current == .mail {
-                    MailTabBar(available: tabRoom)
-                        .disabled(model.searchResults != nil)
+            ToolbarItem(id: "mailView", placement: .principal) {
+                if current.area == .mail {
+                    MailViewPill()
                 } else {
                     Color.clear.frame(width: 1, height: 1)
                 }
@@ -100,6 +84,8 @@ struct ContentView: View {
             .customizationBehavior(.disabled)
             // Only shows while something's happening, so it can't be removed by accident.
             ToolbarItem(id: "timer") { TimerPill() }
+                .customizationBehavior(.disabled)
+            ToolbarItem(id: "outbox") { OutboxButton() }
                 .customizationBehavior(.disabled)
             ToolbarItem(id: "focus") {
                 if Features.shared.isShown(.focus) {      // (8.0) can be hidden in Settings → Features
@@ -109,44 +95,28 @@ struct ContentView: View {
                     Color.clear.frame(width: 1, height: 1)
                 }
             }
-            ToolbarItem(id: "outbox") { OutboxButton() }
-                .customizationBehavior(.disabled)
-            ToolbarItem(id: "snooze") { SnoozeButton() }
-                .customizationBehavior(.disabled)
             ToolbarItem(id: "checkMail") {
-                Button { Task { await model.checkMail() } } label: {
+                Button {
+                    let refreshAll = NSEvent.modifierFlags.contains(.option)
+                    Task { refreshAll ? await model.refresh() : await model.checkMail() }
+                } label: {
                     if (model.isCheckingMail || model.isLoading) && classic {
                         ProgressView().controlSize(.small)
                     } else {
-                        // Modern: the tray itself breathes while mail is being checked.
-                        Label("Check Mail", systemImage: "tray.and.arrow.down")
+                        // Modern: the icon breathes while mail is being checked.
+                        Label("Check Mail", systemImage: "arrow.clockwise")
                             .pilotBusy(model.isCheckingMail || model.isLoading)
                     }
                 }
-                .help(lastCheckedText + " · ⌘R checks mail, ⇧⌘R refreshes everything")
+                .help(lastCheckedText + " · Click or ⌘R to check mail · Option-click or ⇧⌘R to refresh everything")
             }
             ToolbarItem(id: "attachments") {
                 Button { openAttachmentHub() } label: { Label("Attachments", systemImage: "paperclip") }
                     .help("Attachment Hub (⌘⇧A): browse all attachments")
             }
-            ToolbarItem(id: "clearCompleted") {
-                Button { model.clearCompleted() } label: { Label("Clear Completed", systemImage: "checkmark.circle.badge.xmark") }
-                    .disabled(model.completedToClear == 0)
-                    .help("Clear Completed (⌥⌘K): moves crossed-out items to the Completed tab in To-dos, where you can restore them")
-            }
-            ToolbarItem(id: "refreshAll") {
-                Button { Task { await model.refresh() } } label: { Label("Refresh everything", systemImage: "arrow.clockwise") }
-                    .help("Refresh everything (⇧⌘R): mail, folders and calendars")
-            }
             ToolbarItem(id: "newMessage") {
                 Button { newMessage() } label: { Label("New Message", systemImage: "square.and.pencil") }
                     .help("New message (⌘N)")
-            }
-            // The search box is always there, so its help is too.
-            ToolbarItem(id: "searchHelp") {
-                Button { showSearchHelp.toggle() } label: { Label("Search help", systemImage: "questionmark.circle") }
-                    .popover(isPresented: $showSearchHelp) { SearchHelp() }
-                    .help("What search understands")
             }
         }
         .searchable(text: $model.searchText, isPresented: $searchOpen, placement: .toolbar, prompt: "Search mail")   // (AND, OR, NOT and the rest are on the tips card)
@@ -468,25 +438,52 @@ struct Sidebar: View {
     /// Rows are plain buttons (not list selection), so they always respond, whatever view is showing.
     var body: some View {
         @Bindable var model = model
+        let ix = model.listIndex()
+        let snoozeCount = SnoozeManager.shared.snoozed.count
         List {
-            // Folders (at the top since 7.8): Inbox / Sent / Deleted Items for every account at once, then one row per account.
-            Section("Folders") {
-                let inboxOn = selection == .mail && model.mailFilter == .inbox && model.searchResults == nil
-                Button {
-                    model.clearSearch()
-                    model.mailFilter = .inbox
-                    selection = .mail
-                } label: {
-                    Label("Inbox", systemImage: "tray.2")
-                        .badge(unreadInbox)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+            // Triage smart views at the top of the sidebar.
+            Section("Triage") {
+                ForEach(MailFilter.triageViews) { f in
+                    let count = f == .inbox ? unreadInbox : (model.count(f, index: ix) + (f == .upcoming ? snoozeCount : 0))
+                    smartViewRow(f, count: count)
                 }
-                .buttonStyle(.plain)
-                .padding(.vertical, 2).padding(.horizontal, 6)
-                .background(inboxOn ? Color.accentColor.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 6))
-                .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
-                .help("Your unified inbox, across every account in the unified view")
+            }
+
+            // Calm Mail smart views cleanly separated below Triage.
+            if !MailFilter.calmViews.isEmpty {
+                Section("Calm Mail") {
+                    ForEach(MailFilter.calmViews) { f in
+                        smartViewRow(f, count: model.count(f, index: ix))
+                    }
+                }
+            }
+
+            // Plan: top-level access to To-dos, Calendar, and Routines (also reachable via ⌘2–⌘4).
+            Section("Plan") {
+                let openTodos = model.liveTodos.filter { !$0.done }.count
+                row(.todos) {
+                    HStack(spacing: 6) {
+                        Label("To-dos", systemImage: "checklist")
+                        Spacer(minLength: 4)
+                        if openTodos > 0 {
+                            Text(openTodos > 99 ? "99+" : "\(openTodos)")
+                                .font(.caption.monospacedDigit().weight(.medium))
+                                .foregroundStyle(selection == .todos ? Color.accentColor : Color.secondary)
+                                .pilotRollingNumber(openTodos)
+                        }
+                    }
+                }
+                .help("To-dos (⌘2)")
+                row(.calendar) { Label("Calendar", systemImage: "calendar") }
+                    .help("Calendar (⌘3)")
+                if Features.shared.isShown(.routines) {
+                    row(.routines) { Label("Routines", systemImage: "repeat.circle") }
+                        .help("Routines (⌘4)")
+                }
+            }
+
+            // Folders: Sent / Deleted Items for every account at once, then one row per account.
+            Section("Folders") {
                 ForEach(MailFolder.unified) { f in
                     row(.folder(f.id)) { Label(f.name, systemImage: f.icon) }
                         .help("\(f.name) from every account in the unified view")
@@ -609,6 +606,35 @@ struct Sidebar: View {
     private var unreadInbox: Int {
         let included = Set(model.includedAccounts.map(\.email))
         return model.inboxThreads.filter { $0.unread && included.contains($0.account) }.count
+    }
+
+    private func smartViewRow(_ f: MailFilter, count: Int) -> some View {
+        let on = selection == .mail && model.mailFilter == f && model.searchResults == nil
+        return Button {
+            model.clearSearch()
+            model.closeFolder()
+            withPilotAnimation { model.mailFilter = f }
+            selection = .mail
+        } label: {
+            HStack(spacing: 6) {
+                Label(f.displayTitle, systemImage: f.icon)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if count > 0 {
+                    Text(count > 99 ? "99+" : "\(count)")
+                        .font(.caption.monospacedDigit().weight(.medium))
+                        .foregroundStyle(on ? Color.accentColor : Color.secondary)
+                        .pilotRollingNumber(count)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 2).padding(.horizontal, 6)
+        .background(on ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+        .help(f.helpText)
     }
 
     /// A sidebar row that highlights when it's the current view.

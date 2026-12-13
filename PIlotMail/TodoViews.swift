@@ -852,9 +852,12 @@ struct TodoDashboard: View {
                 ])
                 .fixedSize()
 
-                if page == .open { openControls }
+                if page == .open {
+                    TodayPulseRail()
+                    openControls
+                }
             }
-            .padding(.horizontal, 16).padding(.bottom, 16)
+            .padding(.horizontal, 16).padding(.bottom, 14)
             // toolbarOverlap = title bar (~28pt) + toolbar. Safe area covers title bar.
             .padding(.top, 4 + max(0, toolbarOverlap - 28))
             .daySkyBackground(strength: 0.45)     // a light wash of the time of day behind the heading
@@ -872,12 +875,6 @@ struct TodoDashboard: View {
                 .background(Color.green.opacity(0.1))
             }
             Divider()
-
-            if page == .open {
-                TodayRoutinesStrip(); DoneTodayStrip(); DayFitBanner(); StalledProjectsCard()
-                EnergyBar(showOnlyFits: true).padding(.horizontal, 16).padding(.vertical, 6)
-                Divider()
-            }
         }
     }
 
@@ -888,72 +885,82 @@ struct TodoDashboard: View {
     private var deletedCount: Int { model.todos.filter { $0.deletedAt != nil }.count }
 
     private var openControls: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                TextField("Quick add: type a to-do and press Return", text: $quick)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit {
-                        let t = quick.trimmingCharacters(in: .whitespaces)
-                        if !t.isEmpty { model.addTodo(title: t, tagIDs: tagID.map { [$0] } ?? [], projectID: projectID) }
-                        quick = ""
-                    }
-                Button { editing = { var d = TodoDraft(title: ""); d.projectID = projectID; d.tagIDs = tagID.map { [$0] } ?? []; return d }() } label: {
-                    Label("New to-do", systemImage: "plus")
+        HStack(spacing: 8) {
+            TextField("Quick add: type a to-do and press Return", text: $quick)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    let t = quick.trimmingCharacters(in: .whitespaces)
+                    if !t.isEmpty { model.addTodo(title: t, tagIDs: tagID.map { [$0] } ?? [], projectID: projectID) }
+                    quick = ""
                 }
-                .keyboardShortcut("n", modifiers: [.command, .shift])
-            }
-            // One row when there's room; two rows in a narrow window, so nothing gets squished.
-            ViewThatFits(in: .horizontal) {
-                HStack { listOptions; Spacer(); filterField }
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack { listOptions }
-                    filterField
+
+            filterField
+
+            Menu {
+                Picker("Group by", selection: $grouping) {
+                    ForEach(TodoGrouping.allCases) { Text($0.rawValue).tag($0) }
                 }
+                Picker("Sort by", selection: $sort) {
+                    ForEach(TodoSort.allCases) { Text($0.rawValue).tag($0) }
+                }
+                Divider()
+                Toggle("Hide done", isOn: $hideDone)
+                Divider()
+                Button {
+                    let n = model.completedToClear
+                    model.clearCompleted()
+                    justCleared = n
+                } label: {
+                    Label("Clear completed (\(model.completedToClear))", systemImage: "checkmark.circle.badge.xmark")
+                }
+                .disabled(model.completedToClear == 0)
+            } label: {
+                Label("\(grouping.rawValue)", systemImage: "line.3.horizontal.decrease.circle")
+                    .font(.callout)
             }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Group (\(grouping.rawValue)), Sort (\(sort.rawValue)), Hide done, or Clear completed")
+
+            Button { editing = { var d = TodoDraft(title: ""); d.projectID = projectID; d.tagIDs = tagID.map { [$0] } ?? []; return d }() } label: {
+                Label("New to-do", systemImage: "plus")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+            .keyboardShortcut("n", modifiers: [.command, .shift])
         }
     }
 
-    @ViewBuilder private var listOptions: some View {
-        Picker("Group", selection: $grouping) { ForEach(TodoGrouping.allCases) { Text($0.rawValue).tag($0) } }
-            .fixedSize()
-        Picker("Sort", selection: $sort) { ForEach(TodoSort.allCases) { Text($0.rawValue).tag($0) } }
-            .fixedSize()
-        Toggle("Hide done", isOn: $hideDone).toggleStyle(.checkbox)
-            .fixedSize()
-            .help("Done to-dos stay crossed out until you clear them. Tick this to hide them for now.")
-        Button {
-            let n = model.completedToClear
-            model.clearCompleted()
-            justCleared = n
-        } label: { Label("Clear completed (\(model.completedToClear))", systemImage: "checkmark.circle.badge.xmark") }
-            .fixedSize()
-            .disabled(model.completedToClear == 0)
-            .help("Moves crossed-out items to Completed, where you can look back or restore them")
-    }
-
     private var filterField: some View {
-        TextField("Filter (AND, OR, NOT)", text: $filter).textFieldStyle(.roundedBorder).frame(minWidth: 160, maxWidth: 220)
+        TextField("Filter…", text: $filter)
+            .textFieldStyle(.roundedBorder)
+            .frame(minWidth: 110, maxWidth: 170)
+            .help("Filter to-dos (supports AND, OR, NOT)")
     }
 
     @ViewBuilder private var openList: some View {
-        // To-dos from earlier days sit calmly in their own card instead of a red "Overdue" pile.
+        // To-dos from earlier days sit calmly inside the list as the first section so tasks start above the fold.
         let late = filtered.filter(\.needsNewDate)
         let rest = filtered.filter { !$0.needsNewDate }
         let groups = grouped(rest)
-        VStack(spacing: 0) {
-            NeedsNewDateCard(items: late)
-            if rest.isEmpty {
-                if late.isEmpty {
-                    PilotEmpty(title: "No to-dos here", symbol: "checklist", message: "Type one in the box above and press Return, use “Add to-do from this email” on any email, or press ⌘K and just type it.",
-                               tint: .purple, accent: "plus")
-                } else {
-                    PilotEmpty(title: "Nothing else planned", symbol: "checkmark.seal", message: "Give the ones above a new date when you're ready.", tint: .green)
+        if rest.isEmpty && late.isEmpty {
+            PilotEmpty(title: "No to-dos here", symbol: "checklist", message: "Type one in the box above and press Return, use “Add to-do from this email” on any email, or press ⌘K and just type it.",
+                       tint: .purple, accent: "plus")
+        } else {
+            List {
+                if !late.isEmpty {
+                    Section {
+                        NeedsNewDateCard(items: late)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                            .listRowSeparator(.hidden)
+                    }
                 }
-            } else {
-                List {
+                if rest.isEmpty {
+                    PilotEmpty(title: "Nothing else planned", symbol: "checkmark.seal", message: "Give the ones above a new date when you're ready.", tint: .green)
+                        .listRowSeparator(.hidden)
+                } else {
                     // You said how you feel / where you are: the to-dos that suit that, first.
-                    // They're picks from the list below, so the section looks clearly different (a tinted card,
-                    // with a line saying why) and those to-dos get a small ⚡ in the full list.
                     let fits = Array(rest.filter { !$0.done && EnergyNow.shared.goodFit($0) }.prefix(6))
                     if !fits.isEmpty {
                         Section {
@@ -992,9 +999,9 @@ struct TodoDashboard: View {
                         }
                     }
                 }
-                .listStyle(.inset)
-                .themedBackground()
             }
+            .listStyle(.inset)
+            .themedBackground()
         }
     }
 
@@ -1117,6 +1124,133 @@ struct TodoFieldRow<Title: View, Controls: View>: View {
                 WrapLayout(spacing: 6) { controls }
                     .padding(.leading, 20)
             }
+        }
+    }
+}
+
+/// Single horizontal Liquid Glass pill rail inside the To-do Dashboard's DaySky header.
+/// Replaces the 5 stacked full-width strips (Energy, Done Today, Routines, Stalled, Day Fit)
+/// while keeping every capability one click away in a clean popover.
+struct TodayPulseRail: View {
+    @Environment(AppModel.self) private var model
+    @State private var energy = EnergyNow.shared
+    @State private var focus = PilotFocus.shared
+    @State private var routines = RoutineStore.shared
+
+    @State private var showEnergy = false
+    @State private var showDone = false
+    @State private var showRoutines = false
+    @State private var showStalled = false
+    @State private var showDayFit = false
+
+    private var energyText: String {
+        let parts = [energy.level?.needs, energy.place?.label].compactMap { $0 }
+        return parts.isEmpty ? "Energy" : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        let doneCount = model.doneToday.count
+        let todayRoutines = routines.occurrences(on: Date(), model: model)
+        let stalled = model.stalledProjects
+        let fit = model.dayFit()
+
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                // 1. Energy & Place
+                Button { showEnergy.toggle() } label: {
+                    PilotPulsePill(
+                        icon: "bolt.heart.fill",
+                        text: energyText,
+                        tint: .mint,
+                        active: energy.isSet
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Set your current energy and location to surface to-dos that fit right now")
+                .popover(isPresented: $showEnergy, arrowEdge: .bottom) {
+                    EnergyBar(showOnlyFits: true)
+                        .padding(14)
+                        .frame(minWidth: 460)
+                }
+
+                // 2. Done Today (+ focus time)
+                Button { showDone.toggle() } label: {
+                    let focusStr = focus.focusedToday >= 60 ? " · \(duration(focus.focusedToday))" : ""
+                    PilotPulsePill(
+                        icon: "checkmark.seal.fill",
+                        text: doneCount == 0 ? "0 done today" : "\(doneCount) done\(focusStr)",
+                        tint: .green,
+                        active: doneCount > 0
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("See everything you finished today and your focus stretches")
+                .popover(isPresented: $showDone, arrowEdge: .bottom) {
+                    DoneTodayList()
+                        .padding(14)
+                        .frame(width: 360)
+                }
+
+                // 3. Routines (shown when there are routines today or auto-moved events)
+                if !todayRoutines.isEmpty || !routines.lastAutoMoved.isEmpty {
+                    let doneRoutines = todayRoutines.filter { routines.isDone($0.routine, on: $0.day) }.count
+                    Button { showRoutines.toggle() } label: {
+                        PilotPulsePill(
+                            icon: "repeat.circle.fill",
+                            text: todayRoutines.isEmpty ? "Routines" : "Routines \(doneRoutines)/\(todayRoutines.count)",
+                            tint: .purple,
+                            active: doneRoutines < todayRoutines.count
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Today's routines and time blocks")
+                    .popover(isPresented: $showRoutines, arrowEdge: .bottom) {
+                        TodayRoutinesStrip(showManage: true)
+                            .frame(width: 440)
+                    }
+                }
+
+                // 4. Stalled Projects (shown only when a project has stalled)
+                if !stalled.isEmpty {
+                    Button { showStalled.toggle() } label: {
+                        PilotPulsePill(
+                            icon: "exclamationmark.circle",
+                            text: "\(stalled.count) stalled",
+                            tint: .brown,
+                            active: true
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Projects with open to-dos that haven't moved recently")
+                    .popover(isPresented: $showStalled, arrowEdge: .bottom) {
+                        StalledProjectsCard()
+                            .frame(width: 440)
+                    }
+                }
+
+                // 5. Day Fit (shown when today has planned or unestimated to-dos)
+                if let fit, fit.planned > 0 || fit.unestimated > 0 {
+                    let fits = fit.over <= 0
+                    let label: String = fit.planned > 0
+                        ? (fits ? "~\(estimateText(fit.planned)) · fits" : "~\(estimateText(fit.over)) over")
+                        : "\(fit.unestimated) unestimated"
+                    Button { showDayFit.toggle() } label: {
+                        PilotPulsePill(
+                            icon: fits ? "checkmark.circle" : "scalemass",
+                            text: label,
+                            tint: fits ? .green : .orange,
+                            active: !fits
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("How today's planned to-dos fit into your free time")
+                    .popover(isPresented: $showDayFit, arrowEdge: .bottom) {
+                        DayFitBanner()
+                            .frame(width: 420)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
         }
     }
 }

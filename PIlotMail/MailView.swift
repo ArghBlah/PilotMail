@@ -148,18 +148,46 @@ struct MailList: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow       // (7.9)
     @AppStorage(PilotLook.key) private var classic = false
+    @State private var snooze = SnoozeManager.shared
     let sections: [ConversationSection]
     @Binding var selection: Set<String>
     @Binding var sheet: ActionSheet?
+
+    private var isSnoozedView: Bool {
+        model.mailFilter == .upcoming && model.currentFolder == nil && model.searchResults == nil
+    }
+
+    private var hasActiveFilters: Bool {
+        model.unreadOnly || model.withTodosOnly || model.projectFilter != nil || model.tagFilter != nil
+    }
 
     var body: some View {
         @Bindable var model = model
         // (8.4) Worked out once for the whole list, not once per row.
         let ix = model.listIndex()
         let allItems = sections.flatMap(\.items)
+        let snoozedItems = isSnoozedView ? snooze.snoozed : []
+        let viewTitle = model.searchResults != nil ? "Search" : (model.currentFolder?.name ?? model.mailFilter.displayTitle)
+        let totalCount = allItems.count + snoozedItems.count
+
         VStack(spacing: 0) {
-            // Sort & filter bar
+            // Quiet list header: view title + count on left, compact filter & actions on right.
             HStack(spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(viewTitle)
+                        .font(.headline)
+                        .lineLimit(1)
+                    if totalCount > 0 {
+                        Text("\(totalCount)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .pilotRollingNumber(totalCount)
+                    }
+                }
+                Spacer(minLength: 4)
+                if model.isSearching || model.isLoadingFolder || model.isCheckingMail {
+                    ProgressView().controlSize(.small)
+                }
                 Menu {
                     Picker("Sort", selection: $model.mailSort) {
                         ForEach(MailSort.allCases) { Text($0.rawValue).tag($0) }
@@ -176,30 +204,30 @@ struct MailList: View {
                         ForEach(model.tags) { Text($0.name).tag(Optional($0.id)) }
                     }
                 } label: {
-                    Label(filterSummary, systemImage: "line.3.horizontal.decrease.circle")
+                    if hasActiveFilters {
+                        Label(filterSummary, systemImage: "line.3.horizontal.decrease.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color.accentColor)
+                    } else {
+                        Image(systemName: "line.3.horizontal.decrease.circle")
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
-                Spacer()
+                .help("Sort and filter: \(filterSummary)")
                 // (7.2) Select all, mark all as read.
                 Menu {
                     Button("Select All") { selection = Set(sections.flatMap(\.items).map(\.id)) }
                     Button(selection.count > 1 ? "Mark \(selection.count) as Read" : "Mark All as Read") { markAllRead() }
                         .disabled(!sections.flatMap(\.items).contains(where: \.unread))
                     if !selection.isEmpty { Button("Deselect All") { selection = [] } }
-                } label: { Image(systemName: "ellipsis.circle") }
+                } label: { Image(systemName: "ellipsis.circle").foregroundStyle(.secondary) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .help("Select all, or mark everything here as read")
-                if model.isSearching || model.isLoadingFolder || model.isCheckingMail { ProgressView().controlSize(.small) }
-                if let d = model.lastChecked {
-                    Text("Checked \(d.formatted(date: .omitted, time: .shortened))")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-                Button { Task { await model.checkMail() } } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.borderless)
-                    .help("Check for new mail (⌘R)")
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
+            .padding(.horizontal, 12).padding(.vertical, 7)
             // While search results are showing: what you searched for, and Save / Clear on their own row,
             // so they always have room (4.5.1).
             if model.searchResults != nil {
@@ -222,7 +250,7 @@ struct MailList: View {
                 ScreenerBanner()                      // (7.5) new senders waiting
             }
 
-            if sections.allSatisfy({ $0.items.isEmpty }) {
+            if sections.allSatisfy({ $0.items.isEmpty }) && snoozedItems.isEmpty {
                 if model.isLoadingFolder {
                     ProgressView("Loading folder…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if !classic && model.lastChecked == nil && model.isLoading && !model.accounts.isEmpty {
@@ -235,6 +263,29 @@ struct MailList: View {
             } else {
                 ScrollViewReader { proxy in
                 List(selection: $selection) {
+                    if !snoozedItems.isEmpty {
+                        Section("Snoozed (quiet return)") {
+                            ForEach(snoozedItems) { item in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: "moon.zzz")
+                                        .foregroundStyle(.indigo)
+                                        .padding(.top, 2)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.from).fontWeight(.medium).lineLimit(1)
+                                        Text(item.subject.isEmpty ? "(no subject)" : item.subject)
+                                            .font(.callout).lineLimit(1)
+                                        Text("Returns \(item.unsnoozeAt.formatted(date: .abbreviated, time: .shortened))")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Button("Unsnooze") { snooze.unsnoozeNow(item.id) }
+                                        .controlSize(.small)
+                                }
+                                .padding(.vertical, 3)
+                                .selectionDisabled()
+                            }
+                        }
+                    }
                     ForEach(sections) { s in
                         Section {
                             ForEach(s.items) { c in
@@ -317,7 +368,7 @@ struct MailList: View {
                 PilotEmpty(title: "Nothing set aside", symbol: "tray.full", message: "Press S on an email you need to deal with properly. It goes here, out of the way, until you're ready.",
                            tint: .orange, accent: "hand.raised")
             case .upcoming:
-                PilotEmpty(title: "No reminders coming up", symbol: "bell", message: "Press R on an email (or a number key for that many days) and it comes back to the Inbox when you need it.",
+                PilotEmpty(title: "Nothing snoozed", symbol: "moon.zzz", message: "Press R on an email (or a number key for that many days) to snooze it out of your Inbox until you're ready.",
                            tint: .indigo, accent: "clock")
             case .waiting:
                 PilotEmpty(title: "Not waiting on anyone", symbol: "hourglass", message: "When you send a reply, tick “Track reply”, or right-click a conversation → Waiting for a Reply. Pilot Mail nudges you if it goes quiet.",
@@ -370,19 +421,17 @@ struct ConversationRow: View {
         let meta = model.metas[c.id]
         let todos = self.todos ?? model.openTodos(for: c.id)
         HStack(alignment: .top, spacing: 8) {
-            // Account color strip, unread dot
-            VStack(spacing: 6) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(model.accountColor(c.latest.account))
-                    .frame(width: 4, height: 34)
-                Circle().fill(c.unread ? Color.accentColor : .clear).frame(width: 7, height: 7)
-            }
+            // Subtle unread indicator on the leading edge (no heavy vertical color bar).
+            Circle()
+                .fill(c.unread ? Color.accentColor : .clear)
+                .frame(width: 7, height: 7)
+                .padding(.top, 6)
             if showPictures {                    // (7.2) their photo or initials
                 SenderAvatar(name: c.latest.lastFromMe ? (c.participants.first ?? c.from) : c.from,
                              address: c.latest.fromAddress.isEmpty ? (c.latest.senderAddress ?? "") : c.latest.fromAddress).padding(.top, 2)
             }
             VStack(alignment: .leading, spacing: 2) {
-                HStack {
+                HStack(spacing: 5) {
                     Text(c.participants.prefix(3).joined(separator: ", "))
                         .fontWeight(c.unread ? .semibold : .regular)
                         .lineLimit(1)
@@ -391,6 +440,12 @@ struct ConversationRow: View {
                             .background(.quaternary, in: Capsule())
                     }
                     Spacer()
+                    if model.accounts.count > 1 {
+                        Circle()
+                            .fill(model.accountColor(c.latest.account))
+                            .frame(width: 6, height: 6)
+                            .help(c.latest.account)
+                    }
                     Text(shortDate(c.date)).font(.caption).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 4) {
@@ -398,12 +453,14 @@ struct ConversationRow: View {
                     Text(c.title).font(.callout).lineLimit(1)
                 }
                 Text(c.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                FlowChips(meta: meta, todoCount: todos.count, overdue: todos.contains(where: \.isOverdue))
-                CalmChips(conversation: c)
-                SpamChip(conversation: c)
+                HStack(spacing: 4) {
+                    FlowChips(meta: meta, todoCount: todos.count, overdue: todos.contains(where: \.isOverdue))
+                    CalmChips(conversation: c)
+                    SpamChip(conversation: c)
+                }
             }
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 4)
     }
 
     private func shortDate(_ d: Date) -> String {
@@ -411,7 +468,7 @@ struct ConversationRow: View {
     }
 }
 
-/// Small badges under a conversation: reminder, project, tags, to-dos.
+/// Small badges under a conversation: snooze, project, tags, to-dos.
 struct FlowChips: View {
     @Environment(AppModel.self) private var model
     let meta: ConversationMeta?
@@ -421,13 +478,16 @@ struct FlowChips: View {
     var body: some View {
         HStack(spacing: 4) {
             if let r = meta?.remindAt, r > Date() {
-                Chip(text: r.formatted(date: .abbreviated, time: .shortened), color: .purple, icon: "bell.fill")
+                Chip(text: r.formatted(date: .abbreviated, time: .shortened), color: .indigo, icon: "moon.zzz")
             }
             if let p = model.project(meta?.projectID) {
                 Chip(text: p.name, color: Color(hex: p.colorHex), icon: "folder.fill")
             }
-            ForEach(meta?.tagIDs ?? [], id: \.self) { id in
+            ForEach((meta?.tagIDs ?? []).prefix(2), id: \.self) { id in
                 if let t = model.tag(id) { Chip(text: t.name, color: Color(hex: t.colorHex), icon: "tag.fill") }
+            }
+            if (meta?.tagIDs.count ?? 0) > 2 {
+                Chip(text: "+\((meta?.tagIDs.count ?? 0) - 2)", color: .secondary, icon: "tag")
             }
             if todoCount > 0 {
                 Chip(text: "\(todoCount) to-do\(todoCount == 1 ? "" : "s")", color: overdue ? .red : .orange, icon: "checklist")
@@ -470,7 +530,7 @@ struct Chip: View {
             .font(.caption2)
             .lineLimit(1)
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(color.opacity(0.15), in: Capsule())
+            .background(color.opacity(0.10), in: Capsule())
             .foregroundStyle(color)
             .pilotDimWhenInactive()
     }
@@ -488,11 +548,12 @@ struct RowMenu: View {
         Button("Complete") { Task { for c in targets { await model.complete(c) } } }
         Button("Archive") { Task { for c in targets { await model.archive(c) } } }
         Button("Set Aside") { Task { for c in targets { await model.setAside(c) } } }
-        Menu("Remind") {
+        Menu("Snooze") {
             ForEach(QuickTimes.all, id: \.name) { qt in
                 Button(qt.name) { Task { for c in targets { await model.remind(c, at: qt.date) } } }
             }
-            Button("Pick a date…") { selection = Set(targets.map(\.id)); sheet = .remind }
+            Divider()
+            Button("Pick a date and time…") { selection = Set(targets.map(\.id)); sheet = .snooze }
         }
         Button("Move to Inbox") { Task { for c in targets { await model.moveToInbox(c) } } }
         if targets.allSatisfy(\.unread) {
