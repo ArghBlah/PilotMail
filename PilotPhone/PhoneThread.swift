@@ -284,19 +284,34 @@ struct PhoneMessageCard: View {
                 if !message.attachments.isEmpty { attachments }
                 // (2.0) Answer this email in particular.
                 HStack(spacing: 8) {
-                    Button { reply(.reply) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
-                    if PhoneDraft.canReplyAll(message, me: me) {
-                        Button { reply(.replyAll) } label: { Label("Reply All", systemImage: "arrowshape.turn.up.left.2") }
+                    Button { reply(.reply) } label: {
+                        Label("Reply", systemImage: "arrowshape.turn.up.left")
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
                     }
-                    Button { reply(.forward) } label: { Label("Forward", systemImage: "arrowshape.turn.up.right") }
+                    if PhoneDraft.canReplyAll(message, me: me) {
+                        Button { reply(.replyAll) } label: {
+                            Label("Reply All", systemImage: "arrowshape.turn.up.left.2")
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
+                        }
+                    }
+                    Button { reply(.forward) } label: {
+                        Label("Forward", systemImage: "arrowshape.turn.up.right")
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                    }
                 }
-                .font(.caption)
-                .buttonStyle(.bordered)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary)
+                .buttonStyle(.plain)
                 .labelStyle(.titleAndIcon)
+                .padding(.top, 2)
             }
         }
         .padding(12)
         .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.06)))
         .padding(.horizontal)
         .quickLookPreview($preview)
         .task(id: isOpen ? message.id : "") {
@@ -511,14 +526,24 @@ struct PhoneSnoozePicker: View {
                 Text("Snooze this conversation").font(.headline)
                 Text("It leaves your inbox and comes back at the time you choose.").font(.caption).foregroundStyle(.secondary)
                 DatePicker("", selection: $date, in: Date()...).datePickerStyle(.graphical).labelsHidden()
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150))], alignment: .leading) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150))], alignment: .leading, spacing: 8) {
                     ForEach(SnoozeOption.allCases) { opt in
                         if let d = opt.date() {
-                            Button(opt.label) { date = d; onSnooze(d); dismiss() }.controlSize(.small)
+                            Button {
+                                date = d; onSnooze(d); dismiss()
+                            } label: {
+                                Label(opt.label, systemImage: "moon.zzz")
+                                    .font(.caption.weight(.medium))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 10).padding(.vertical, 7)
+                                    .background(Color.indigo.opacity(0.10), in: Capsule())
+                                    .foregroundStyle(.indigo)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
-                HStack { Spacer(); Button("Cancel") { dismiss() }; Button("Snooze") { onSnooze(date); dismiss() }.buttonStyle(.borderedProminent) }
+                HStack { Spacer(); Button("Cancel") { dismiss() }; Button("Snooze") { onSnooze(date); dismiss() }.buttonStyle(.borderedProminent).tint(.indigo) }
             }
             .padding(20)
             .navigationTitle("Snooze")

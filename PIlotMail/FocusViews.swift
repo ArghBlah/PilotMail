@@ -11,17 +11,19 @@ struct FocusView: View {
         VStack(spacing: 0) {
             HStack {
                 PilotSegments(selection: $focus.mode, options: PilotFocus.FocusMode.allCases.map { ($0, $0.rawValue) })
-                .fixedSize()
+                    .fixedSize()
                 Spacer()
                 TimeContext()
                 Spacer()
-                Button { focus.close() } label: { Label("Leave focus", systemImage: "xmark.circle") }
-                    .keyboardShortcut(.cancelAction)
-                    .help("Leave focus mode (Esc)")
+                PilotQuietActionButton(title: "Leave focus", icon: "xmark.circle", tint: .secondary) {
+                    focus.close()
+                }
+                .keyboardShortcut(.cancelAction)
+                .help("Leave focus mode (Esc)")
             }
-            .padding(14)
+            .padding(.horizontal, 16).padding(.vertical, 12)
             if focus.mode == .todo {
-                EnergyBar(compact: true).padding(.horizontal, 14).padding(.bottom, 8)
+                EnergyBar(compact: true).padding(.horizontal, 16).padding(.bottom, 10)
                     .help("Tell focus mode how you feel and where you are, and it suggests to-dos that fit")
             }
             Divider()
@@ -36,14 +38,19 @@ struct FocusView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 Divider()
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 14) {
                     TimerPanel()
-                    Divider()
+                        .padding(14)
+                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.06)))
                     DoneTodayList(compact: true)
+                        .padding(14)
+                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.06)))
                     Spacer(minLength: 0)
                 }
-                .padding(16)
-                .frame(width: 290)
+                .padding(14)
+                .frame(width: 300)
             }
         }
         .themedBackground()
@@ -136,7 +143,8 @@ struct TodoFocusPane: View {
                         }
                         StepsEditor(todo: t, big: true)
                             .padding(14)
-                            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.06)))
                         if !t.notes.isEmpty {
                             Text(t.notes).foregroundStyle(.secondary).textSelection(.enabled)
                         }
@@ -154,7 +162,7 @@ struct TodoFocusPane: View {
                                 Button { focus.startFocus(todo: t) } label: {
                                     Label("Start \(focus.focusMinutes) min", systemImage: "play.fill").frame(minWidth: 120)
                                 }
-                                .buttonStyle(.borderedProminent)
+                                .pilotGlassButtons(prominent: true, classic: .borderedProminent)
                                 .controlSize(.large)
                                 .keyboardShortcut(.defaultAction)
                             }
@@ -165,6 +173,7 @@ struct TodoFocusPane: View {
                                 model.save()
                                 focus.currentTodoID = nil
                             } label: { Label("Done", systemImage: "checkmark").frame(minWidth: 80) }
+                                .pilotGlassButtons(classic: .bordered)
                                 .controlSize(.large)
                                 .keyboardShortcut(.return, modifiers: .command)
                             Button {
@@ -172,9 +181,11 @@ struct TodoFocusPane: View {
                                 focus.currentTodoID = nil
                                 focus.askResumeFor = t.focusSeconds > 0 || !t.resumeNote.isEmpty ? t.id : nil
                             } label: { Label("Not now", systemImage: "arrow.uturn.right").frame(minWidth: 80) }
+                                .pilotGlassButtons(classic: .bordered)
                                 .controlSize(.large)
                                 .help("Skip it for now. It comes back next time you open focus mode.")
                             Button { focus.askResumeFor = t.id } label: { Label("Where was I…", systemImage: "bookmark") }
+                                .pilotGlassButtons(classic: .bordered)
                                 .controlSize(.large)
                                 .help("Write down the next step, so it's easy to pick up again")
                         }
@@ -221,8 +232,10 @@ struct EmailFocusPane: View {
                     Text("Set Aside, then inbox emails with open to-dos, oldest first").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button { Task { await model.complete(c) } } label: { Label("Complete & next", systemImage: "checkmark") }
-                        .buttonStyle(.borderedProminent)
-                    Button { focus.skippedEmails.insert(c.id) } label: { Label("Not now", systemImage: "arrow.uturn.right") }
+                        .pilotGlassButtons(prominent: true, classic: .borderedProminent)
+                    PilotQuietActionButton(title: "Not now", icon: "arrow.uturn.right", tint: .secondary) {
+                        focus.skippedEmails.insert(c.id)
+                    }
                 }
                 .padding(12)
                 Divider()

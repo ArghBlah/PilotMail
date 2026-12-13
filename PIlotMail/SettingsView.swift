@@ -84,9 +84,15 @@ private struct SettingsDetail: View {
         let current = page.parts.contains(part) ? part : page.parts[0]
         VStack(spacing: 0) {
             if page.parts.count > 1 {
-                PilotSegments(selection: Binding(get: { current }, set: { part = $0 }),
-                              options: page.parts.map { ($0, $0) })
-                    .padding(.top, 14).padding(.bottom, 4)
+                HStack {
+                    Spacer()
+                    PilotSegments(selection: Binding(get: { current }, set: { part = $0 }),
+                                  options: page.parts.map { ($0, $0) })
+                    Spacer()
+                }
+                .padding(.vertical, 10)
+                .background(Color.primary.opacity(0.025))
+                Divider()
             }
             content(current)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -136,14 +142,17 @@ struct AccountsSettings: View {
             Section("Mail accounts") {
                 ForEach($model.accounts) { $a in
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
+                        HStack(spacing: 8) {
                             ColorMenu(hex: $a.colorHex)
                             Text(a.email).font(.headline)
                             Text(a.imap?.provider ?? "Google")
-                                .font(.caption2).padding(.horizontal, 6).padding(.vertical, 1)
-                                .background(.quaternary, in: Capsule())
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 7).padding(.vertical, 2)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
                             Spacer()
                             Button("Remove", role: .destructive) { model.removeAccount(a.email) }
+                                .controlSize(.small)
                         }
                         AccountDownloadRow(email: a.email)
                     }

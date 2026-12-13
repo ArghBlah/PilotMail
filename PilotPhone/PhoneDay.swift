@@ -20,6 +20,41 @@ struct PhoneTodayView: View {
                 if PhoneExpiryBannerState.shared.shouldShow { Section { PhoneRenewBanner() } }
                 if let p = sync.problem { Section { PhoneSyncProblem(text: p) } }
 
+                // Compact Today pulse strip matching macOS's TodayPulseRail.
+                if !todayEvents.isEmpty || !dueToday.isEmpty || !todos.needsNewDate.isEmpty {
+                    Section {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                if !todayEvents.isEmpty {
+                                    Label("\(todayEvents.count) event\(todayEvents.count == 1 ? "" : "s")", systemImage: "calendar")
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal, 10).padding(.vertical, 6)
+                                        .background(Color.blue.opacity(0.12), in: Capsule())
+                                        .foregroundStyle(.blue)
+                                }
+                                if !dueToday.isEmpty {
+                                    let doneCount = dueToday.filter(\.done).count
+                                    Label("\(doneCount)/\(dueToday.count) done", systemImage: doneCount == dueToday.count ? "checkmark.circle.fill" : "checklist")
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal, 10).padding(.vertical, 6)
+                                        .background((doneCount == dueToday.count ? Color.green : Color.accentColor).opacity(0.12), in: Capsule())
+                                        .foregroundStyle(doneCount == dueToday.count ? .green : Color.accentColor)
+                                }
+                                if !todos.needsNewDate.isEmpty {
+                                    Label("\(todos.needsNewDate.count) need date", systemImage: "calendar.badge.exclamationmark")
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal, 10).padding(.vertical, 6)
+                                        .background(Color.orange.opacity(0.12), in: Capsule())
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                        .listRowBackground(Color.clear)
+                    }
+                }
+
                 if !todos.needsNewDate.isEmpty {
                     Section {
                         ForEach(todos.needsNewDate) { t in
@@ -130,9 +165,9 @@ struct PhoneEventRow: View {
         let now = Date()
         let happening = !event.allDay && event.start <= now && event.end > now
         HStack(alignment: .top, spacing: 10) {
-            RoundedRectangle(cornerRadius: 2)
+            Capsule()
                 .fill(Color(hex: event.calendarColor))
-                .frame(width: 4)
+                .frame(width: 3)
             VStack(alignment: .leading, spacing: 2) {
                 Text(event.title).font(.body.weight(happening ? .semibold : .regular)).lineLimit(2)
                 Text(time + (happening ? " · now" : "")).font(.caption).foregroundStyle(happening ? Color.accentColor : Color.secondary)

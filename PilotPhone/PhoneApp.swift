@@ -530,10 +530,10 @@ struct PhoneThreadRow: View {
     let thread: MailThread
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 9) {
             Circle()
                 .fill(thread.unread ? Color.accentColor : Color.clear)
-                .frame(width: 9, height: 9)
+                .frame(width: 8, height: 8)
                 .padding(.top, 6)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -541,11 +541,15 @@ struct PhoneThreadRow: View {
                         .font(.body.weight(thread.unread ? .semibold : .regular))
                         .lineLimit(1)
                     if thread.messageCount > 1 {
-                        Text("\(thread.messageCount)").font(.caption).foregroundStyle(.secondary)
+                        Text("\(thread.messageCount)")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(Color.secondary.opacity(0.14), in: Capsule())
                     }
                     Spacer(minLength: 4)
                     if model.accounts.count > 1 {
-                        Circle().fill(model.color(thread.account)).frame(width: 7, height: 7)
+                        Circle().fill(model.color(thread.account)).frame(width: 6, height: 6)
                     }
                     Text(Self.when(thread.date)).font(.caption).foregroundStyle(.secondary)
                 }
@@ -553,7 +557,7 @@ struct PhoneThreadRow: View {
                     .font(.subheadline.weight(thread.unread ? .medium : .regular))
                     .lineLimit(1)
                 if !thread.snippet.isEmpty {
-                    Text(thread.snippet).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    Text(thread.snippet).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
                 }
                 PhoneSpamChip(thread: thread)
             }
@@ -640,9 +644,9 @@ struct PhoneNewButton: View {
             Image(systemName: systemImage)
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(.white)
-                .frame(width: 56, height: 56)
-                .background(Circle().fill(disabled ? Color.gray : Color.accentColor))
-                .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
+                .frame(width: 54, height: 54)
+                .background(Circle().fill(disabled ? AnyShapeStyle(Color.gray) : AnyShapeStyle(Color.accentColor.gradient)))
+                .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
         }
         .disabled(disabled)
         .padding(.trailing, 20)

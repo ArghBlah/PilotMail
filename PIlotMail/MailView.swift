@@ -297,7 +297,7 @@ struct MailList: View {
                         } header: {
                             if s.newsletterSender != nil { NewsletterHeader(section: s) }
                             else if s.screenerSender != nil { ScreenerHeader(section: s) }      // (7.5)
-                            else { Text(s.title) }
+                            else if sections.count > 1 || s.title.caseInsensitiveCompare(viewTitle) != .orderedSame { Text(s.title) }
                         }
                     }
                     if model.canLoadMore { LoadMoreRow() }

@@ -536,30 +536,26 @@ struct AttachmentDetailView: View {
                 Divider()
 
                 // Actions
-                HStack(spacing: 12) {
+                HStack(spacing: 8) {
                     Button { Task { await quickLook() } } label: {
                         Label("Quick Look", systemImage: "eye")
                     }
+                    .pilotGlassButtons(prominent: true, classic: .borderedProminent)
+                    .controlSize(.regular)
                     .keyboardShortcut(" ", modifiers: [])
 
-                    Button { saveAs() } label: {
-                        Label("Save As…", systemImage: "square.and.arrow.down")
+                    PilotQuietActionButton(title: "Save As…", icon: "square.and.arrow.down", tint: .accentColor) {
+                        saveAs()
                     }
-
-                    Button { copyToClipboard() } label: {
-                        Label("Copy", systemImage: "doc.on.doc")
+                    PilotQuietActionButton(title: "Copy", icon: "doc.on.doc", tint: .accentColor) {
+                        Task { await copyToClipboard() }
                     }
-
-                    Button { openConversation() } label: {
-                        Label("Open Conversation", systemImage: "message")
+                    PilotQuietActionButton(title: "Open Conversation", icon: "envelope", tint: .accentColor) {
+                        openConversation()
                     }
 
                     Spacer()
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-
-                Divider()
 
                 // Metadata
                 VStack(alignment: .leading, spacing: 8) {
@@ -567,40 +563,48 @@ struct AttachmentDetailView: View {
                         .font(.headline)
 
                     DetailRow(label: "MIME Type", value: item.mimeType)
-                    DetailRow(label: "Message ID", value: item.messageID)
-                    DetailRow(label: "Conversation", value: item.conversationID)
                     DetailRow(label: "Account", value: item.account)
-                    DetailRow(label: "Date", value: item.date.formatted(date: .complete, time: .complete))
+                    DetailRow(label: "Date", value: item.date.formatted(date: .complete, time: .shortened))
                     DetailRow(label: "Type", value: item.category.rawValue)
                     DetailRow(label: "Inline Image", value: item.isInline ? "Yes" : "No")
                     if let contentID = item.contentID {
                         DetailRow(label: "Content ID", value: contentID)
                     }
                 }
+                .padding(14)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.06)))
 
                 Spacer()
             }
             .padding(24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.regularMaterial)
+        .themedBackground()
         .quickLookPreview($previewURL)
     }
 
     private func quickLook() async {
-        // Implementation
+        previewURL = await AttachmentHub.shared.quickLook(item, model: model)
     }
 
     private func saveAs() {
-        // Implementation
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = item.filename
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { _ = await AttachmentHub.shared.save(item, to: url, model: model) }
+        }
     }
 
-    private func copyToClipboard() {
-        // Implementation
+    private func copyToClipboard() async {
+        guard let url = await AttachmentHub.shared.quickLook(item, model: model) else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([url as NSURL])
     }
 
     private func openConversation() {
-        // Implementation
+        AttachmentHub.shared.openConversation(for: item, model: model)
     }
 }
 
@@ -643,14 +647,11 @@ private struct FilterChip: View {
                         .background(isSelected ? Color.white.opacity(0.3) : Color.secondary.opacity(0.2), in: Capsule())
                 }
             }
-            .font(.subheadline)
+            .font(.caption.weight(.medium))
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(isSelected ? filter.color : Color.clear, in: Capsule())
+            .padding(.vertical, 5)
+            .background(isSelected ? filter.color : Color.primary.opacity(0.06), in: Capsule())
             .foregroundStyle(isSelected ? .white : .primary)
-            .overlay(
-                Capsule().stroke(isSelected ? filter.color : Color.clear, lineWidth: 1.5)
-            )
         }
         .buttonStyle(.plain)
     }
