@@ -116,35 +116,44 @@ struct WeeklyReviewView: View {
             HStack {
                 Label(steps[step].title, systemImage: steps[step].icon).font(.title2.bold())
                 Spacer()
-                Text("Step \(min(step + 1, steps.count)) of \(steps.count)").foregroundStyle(.secondary)
+                Text("Step \(min(step + 1, steps.count)) of \(steps.count)")
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .pilotRollingNumber(step)
             }
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 ForEach(0..<steps.count, id: \.self) { i in
-                    Capsule().fill(i <= step ? Color.accentColor : Color.secondary.opacity(0.25)).frame(height: 4)
+                    Capsule()
+                        .fill(i <= step ? Color.accentColor : Color.secondary.opacity(0.22))
+                        .frame(height: 4)
                 }
             }
+            .pilotAnimation(step)
         }
         .padding(20)
+        .daySkyBackground(strength: 0.45)
     }
 
     private var footer: some View {
         HStack {
             Button("Stop for Now") { dismiss() }
+                .pilotGlassButtons(classic: .bordered)
                 .keyboardShortcut(.cancelAction)
             Spacer()
             if step > 0 && step < steps.count - 1 {
-                Button("Back") { step -= 1 }
+                Button("Back") { withPilotAnimation { step -= 1 } }
+                    .pilotGlassButtons(classic: .bordered)
             }
             if step < steps.count - 1 {
                 Button(step == steps.count - 2 ? "Finish" : "Next") {
-                    step += 1
+                    withPilotAnimation { step += 1 }
                     if step == steps.count - 1 { WeeklyReview.shared.finished() }
                 }
-                .buttonStyle(.borderedProminent)
+                .pilotGlassButtons(prominent: true, classic: .borderedProminent)
                 .keyboardShortcut(.defaultAction)
             } else {
                 Button("Close") { dismiss() }
-                    .buttonStyle(.borderedProminent)
+                    .pilotGlassButtons(prominent: true, classic: .borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
         }
@@ -444,6 +453,7 @@ struct WeeklyReviewSettings: View {
                         let c = Calendar.current.dateComponents([.hour, .minute], from: d)
                         review.minute = (c.hour ?? 16) * 60 + (c.minute ?? 0)
                     }), displayedComponents: .hourAndMinute)
+                    .datePickerStyle(.stepperField)
                     .disabled(!review.reminderOn)
             }
         }

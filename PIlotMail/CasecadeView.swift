@@ -170,6 +170,14 @@ struct CascadeView: View {
                        compact: ev.allDay && allDayStyle == .compact, colorStyle: colorStyle)
                 .onTapGesture { editing = ev }
                 .contextMenu {
+                    if let conf = ConferenceDetector.detect(event: ev).first {
+                        Button {
+                            NSWorkspace.shared.open(conf.joinURL)
+                        } label: {
+                            Label("Join \(conf.platform.rawValue)", systemImage: conf.platform.icon)
+                        }
+                        Divider()
+                    }
                     Button("Edit…") { editing = ev }
                     Button("Add a to-do for this") {
                         var d = TodoDraft(title: "Prepare for \(ev.title)")
@@ -562,7 +570,7 @@ struct CascadeRow: View {
                     RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 4)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack {
+                    HStack(spacing: 6) {
                         Text(event.title).font(compact ? .callout : .body.weight(.medium)).lineLimit(1)
                             .strikethrough(done)
                         if event.allDay { Text("all day").font(.caption2).foregroundStyle(.secondary) }
@@ -570,6 +578,17 @@ struct CascadeRow: View {
                             Image(systemName: "apple.logo").font(.caption2).foregroundStyle(.secondary).help("Apple Calendar")
                         }
                         Spacer()
+                        if !done && !finished, let conf = ConferenceDetector.detect(event: event).first {
+                            Button {
+                                NSWorkspace.shared.open(conf.joinURL)
+                            } label: {
+                                Label("Join", systemImage: "video.fill")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .pilotGlassButtons(prominent: happening, classic: happening ? .borderedProminent : .bordered)
+                            .controlSize(.mini)
+                            .help("Join \(conf.platform.rawValue)")
+                        }
                         Text(done ? "done" : relative).font(.caption).foregroundStyle(happening ? .red : .secondary)
                     }
                     if !compact {

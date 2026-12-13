@@ -72,29 +72,30 @@ final class SignInCodes {
 
     // MARK: Finding the code
 
-    private static let codeWord = try! NSRegularExpression(
+    private static let codeWord = try? NSRegularExpression(
         pattern: "\\b(code|codes|passcode|pass code|otp|pin|código|codice|kode)\\b", options: .caseInsensitive)
 
     /// A number of 4–8 digits (or 123-456 / 123 456), not part of a price, date, time, phone number or decimal.
-    private static let number = try! NSRegularExpression(
+    private static let number = try? NSRegularExpression(
         pattern: "(?<![\\d$€£¥#/:.,+-])(?:G-)?(\\d{3}[- ]\\d{3}|\\d{4,8})(?![\\d%]|[-/:.,]\\d)")
 
     /// Codes with letters, right after the code word ("code: X7K2PQ"). Needs a digit and a capital letter.
-    private static let mixed = try! NSRegularExpression(
+    private static let mixed = try? NSRegularExpression(
         pattern: "\\b(?i:code|passcode)\\b(?:\\s+(?i:is))?[^A-Za-z0-9]{1,12}((?=[A-Z0-9]*\\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{5,8})\\b",
         options: [])
 
     static func mentionsCode(_ text: String) -> Bool {
-        codeWord.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+        codeWord?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
     /// The code in a message, or nil.
     static func find(in text: String) -> String? {
+        guard let codeWord, let number else { return nil }
         let ns = text as NSString
         let all = NSRange(location: 0, length: ns.length)
         let words = codeWord.matches(in: text, range: all).map(\.range)
         guard !words.isEmpty else { return nil }
-        if let m = mixed.firstMatch(in: text, range: all) { return ns.substring(with: m.range(at: 1)) }
+        if let m = mixed?.firstMatch(in: text, range: all) { return ns.substring(with: m.range(at: 1)) }
 
         var best: (code: String, distance: Int)?
         for m in number.matches(in: text, range: all) {

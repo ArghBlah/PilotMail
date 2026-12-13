@@ -704,7 +704,7 @@ struct ComposeView: View {
             HStack {
                 Spacer()
                 Button("Schedule") { showLater = false; Task { await send(at: laterDate) } }
-                    .buttonStyle(.borderedProminent)
+                    .pilotGlassButtons(prominent: true, classic: .borderedProminent)
             }
             Label("Your Mac needs to be on and Pilot Mail running at that time. If it isn't, the message goes out the next time Pilot Mail opens.",
                   systemImage: "exclamationmark.triangle")
@@ -854,7 +854,11 @@ struct ComposeView: View {
                                          sendAt: at ?? Date().addingTimeInterval(TimeInterval(delay)),
                                          subject: draft.subject, to: draft.to, draft: draft, attachments: attachments,
                                          archiveThread: archiveKey)
-            let item = try! AnyScheduledSend(scheduled)
+            guard let item = try? AnyScheduledSend(scheduled) else {
+                sending = false
+                model.errorMessage = "Couldn't queue this message for sending."
+                return
+            }
             outgoing.queue(item, showUndo: at == nil)
             // The outbox holds it now (Undo brings the window back, and the draft with it).
             finished = true

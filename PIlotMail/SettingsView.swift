@@ -136,9 +136,33 @@ private struct SettingsDetail: View {
 struct AccountsSettings: View {
     @Environment(AppModel.self) private var model
     @State private var showAddIMAP = false
+    @State private var keychainError: String? = Keychain.lastError
     var body: some View {
         @Bindable var model = model
         Form {
+            if let keychainError {
+                Section {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "key.slash.fill")
+                            .foregroundStyle(.orange)
+                            .padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Keychain issue")
+                                .font(.callout.weight(.semibold))
+                            Text(keychainError)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Dismiss") {
+                            Keychain.clearError()
+                            self.keychainError = nil
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
             Section("Mail accounts") {
                 ForEach($model.accounts) { $a in
                     VStack(alignment: .leading, spacing: 8) {

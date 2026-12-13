@@ -1,9 +1,20 @@
 import Foundation
 import Security
 
-/// Stores each account's refresh token in the macOS Keychain.
+/// Stores each account's refresh token in the macOS/iOS Keychain.
 enum Keychain {
     private static let service = "PilotMail.google"
+    private static let errorLock = NSLock()
+    nonisolated(unsafe) private static var _lastError: String?
+
+    /// Most recent Keychain error message, if any (surfaced in Settings → Accounts).
+    static var lastError: String? {
+        errorLock.withLock { _lastError }
+    }
+
+    static func clearError() {
+        errorLock.withLock { _lastError = nil }
+    }
 
     /// Returns false if the Keychain wouldn't take it (rare: a locked or damaged Keychain). (8.3)
     @discardableResult
@@ -21,7 +32,13 @@ enum Keychain {
         // background. (Not "this device only", so Migration Assistant still brings it to a new Mac.)
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         let status = SecItemAdd(add as CFDictionary, nil)
-        return status == errSecSuccess
+        if status == errSecSuccess {
+            errorLock.withLock { _lastError = nil }
+            return true
+        }
+        let reason = (SecCopyErrorMessageString(status, nil) as String?) ?? "OSStatus \(status)"
+        errorLock.withLock { _lastError = "Couldn't save credentials for \(account) in Keychain (\(reason))." }
+        return false
     }
 
     static func load(_ account: String) -> String? {

@@ -165,9 +165,11 @@ struct DayBriefCard: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(12)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background((kind == .morning ? Color.orange : Color.indigo).opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+        .background((kind == .morning ? Color.orange : Color.indigo).opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder((kind == .morning ? Color.orange : Color.indigo).opacity(0.20)))
+        .shadow(color: .black.opacity(0.04), radius: 6, y: 2)
         .task { await make(fresh: false) }
     }
 

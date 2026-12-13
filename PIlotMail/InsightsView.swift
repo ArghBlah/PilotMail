@@ -120,7 +120,10 @@ struct InsightsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
-                    Text("Insights").font(.title.bold())
+                    HStack(spacing: 8) {
+                        Text("Insights").font(.title.bold())
+                        DayPhaseIcon()
+                    }
                     Spacer()
                     PilotSegments(selection: $period, options: Period.allCases.map { ($0, $0.label) }).fixedSize()
                 }
@@ -128,6 +131,7 @@ struct InsightsView: View {
             }
             .padding(20)
         }
+        .themedBackground()
         .task { await loadMailStats() }
     }
 
@@ -316,24 +320,29 @@ struct InsightsView: View {
     }
 
     private func tile(_ value: String, _ label: String, _ icon: String, _ color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             Image(systemName: icon).foregroundStyle(color)
-            Text(value).font(.title2.bold()).monospacedDigit()
+            Text(value).font(.system(.title2, design: .rounded, weight: .bold)).monospacedDigit()
+                .pilotRollingNumber(value)
             Text(label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+        .padding(12)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(color.opacity(0.16)))
+        .shadow(color: .black.opacity(0.04), radius: 5, y: 2)
     }
 
     private func card<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.headline)
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Color.secondary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.85), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.07)))
+        .shadow(color: .black.opacity(0.04), radius: 6, y: 2)
     }
 
     private func breakdownList(_ rows: [Breakdown]) -> some View {

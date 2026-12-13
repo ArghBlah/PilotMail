@@ -268,6 +268,8 @@ enum RawMIME {
         return out
     }
 
+    private static let encodedWordRegex = try? NSRegularExpression(pattern: "=\\?([^?]+)\\?([bBqQ])\\?([^?]*)\\?=")
+
     /// Undoes header encodings: raw UTF-8 bytes, and =?UTF-8?B?...?= / =?iso-8859-1?Q?...?= words.
     static func decodeHeaderValue(_ raw: String) -> String {
         // Header bytes arrive as Latin-1 characters; many senders actually put UTF-8 there.
@@ -276,7 +278,7 @@ enum RawMIME {
         guard s.contains("=?") else { return s }
         // Spaces between two encoded words don't count.
         s = s.replacingOccurrences(of: "\\?=\\s+=\\?", with: "?==?", options: .regularExpression)
-        let regex = try! NSRegularExpression(pattern: "=\\?([^?]+)\\?([bBqQ])\\?([^?]*)\\?=")
+        guard let regex = Self.encodedWordRegex else { return s }
         var result = ""
         var last = s.startIndex
         for m in regex.matches(in: s, range: NSRange(s.startIndex..., in: s)) {

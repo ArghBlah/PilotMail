@@ -306,8 +306,8 @@ struct AttachmentHubView: View {
                             .buttonStyle(.plain)
                     }
                 }
-                .padding(10)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .pilotFloating(in: Capsule())
                 .padding([.horizontal, .top])
 
                 // Filter chips
@@ -390,10 +390,11 @@ struct AttachmentHubView: View {
                let item = hub.filteredAttachments.first(where: { $0.id == selectedId }) {
                 AttachmentDetailView(item: item)
             } else {
-                ContentUnavailableView(
-                    "Select an Attachment",
-                    systemImage: "paperclip",
-                    description: Text("Choose an attachment from the list to preview it.")
+                PilotEmpty(
+                    title: "Select an Attachment",
+                    symbol: "paperclip",
+                    message: "Choose an attachment from the list to preview, save, copy, or jump back to its conversation.",
+                    tint: .accentColor
                 )
             }
         }

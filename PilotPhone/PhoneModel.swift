@@ -131,6 +131,10 @@ final class PhoneModel {
         // Start outbox and snooze managers
         PhoneOutgoing.shared.start(model: self)
         PhoneSnooze.shared.start(model: self)
+        // Kick off a silent background refresh right after restoring the launch snapshot so fresh mail arrives sooner.
+        if !accounts.isEmpty {
+            Task { [weak self] in await self?.refresh() }
+        }
     }
 
     // MARK: Accounts

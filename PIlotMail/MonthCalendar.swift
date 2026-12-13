@@ -110,33 +110,50 @@ struct MonthCalendarView: View {
 
     /// Everything on the chosen day, under the grid.
     private func dayDetail(_ day: Date, items: [MonthItem]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(day.formatted(.dateTime.weekday(.wide).month(.wide).day())).font(.headline)
                 Spacer()
-                Button { creatingOn = day } label: { Label("New event", systemImage: "plus") }.controlSize(.small)
+                Button { creatingOn = day } label: { Label("New event", systemImage: "plus") }
+                    .pilotGlassButtons(prominent: true, classic: .borderedProminent)
+                    .controlSize(.small)
                 Button { selected = nil } label: { Image(systemName: "xmark") }.buttonStyle(.borderless)
             }
             if items.isEmpty {
                 Text("Nothing on this day.").font(.callout).foregroundStyle(.secondary)
             }
             ForEach(items) { item in
-                Button { open(item) } label: {
-                    HStack(spacing: 8) {
-                        RoundedRectangle(cornerRadius: 2).fill(item.color).frame(width: 4, height: 18)
-                        Text(item.timeText).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
-                        if item.isTodo { Image(systemName: "flag.fill").font(.caption).foregroundStyle(.orange) }
-                        if item.repeats { Image(systemName: "repeat").font(.caption2).foregroundStyle(.secondary) }
-                        Text(item.title).lineLimit(1).strikethrough(item.done)
-                        Spacer()
+                HStack(spacing: 8) {
+                    Button { open(item) } label: {
+                        HStack(spacing: 8) {
+                            RoundedRectangle(cornerRadius: 2).fill(item.color).frame(width: 4, height: 18)
+                            Text(item.timeText).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
+                            if item.isTodo { Image(systemName: "flag.fill").font(.caption).foregroundStyle(.orange) }
+                            if item.repeats { Image(systemName: "repeat").font(.caption2).foregroundStyle(.secondary) }
+                            Text(item.title).lineLimit(1).strikethrough(item.done)
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    if let ev = item.event, !item.done, let conf = ConferenceDetector.detect(event: ev).first {
+                        Button {
+                            NSWorkspace.shared.open(conf.joinURL)
+                        } label: {
+                            Label("Join", systemImage: "video.fill")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .pilotGlassButtons(classic: .bordered)
+                        .controlSize(.mini)
+                        .help("Join \(conf.platform.rawValue)")
+                    }
                 }
-                .buttonStyle(.plain)
             }
         }
-        .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.08)))
+        .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
     }
 
     // MARK: The three small months

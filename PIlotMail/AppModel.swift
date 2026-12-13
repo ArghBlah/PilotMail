@@ -202,13 +202,13 @@ final class AppModel {
                 Task { await TravelPlanner.shared.update(self) }   // (6.2) when to leave
                 if woke || self.tick % 10 == 0 { await self.refresh(quiet: true) }
                 else if self.tick % 2 == 0 { await self.checkMail(quiet: true) }
-                else if !PowerState.lowPower { await self.quickGmailCheck() }      // (6.1) the odd minutes; (8.5) not in Low Power Mode
+                else if !PowerState.shouldThrottle { await self.quickGmailCheck() }      // (6.1) the odd minutes; throttled in Low Power Mode or <20% battery
             }
         }
         // (6.1) And at the half-minutes: Gmail every 30 seconds in all.
         fastTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            // (8.5) Only on the charger: on battery Gmail is checked once a minute, in Low Power Mode every 2.
-            Task { @MainActor [weak self] in if !PowerState.onBattery && !PowerState.lowPower { await self?.quickGmailCheck() } }
+            // (8.5) Only on the charger: on battery Gmail is checked once a minute, in Low Power Mode or <20% battery every 2.
+            Task { @MainActor [weak self] in if !PowerState.onBattery && !PowerState.shouldThrottle { await self?.quickGmailCheck() } }
         }
         fastTimer?.fireDate = Date().addingTimeInterval(30)
         // (8.5) A few seconds of give, so macOS can wake the Mac once for several apps instead of once each.
@@ -247,7 +247,11 @@ final class AppModel {
             let tokens = try await GoogleAuth.shared.signIn()
             let temp = GoogleClient(email: "", accessToken: tokens.access_token, expiresIn: tokens.expires_in)
             let email = try await GmailAPI(client: temp).profile().emailAddress
-            if !Keychain.save(tokens.refresh_token!, for: email) { ProblemLog.shared.note("Keychain", "Couldn't save the Google sign-in for \(email). You may have to sign in again next time.") }      // (8.3)
+            if let refreshToken = tokens.refresh_token {
+                if !Keychain.save(refreshToken, for: email) { ProblemLog.shared.note("Keychain", "Couldn't save the Google sign-in for \(email). You may have to sign in again next time.") }      // (8.3)
+            } else {
+                ProblemLog.shared.note("Keychain", "Google didn't return a refresh token for \(email). You may have to sign in again next time.")
+            }
             clients[email] = GoogleClient(email: email, accessToken: tokens.access_token, expiresIn: tokens.expires_in)
             if !accounts.contains(where: { $0.email == email }) {
                 let color = pilotPalette[accounts.count % pilotPalette.count]
@@ -349,7 +353,7 @@ final class AppModel {
             accounts.append(Account(email: email, colorHex: color, includeInUnified: true, imap: settings))
             isNew = true
         }
-        connect(account(email)!)
+        if let acc = account(email) { connect(acc) }
         Task { await refresh() }
         return isNew ? email : nil
     }

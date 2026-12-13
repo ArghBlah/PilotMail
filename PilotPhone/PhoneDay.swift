@@ -164,7 +164,8 @@ struct PhoneEventRow: View {
     var body: some View {
         let now = Date()
         let happening = !event.allDay && event.start <= now && event.end > now
-        HStack(alignment: .top, spacing: 10) {
+        let finished = !event.allDay && event.end < now
+        HStack(alignment: .center, spacing: 10) {
             Capsule()
                 .fill(Color(hex: event.calendarColor))
                 .frame(width: 3)
@@ -175,15 +176,26 @@ struct PhoneEventRow: View {
                     Text(event.location).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            Spacer(minLength: 0)
-            if let link = event.htmlLink, let url = URL(string: link) {
+            Spacer(minLength: 4)
+            if !finished, let conf = ConferenceDetector.detect(event: event).first {
+                Link(destination: conf.joinURL) {
+                    Label("Join", systemImage: "video.fill")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(happening ? Color.accentColor : Color.accentColor.opacity(0.14), in: Capsule())
+                        .foregroundStyle(happening ? Color.white : Color.accentColor)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Join \(conf.platform.rawValue)")
+            } else if let link = event.htmlLink, let url = URL(string: link) {
                 Link(destination: url) { Image(systemName: "arrow.up.right.square") }
                     .buttonStyle(.borderless)
                     .foregroundStyle(.secondary)
                     .accessibilityLabel("Open in Google Calendar")
             }
         }
-        .opacity(!event.allDay && event.end < now ? 0.5 : 1)
+        .opacity(finished ? 0.5 : 1)
         .accessibilityElement(children: .combine)
     }
 

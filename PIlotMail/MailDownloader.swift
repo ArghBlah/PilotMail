@@ -101,24 +101,40 @@ final class MailDownloader {
         }
         progress[email]?.listing = false
 
-        // 2. Save the ones we don't have yet (gently, to stay under the server's limits).
-        for id in ids {
-            if Task.isCancelled { return }
+        // 2. Save the ones we don't have yet (up to 3 concurrent fetches for faster offline caching while staying gentle).
+        let pending = ids.filter { id in
             let key = "\(email)|\(id)"
             if MessageCache.exists(key) {
                 progress[email]?.skipped += 1
-                continue
+                return false
             }
-            do {
-                let msgs = try await service.messages(threadID: id)
-                MessageCache.save(key, msgs)
-                progress[email]?.saved += 1
-            } catch {
-                // One bad conversation shouldn't stop the rest; count it, slow down a little and carry on.
-                progress[email]?.failed += 1
-                try? await Task.sleep(for: .seconds(2), tolerance: .seconds(0.5))
+            return true
+        }
+        let maxConcurrent = 3
+        await withTaskGroup(of: (id: String, msgs: [MailMessage]?).self) { group in
+            var index = 0
+            func enqueueNext() {
+                guard index < pending.count, !Task.isCancelled else { return }
+                let id = pending[index]
+                index += 1
+                group.addTask {
+                    let msgs = try? await service.messages(threadID: id)
+                    return (id, msgs)
+                }
             }
-            try? await Task.sleep(for: .milliseconds(120), tolerance: .milliseconds(50))
+            for _ in 0..<min(maxConcurrent, pending.count) { enqueueNext() }
+            for await result in group {
+                if Task.isCancelled { group.cancelAll(); return }
+                if let msgs = result.msgs {
+                    MessageCache.save("\(email)|\(result.id)", msgs)
+                    progress[email]?.saved += 1
+                } else {
+                    progress[email]?.failed += 1
+                    try? await Task.sleep(for: .seconds(1), tolerance: .seconds(0.3))
+                }
+                try? await Task.sleep(for: .milliseconds(60), tolerance: .milliseconds(25))
+                enqueueNext()
+            }
         }
         progress[email]?.finished = true
     }

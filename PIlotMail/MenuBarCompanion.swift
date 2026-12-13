@@ -100,11 +100,12 @@ struct CompanionView: View {
             // Now / next
             TimelineView(.periodic(from: .now, by: 30)) { ctx in
                 if let cur = model.currentEvent {
-                    row("calendar", .orange, "Now: \(cur.title)", "until \(cur.end.formatted(date: .omitted, time: .shortened))")
+                    eventRow(cur, color: .orange, title: "Now: \(cur.title)", detail: "until \(cur.end.formatted(date: .omitted, time: .shortened))", prominentJoin: true)
                 } else if let next = model.nextEvent, Calendar.current.isDateInToday(next.start) {
                     let mins = Int(next.start.timeIntervalSince(ctx.date) / 60)
-                    row("calendar", mins <= 15 ? .orange : .secondary, next.title,
-                        mins < 60 ? "in \(mins) min" : "at \(next.start.formatted(date: .omitted, time: .shortened))")
+                    eventRow(next, color: mins <= 15 ? .orange : .secondary, title: next.title,
+                             detail: mins < 60 ? "in \(mins) min" : "at \(next.start.formatted(date: .omitted, time: .shortened))",
+                             prominentJoin: mins <= 15)
                 } else {
                     row("calendar", .secondary, "Nothing else on your calendar today", "")
                 }
@@ -228,6 +229,27 @@ struct CompanionView: View {
             Image(systemName: icon).foregroundStyle(color)
             Text(title).lineLimit(1)
             Spacer()
+            Text(detail).foregroundStyle(color == .secondary ? .secondary : color)
+        }
+        .font(.callout)
+    }
+
+    private func eventRow(_ event: CalEvent, color: Color, title: String, detail: String, prominentJoin: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "calendar").foregroundStyle(color)
+            Text(title).lineLimit(1)
+            Spacer()
+            if let conf = ConferenceDetector.detect(event: event).first {
+                Button {
+                    NSWorkspace.shared.open(conf.joinURL)
+                } label: {
+                    Label("Join", systemImage: "video.fill")
+                        .font(.caption.weight(.semibold))
+                }
+                .pilotGlassButtons(prominent: prominentJoin, classic: prominentJoin ? .borderedProminent : .bordered)
+                .controlSize(.mini)
+                .help("Join \(conf.platform.rawValue)")
+            }
             Text(detail).foregroundStyle(color == .secondary ? .secondary : color)
         }
         .font(.callout)

@@ -156,8 +156,9 @@ struct QuickCaptureView: View {
                 .lineLimit(1...3)
                 .focused($focused)
                 .onSubmit(save)
-                .padding(10)
-                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+                .padding(11)
+                .background(Color(nsColor: .controlBackgroundColor).opacity(0.75), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.09)))
 
             if let copied = copiedText, !copied.isEmpty {
                 if usingCopied {
@@ -202,7 +203,7 @@ struct QuickCaptureView: View {
                 if customOpen {
                     DatePicker("", selection: $customDate)
                         .labelsHidden()
-                        .datePickerStyle(.field)
+                        .datePickerStyle(.stepperField)
                         .onChange(of: customDate) { due = customDate }
                         .onAppear { due = customDate }
                 }
@@ -213,8 +214,9 @@ struct QuickCaptureView: View {
                 Text("Return to save · Esc to close").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Cancel", action: close)
+                    .pilotGlassButtons(classic: .bordered)
                 Button("Add to-do", action: save)
-                    .buttonStyle(.borderedProminent)
+                    .pilotGlassButtons(prominent: true, classic: .borderedProminent)
                     .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || writing)
             }
         }

@@ -65,11 +65,24 @@ struct SavedDraft: Codable, Identifiable {
     }
 }
 
+/// A draft edited both on this Mac (unsynced or open) and on the server from another device.
+struct DraftConflict: Identifiable {
+    let id: UUID
+    let draftID: UUID
+    let title: String
+    let account: String
+    let remote: RemoteDraft
+    let remoteContent: RemoteDraftContent
+    let remoteAttachments: [MIME.OutgoingAttachment]
+    let detectedAt: Date
+}
+
 @MainActor @Observable
 final class DraftStore {
     static let shared = DraftStore()
 
     private(set) var drafts: [SavedDraft] = []           // newest first
+    private(set) var conflicts: [DraftConflict] = []
     /// Drafts whose window is open right now (so clicking one brings that window forward instead of opening a second).
     @ObservationIgnored private var openWindows: [UUID: () -> Void] = [:]
 
@@ -260,7 +273,32 @@ final class DraftStore {
                     }
                     continue
                 }
-                guard isQuiet(d) else { continue }
+                if !isQuiet(d) {
+                    if let r = remote[gid], !r.version.isEmpty, r.version != d.remoteVersion,
+                       !conflicts.contains(where: { $0.draftID == d.id && $0.remote.version == r.version }),
+                       let c = try? await svc.fetchDraft(r.id),
+                       let atts = await attachments(of: c.message, from: svc) {
+                        let remoteDraft = Self.compose(c, account: account, into: d.draft)
+                        let differs = remoteDraft.subject != d.draft.subject
+                            || remoteDraft.body != d.draft.body
+                            || remoteDraft.to != d.draft.to
+                            || remoteDraft.cc != d.draft.cc
+                        if differs {
+                            conflicts.removeAll { $0.draftID == d.id }
+                            conflicts.append(DraftConflict(
+                                id: UUID(),
+                                draftID: d.id,
+                                title: d.title,
+                                account: account,
+                                remote: r,
+                                remoteContent: c,
+                                remoteAttachments: atts,
+                                detectedAt: Date()
+                            ))
+                        }
+                    }
+                    continue
+                }
                 if let r = remote[gid] {
                     if !r.version.isEmpty, r.version != d.remoteVersion { await adopt(r, into: d.id, from: svc, account: account) }
                 } else if list.complete, !gone.contains("\(account)|\(gid)") {
@@ -341,9 +379,42 @@ final class DraftStore {
 
     /// Removes a draft from this Mac only (it was sent or deleted elsewhere).
     private func forget(_ id: UUID) {
+        conflicts.removeAll { $0.draftID == id }
         drafts.removeAll { $0.id == id }
         let url = Self.folder.appendingPathComponent("\(id.uuidString).json")
         Self.io.async { try? FileManager.default.removeItem(at: url) }
+    }
+
+    func conflict(for draftID: UUID) -> DraftConflict? {
+        conflicts.first { $0.draftID == draftID }
+    }
+
+    /// Resolves a sync conflict by keeping the version on this Mac and pushing it to the server.
+    func keepLocal(_ conflict: DraftConflict) {
+        conflicts.removeAll { $0.id == conflict.id }
+        if Self.gmailOn, contains(conflict.draftID) {
+            scheduleGmailSync(conflict.draftID)
+        }
+    }
+
+    /// Resolves a sync conflict by adopting the version from the server.
+    func keepServer(_ conflict: DraftConflict) {
+        conflicts.removeAll { $0.id == conflict.id }
+        guard let i = drafts.firstIndex(where: { $0.id == conflict.draftID }) else { return }
+        pendingSync[conflict.draftID]?.cancel()
+        pendingSync[conflict.draftID] = nil
+        let when = max(drafts[i].savedAt, min(conflict.remoteContent.message.date, Date()))
+        let adopted = SavedDraft(
+            draft: Self.compose(conflict.remoteContent, account: conflict.account, into: drafts[i].draft),
+            attachments: conflict.remoteAttachments,
+            savedAt: when,
+            gmailID: conflict.remote.id,
+            gmailAccount: conflict.account,
+            remoteVersion: conflict.remote.version,
+            syncedAt: when
+        )
+        drafts.remove(at: i)
+        insert(adopted)
     }
 
     // MARK: Saving
@@ -378,6 +449,7 @@ final class DraftStore {
 
     /// After sending, or when you discard it.
     func remove(_ id: UUID) {
+        conflicts.removeAll { $0.draftID == id }
         if let item = drafts.first(where: { $0.id == id }) { deleteGmailCopy(of: item) }
         drafts.removeAll { $0.id == id }
         let url = Self.folder.appendingPathComponent("\(id.uuidString).json")
@@ -405,20 +477,49 @@ struct DraftRows: View {
 
     var body: some View {
         ForEach(store.drafts) { d in
-            Button { store.reopen(d, openWindow: openWindow) } label: {
-                VStack(alignment: .leading, spacing: 1) {
-                    Label(d.title, systemImage: "pencil.and.list.clipboard").lineLimit(1)
-                    Text(d.detail)
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        .padding(.leading, 26)
+            VStack(alignment: .leading, spacing: 4) {
+                Button { store.reopen(d, openWindow: openWindow) } label: {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Label(d.title, systemImage: "pencil.and.list.clipboard").lineLimit(1)
+                        Text(d.detail)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            .padding(.leading, 26)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .help("Carry on writing")
+
+                if let conflict = store.conflict(for: d.id) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                            Text("Edited on another device")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.orange)
+                        }
+                        HStack(spacing: 6) {
+                            Button("Keep Mac") { store.keepLocal(conflict) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            Button("Keep Server") { store.keepServer(conflict) }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.orange)
+                                .controlSize(.mini)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .padding(.leading, 22)
+                }
             }
-            .buttonStyle(.plain)
             .padding(.vertical, 2).padding(.horizontal, 6)
             .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
-            .help("Carry on writing")
             .contextMenu {
                 Button("Open") { store.reopen(d, openWindow: openWindow) }
                 Button("Delete Draft…", role: .destructive) { confirmDelete = d }

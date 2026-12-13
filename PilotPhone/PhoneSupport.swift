@@ -20,7 +20,10 @@ final class SummaryCache: @unchecked Sendable {
     func put(_ t: MailThread) {
         guard !t.historyID.isEmpty else { return }
         lock.withLock {
-            if items.count > 2000 { items.removeAll(keepingCapacity: true) }    // simply start over; it refills quickly
+            // Drop the oldest quarter when full (matching macOS LaunchCache) instead of wiping the whole cache.
+            if items.count > 2000 {
+                for old in items.values.sorted(by: { $0.date < $1.date }).prefix(500) { items[old.id] = nil }
+            }
             items[t.id] = t
         }
     }
