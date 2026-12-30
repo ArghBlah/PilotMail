@@ -4,6 +4,17 @@
 <dict>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Pilot Mail shows and edits your Apple calendars alongside your Google calendars in Today and Calendar.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.eriksebellinross.pilotphone.url</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>pilotmail</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>

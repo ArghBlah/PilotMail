@@ -34,6 +34,7 @@ struct ContentView: View {
     @AppStorage("showSearchTips") private var showSearchTips = true
     @AppStorage(PilotLook.key) private var classic = false
     @State private var commandBar = false
+    @State private var showAvailability = false
     @State private var toolbarOverlap: CGFloat = 0
 
     /// The search tips card shows while the search box is active, until you press Return or Hide.
@@ -69,36 +70,35 @@ struct ContentView: View {
         }
         .onChange(of: columns) { if columns == .all { sidebarAutoHidden = false } }
         // A customizable toolbar (4.4): right-click it → Customize Toolbar… to add, remove or reorder buttons.
-        // When the window is too narrow, macOS tucks the buttons that don't fit into a » menu at the end.
-        // Keyboard shortcuts live in the hidden buttons below, so they work even for buttons you remove.
-        .toolbar(id: "pilotMain") {
-            // (4.8.4) Every item stays in the toolbar all the time: items that came and went upset macOS's
-            // saved toolbar layout ("autosavesConfiguration … after initial items were loaded").
-            // Only shows while something's happening, so it can't be removed by accident.
-            ToolbarItem(id: "timer") { TimerPill() }
-                .customizationBehavior(.disabled)
-            ToolbarItem(id: "outbox") { OutboxButton() }
-                .customizationBehavior(.disabled)
+        // Every ToolbarItem(id:) MUST always return a concrete, non-empty labeled Button (never EmptyView or
+        // Color.clear) so macOS's Customize Toolbar palette never crashes when snapshotting items.
+        .toolbar(id: "pilotMain.v2") {
             ToolbarItem(id: "focus") {
-                if Features.shared.isShown(.focus) {      // (8.0) can be hidden in Settings → Features
-                    Button { toggleFocus() } label: { Label("Focus", systemImage: "scope") }
-                        .help("Focus mode (⇧⌘F): just one thing at a time")
-                } else {
-                    Color.clear.frame(width: 1, height: 1)
+                let focus = PilotFocus.shared
+                Button { toggleFocus() } label: {
+                    if focus.isActive || focus.phase.isBreak {
+                        Label(focus.phase.isBreak ? "On Break" : "Focusing",
+                              systemImage: focus.phase.isBreak ? "cup.and.saucer.fill" : (focus.isRunning ? "timer" : "pause.circle"))
+                    } else {
+                        Label("Focus", systemImage: "scope")
+                    }
                 }
+                .help(focus.isActive ? "Focusing on “\(focus.timerTitle)”. Click to open focus mode." : "Focus mode (⇧⌘F): just one thing at a time")
+            }
+            ToolbarItem(id: "outbox", showsByDefault: false) {
+                OutboxButton()
+            }
+            ToolbarItem(id: "availability", showsByDefault: false) {
+                Button { showAvailability = true } label: { Label("Availability", systemImage: "calendar.badge.clock") }
+                    .help("Share your free meeting times over the next 5 business days")
             }
             ToolbarItem(id: "checkMail") {
                 Button {
                     let refreshAll = NSEvent.modifierFlags.contains(.option)
                     Task { refreshAll ? await model.refresh() : await model.checkMail() }
                 } label: {
-                    if (model.isCheckingMail || model.isLoading) && classic {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        // Modern: the icon breathes while mail is being checked.
-                        Label("Check Mail", systemImage: "arrow.clockwise")
-                            .pilotBusy(model.isCheckingMail || model.isLoading)
-                    }
+                    Label("Check Mail", systemImage: "arrow.clockwise")
+                        .pilotBusy(model.isCheckingMail || model.isLoading)
                 }
                 .help(lastCheckedText + " · Click or ⌘R to check mail · Option-click or ⇧⌘R to refresh everything")
             }
@@ -150,6 +150,12 @@ struct ContentView: View {
         }
         .onChange(of: model.focusConversation) { if model.focusConversation != nil { sidebar = .mail } }
         .onChange(of: model.showMailRequest) { sidebar = .mail }          // (7.7)
+        .onChange(of: PilotMapBridge.shared.requestedSidebar) { _, next in
+            if let next {
+                sidebar = next
+                PilotMapBridge.shared.requestedSidebar = nil
+            }
+        }
         .onChange(of: MailKeys.shared.searchRequest) { searchOpen = true }    // (7.9) the / key
         // (8.0) Notice what you use, for Settings → Features. A hidden tab you were on goes back to the Inbox.
         .onChange(of: model.mailFilter, initial: true) { _, f in
@@ -162,6 +168,7 @@ struct ContentView: View {
         }
         .sheet(isPresented: Bindable(MailKeys.shared).showSheet) { MailKeysSheet() }   // (7.9) ? and ⌘/
         .sheet(isPresented: Bindable(WeeklyReview.shared).isOpen) { WeeklyReviewView().environment(model) }   // (8.1)
+        .sheet(isPresented: $showAvailability) { AvailabilitySheet() }
         .onChange(of: routines.showPage) { if routines.showPage { sidebar = .routines; routines.showPage = false } }
         .onChange(of: sidebar) {
             if case .folder = current {} else { model.closeFolder() }

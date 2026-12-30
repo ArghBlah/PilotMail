@@ -174,28 +174,31 @@ struct RowHoverActions: ViewModifier {
         } else {
             content
                 .overlay(alignment: .trailing) {
-                    HStack(spacing: 2) {
-                        HoverIconButton(title: "Complete", icon: "checkmark", tint: .green) {
-                            Task { await model.complete(conversation) }
+                    if shown {
+                        HStack(spacing: 2) {
+                            HoverIconButton(title: "Complete", icon: "checkmark", tint: .green) {
+                                Task { await model.complete(conversation) }
+                            }
+                            HoverIconButton(title: "Set Aside", icon: "rectangle.stack", tint: .orange) {
+                                Task { await model.setAside(conversation) }
+                            }
+                            HoverIconButton(title: "Snooze…", icon: "moon.zzz", tint: .indigo) {
+                                openThen { sheet = .snooze }
+                            }
+                            HoverIconButton(title: "Make a to-do", icon: "checklist", tint: .purple) {
+                                openThen { model.pendingNewTodo = conversation.id }
+                            }
                         }
-                        HoverIconButton(title: "Set Aside", icon: "rectangle.stack", tint: .orange) {
-                            Task { await model.setAside(conversation) }
-                        }
-                        HoverIconButton(title: "Snooze…", icon: "moon.zzz", tint: .indigo) {
-                            openThen { sheet = .snooze }
-                        }
-                        HoverIconButton(title: "Make a to-do", icon: "checklist", tint: .purple) {
-                            openThen { model.pendingNewTodo = conversation.id }
-                        }
+                        .padding(.horizontal, 4).padding(.vertical, 3)
+                        .background(.regularMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(.separator, lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.14), radius: 4, y: 1)
+                        .fixedSize()
+                        .padding(.trailing, 6)
+                        .transition(.opacity)
                     }
-                    .padding(.horizontal, 4).padding(.vertical, 3)
-                    .glassEffect(.regular, in: Capsule())
-                    .fixedSize()
-                    .padding(.trailing, 6)
-                    .opacity(shown ? 1 : 0)
-                    .allowsHitTesting(shown)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: shown)
                 }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: shown)
                 .onHover { inside in
                     if shown != inside { shown = inside }
                 }

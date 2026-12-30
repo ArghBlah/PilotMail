@@ -5,7 +5,7 @@ enum AllDayStyle: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 enum CalendarStyle: String, CaseIterable, Identifiable {
-    case list = "List", month = "Month"
+    case list = "List", week = "Week", month = "Month"
     var id: String { rawValue }
 }
 enum CascadeColor: String, CaseIterable, Identifiable {
@@ -49,6 +49,7 @@ struct CascadeView: View {
     @AppStorage("calendarStyle") private var style: CalendarStyle = .list
     @State private var showRoutinesPopover = false
     @State private var showFitPopover = false
+    @State private var showAvailability = false
 
     /// The to-do panel only appears when there's room for it beside the calendar.
     private var planFits: Bool { width >= 760 }
@@ -70,6 +71,8 @@ struct CascadeView: View {
                     }
                     if style == .month {
                         MonthCalendarView(compact: width - (showPlan && planFits ? 260 : 0) < 900, blockRequest: $blockRequest)
+                    } else if style == .week {
+                        WeekCalendarView(blockRequest: $blockRequest)
                     } else {
                         // Things whose time has passed but that you haven't dealt with collect here, above the list,
                         // instead of scrolling away.
@@ -116,6 +119,7 @@ struct CascadeView: View {
         .sheet(item: $todoDraft) { TodoEditor(draft: $0) }
         .sheet(item: $routineDraft) { RoutineEditor(routine: $0) }
         .sheet(item: $blockRequest) { BlockTimeSheet(todo: $0.todo, day: $0.day, model: model) }
+        .sheet(isPresented: $showAvailability) { AvailabilitySheet() }
     }
 
     /// One day: its heading and rows. Today and later days take a dropped to-do and block time for it.
@@ -275,10 +279,10 @@ struct CascadeView: View {
     private var controls: some View {
         @Bindable var model = model
         return HStack(spacing: 10) {
-            Text(style == .list ? "Cascade" : "Month").font(.title2.bold())
-            PilotSegments(selection: $style, options: [(CalendarStyle.list, "List"), (CalendarStyle.month, "Month")])
+            Text(style == .list ? "Cascade" : (style == .week ? "Week" : "Month")).font(.title2.bold())
+            PilotSegments(selection: $style, options: [(CalendarStyle.list, "List"), (CalendarStyle.week, "Week"), (CalendarStyle.month, "Month")])
                 .fixedSize()
-                .help("List: everything coming up, in order. Month: a traditional calendar.")
+                .help("List: everything coming up, in order. Week: 5- or 7-day vertical columns. Month: a traditional calendar.")
             Picker("Look ahead", selection: $model.cascadeMonths) {
                 ForEach([1, 2, 3, 6, 12], id: \.self) { Text("\($0) mo").tag($0) }
             }
@@ -305,6 +309,10 @@ struct CascadeView: View {
                 }
                 .help("Show your to-dos beside the calendar, to drag onto a day")
             }
+            PilotQuietActionButton(title: "Availability", icon: "calendar.badge.clock", tint: .accentColor, showLabel: true) {
+                showAvailability = true
+            }
+            .help("Find and share your free meeting times over the next 5 business days")
             PilotQuietActionButton(title: "Calendars", icon: "line.3.horizontal.decrease.circle", tint: .accentColor, showLabel: true) {
                 showCalendars.toggle()
             }
@@ -576,6 +584,15 @@ struct CascadeRow: View {
                         if event.allDay { Text("all day").font(.caption2).foregroundStyle(.secondary) }
                         if event.account == AppleCalendar.accountKey {
                             Image(systemName: "apple.logo").font(.caption2).foregroundStyle(.secondary).help("Apple Calendar")
+                        }
+                        if let mapLink = PilotMapBridge.shared.backLink(forEventID: event.id, seriesKey: event.seriesKey) {
+                            Button {
+                                PilotMapBridge.shared.openBackLink(mapLink)
+                            } label: {
+                                Chip(text: mapLink.mapTitle, color: .indigo, icon: "point.3.connected.trianglepath.dotted")
+                            }
+                            .buttonStyle(.plain)
+                            .help("Open “\(mapLink.topicTitle)” in PilotMap")
                         }
                         Spacer()
                         if !done && !finished, let conf = ConferenceDetector.detect(event: event).first {

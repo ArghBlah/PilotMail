@@ -163,7 +163,7 @@ struct PilotEmpty: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onAppear {
                 guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 3).repeatForever(autoreverses: true)) { floating = true }
+                floating = true
             }
         }
     }
@@ -181,6 +181,7 @@ struct PilotEmpty: View {
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(tint.gradient)
                 .offset(y: floating ? -4 : 2)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 3).repeatForever(autoreverses: true), value: floating)
             if let accent {
                 Image(systemName: accent)
                     .font(.system(size: 18, weight: .semibold))
@@ -190,6 +191,7 @@ struct PilotEmpty: View {
                     .overlay(Circle().strokeBorder(tint.opacity(0.25)))
                     .offset(x: 36, y: -30)
                     .offset(y: floating ? 2 : -2)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 3).repeatForever(autoreverses: true), value: floating)
             }
         }
         .frame(height: 150)

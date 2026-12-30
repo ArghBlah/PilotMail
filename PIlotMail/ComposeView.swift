@@ -173,6 +173,7 @@ struct ComposeView: View {
     @State private var pgpPassphrase = ""            // for PGP sign/encrypt passphrase prompt
     @State private var showPGPPassphrase = false     // show passphrase prompt
     @State private var pgpPassphraseForSign = true   // true = sign, false = encrypt
+    @State private var showAvailability = false
     @AppStorage(Outgoing.sendArchiveKey) private var sendArchiveDefault = false     // (7.8)
     let outgoing = Outgoing.shared
     let drafts = DraftStore.shared
@@ -314,6 +315,17 @@ struct ComposeView: View {
             ToolbarItem {
                 TemplateMenu(use: { useTemplate($0) }, saveCurrent: { saveAsTemplate() },
                              canSave: !draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            ToolbarItem {
+                Button { showAvailability = true } label: { Label("Availability", systemImage: "calendar.badge.clock") }
+                    .help("Insert your free meeting times over the next 5 business days across all calendars")
+                    .sheet(isPresented: $showAvailability) {
+                        AvailabilitySheet { text in
+                            let sep = draft.body.isEmpty || draft.body.hasSuffix("\n") ? "" : "\n\n"
+                            draft.body += sep + text + "\n"
+                            if !draft.isPlain { richText.insert(sep + text + "\n") }
+                        }
+                    }
             }
             ToolbarItem {
                 Toggle(isOn: Binding(get: { draft.trackReply ?? false }, set: { draft.trackReply = $0 })) {

@@ -43,6 +43,7 @@ struct PhoneRoot: View {
     @Environment(PhoneModel.self) private var model
     @AppStorage("phoneTab") private var tab = "inbox"
     @State private var notifTodo: TodoItem?
+    @State private var deepLinkThread: MailThread?
     @State private var missingTodoAlert = false
     @State private var showRenewSettings = false
 
@@ -64,8 +65,36 @@ struct PhoneRoot: View {
                     .tabItem { Label("To-dos", systemImage: "checklist") }
                     .tag("todos")
             }
-            // (4.3) A file shared to Pilot Mail: a new message with it attached, over the Inbox.
+            // (4.3) A file shared to Pilot Mail, or a pilotmail:// deep link from PilotMap (10.5).
             .onOpenURL { url in
+                if url.scheme?.lowercased() == "pilotmail",
+                   let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                    let items = comps.queryItems ?? []
+                    switch comps.host?.lowercased() {
+                    case "open-email":
+                        tab = "inbox"
+                        let key = items.first(where: { $0.name == "key" })?.value ?? ""
+                        let subject = items.first(where: { $0.name == "subject" })?.value ?? ""
+                        let all = model.inbox + model.setAsideThreads + model.sentThreads
+                        if let match = all.first(where: {
+                            (!key.isEmpty && ($0.id == key || $0.threadID == key)) ||
+                            (!subject.isEmpty && $0.subject.localizedCaseInsensitiveContains(subject))
+                        }) {
+                            deepLinkThread = match
+                        }
+                    case "open-todo":
+                        tab = "todos"
+                        if let rawID = items.first(where: { $0.name == "id" })?.value,
+                           let item = PhoneTodos.shared.live.first(where: { $0.id == rawID }) {
+                            notifTodo = item
+                        }
+                    case "open-calendar":
+                        tab = "calendar"
+                    default:
+                        break
+                    }
+                    return
+                }
                 tab = "inbox"
                 model.composeWithFile(url)
             }
@@ -100,6 +129,16 @@ struct PhoneRoot: View {
             }
             .sheet(item: $notifTodo) { item in
                 PhoneTodoEditor(edit: .edit(item))
+            }
+            .sheet(item: $deepLinkThread) { thread in
+                NavigationStack {
+                    PhoneThreadView(thread: thread)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close") { deepLinkThread = nil }
+                            }
+                        }
+                }
             }
             .sheet(isPresented: $showRenewSettings) {
                 PhoneSettings()

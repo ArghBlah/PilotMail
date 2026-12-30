@@ -254,15 +254,17 @@ struct OutboxButton: View {
     @State private var open = false
 
     var body: some View {
-        if !outgoing.outbox.isEmpty {
-            Button { open.toggle() } label: {
-                Label("Outbox (\(outgoing.outbox.count))", systemImage: "tray.and.arrow.up")
-            }
-            .labelStyle(.titleAndIcon)
-            .help("Messages waiting to be sent")
-            .popover(isPresented: $open) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Outbox").font(.headline)
+        Button { open.toggle() } label: {
+            Label(outgoing.outbox.isEmpty ? "Outbox" : "Outbox (\(outgoing.outbox.count))", systemImage: "tray.and.arrow.up")
+        }
+        .help("Messages waiting to be sent")
+        .popover(isPresented: $open) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Outbox").font(.headline)
+                if outgoing.outbox.isEmpty {
+                    Text("No messages waiting to be sent.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
                     Text("Sends only while your Mac is on and Pilot Mail is running. Anything missed goes out as soon as Pilot Mail opens.")
                         .font(.caption).foregroundStyle(.secondary)
                     ForEach(outgoing.outbox) { item in
@@ -295,9 +297,9 @@ struct OutboxButton: View {
                         }
                     }
                 }
-                .padding()
-                .frame(width: 440)
             }
+            .padding()
+            .frame(width: 440)
         }
     }
 }

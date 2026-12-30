@@ -91,6 +91,12 @@
         "PilotPhone/compile-sources",
       ],
     }, {
+      "path": "AvailabilityCore.swift",
+      "target-membership": [
+        "PIlotMail/compile-sources",
+        "PilotPhone/compile-sources",
+      ],
+    }, {
       "path": "CalmMailCore.swift",
       "target-membership": [
         "PIlotMail/compile-sources",
@@ -164,7 +170,7 @@
         "CURRENT_PROJECT_VERSION": "1",
         "ENABLE_APP_SANDBOX": "YES",
         "ENABLE_FILE_ACCESS_DOWNLOADS_FOLDER": "readwrite",
-        "ENABLE_INCOMING_NETWORK_CONNECTIONS": "NO",
+        "ENABLE_INCOMING_NETWORK_CONNECTIONS": "YES",
         "ENABLE_OUTGOING_NETWORK_CONNECTIONS": "YES",
         "ENABLE_PREVIEWS": "YES",
         "ENABLE_RESOURCE_ACCESS_AUDIO_INPUT": "NO",

@@ -302,7 +302,10 @@ final class AppModel {
         todoStore.load(from: context)
     }
 
-    func save() { try? context?.save() }
+    func save() {
+        try? context?.save()
+        PilotMapBridge.shared.notifyBridgeChanged()
+    }
 
     // MARK: - Accounts
 

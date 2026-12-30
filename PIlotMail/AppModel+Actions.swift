@@ -396,6 +396,7 @@ extension AppModel {
 
     func toggleDone(_ t: TodoItem, recordUndo: Bool = true) {
         todoStore.toggleDone(t, recordUndo: recordUndo, onRepeat: { self.spawnNextRepeat(of: $0) }, save: { [weak self] in self?.save() })
+        PilotMapBridge.shared.notifyBridgeChanged()
     }
 
     func scheduleTodo(_ t: TodoItem) { todoStore.scheduleTodo(t) }

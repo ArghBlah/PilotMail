@@ -487,6 +487,15 @@ struct TodoRow: View {
                         ForEach(todo.tagIDs, id: \.self) { id in
                             if let t = model.tag(id) { Chip(text: t.name, color: Color(hex: t.colorHex), icon: "tag.fill") }
                         }
+                        if let mapLink = PilotMapBridge.shared.backLink(forTodoID: todo.id) {
+                            Button {
+                                PilotMapBridge.shared.openBackLink(mapLink)
+                            } label: {
+                                Chip(text: mapLink.mapTitle, color: .indigo, icon: "point.3.connected.trianglepath.dotted")
+                            }
+                            .buttonStyle(.plain)
+                            .help("Open “\(mapLink.topicTitle)” in PilotMap")
+                        }
                     }
                     if !todo.resumeNote.isEmpty && !todo.done {
                         Label(todo.resumeNote, systemImage: "bookmark.fill")
@@ -921,6 +930,21 @@ struct TodoDashboard: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .help("Group (\(grouping.rawValue)), Sort (\(sort.rawValue)), Hide done, or Clear completed")
+
+            Button {
+                let n = model.completedToClear
+                model.clearCompleted()
+                justCleared = n
+            } label: {
+                Label(
+                    model.completedToClear > 0 ? "Clear done (\(model.completedToClear))" : "Clear done",
+                    systemImage: "checkmark.circle.badge.xmark"
+                )
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .disabled(model.completedToClear == 0)
+            .help("Clear checked/completed items from view (⌥⌘K). They stay recoverable in the Completed tab.")
 
             Button { editing = { var d = TodoDraft(title: ""); d.projectID = projectID; d.tagIDs = tagID.map { [$0] } ?? []; return d }() } label: {
                 Label("New to-do", systemImage: "plus")

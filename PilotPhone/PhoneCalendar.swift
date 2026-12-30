@@ -248,6 +248,7 @@ struct PhoneCalendarView: View {
     @State private var month = Date()
     @State private var selected = Calendar.current.startOfDay(for: Date())
     @State private var editing: PhoneEventEdit?
+    @State private var showAvailability = false
 
     private var cal: Calendar { Calendar.current }
 
@@ -296,7 +297,9 @@ struct PhoneCalendarView: View {
                     Button { move(1) } label: { Image(systemName: "chevron.right") }
                         .accessibilityLabel("Next month")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { showAvailability = true } label: { Image(systemName: "calendar.badge.clock") }
+                        .accessibilityLabel("Share Availability")
                     Button("Today") {
                         month = Date()
                         selected = cal.startOfDay(for: Date())
@@ -313,6 +316,7 @@ struct PhoneCalendarView: View {
             .refreshable { await store.load(month, model: model, force: true) }
             .task(id: PhoneCalendarStore.monthKey(month)) { await store.load(month, model: model) }
             .sheet(item: $editing) { e in PhoneEventEditor(edit: e) }
+            .sheet(isPresented: $showAvailability) { PhoneAvailabilitySheet() }
         }
     }
 

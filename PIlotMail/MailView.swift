@@ -35,7 +35,7 @@ struct MailView: View {
             let todoOn = showTodos && todoFits
             // 2. Then the list gives up width, down to its minimum.
             let room = w - Self.threadMin - (todoOn ? todoWidth + dividers : 0) - dividers
-            let listW = max(Self.listMin, min(listWidth, room))
+            let listW = max(Self.listMin, min(listWidth, room)).rounded()
             // 3. If even that doesn't fit, show the list or the conversation, one at a time.
             let single = w < Self.listMin + Self.threadMin + dividers
 
@@ -304,8 +304,6 @@ struct MailList: View {
                 }
                 .listStyle(.inset)
                 .themedBackground()
-                // Archived or completed rows slide away and the rest close the gap (Modern).
-                .pilotAnimation(sections.flatMap { $0.items.map(\.id) })
                 .onKeyPress(phases: .down) { press in handleKey(press) }
                 // (7.9) J and K keep the conversation they move to in view.
                 .onChange(of: MailKeys.shared.scrollTarget) { _, id in
@@ -435,22 +433,32 @@ struct ConversationRow: View {
                     Text(c.participants.prefix(3).joined(separator: ", "))
                         .fontWeight(c.unread ? .semibold : .regular)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     if c.messageCount > 1 {
-                        Text("\(c.messageCount)").font(.caption2).padding(.horizontal, 5)
+                        Text("\(c.messageCount)")
+                            .font(.caption2.monospacedDigit())
+                            .padding(.horizontal, 5)
                             .background(.quaternary, in: Capsule())
+                            .fixedSize()
+                            .layoutPriority(1)
                     }
-                    Spacer()
+                    Spacer(minLength: 4)
                     if model.accounts.count > 1 {
                         Circle()
                             .fill(model.accountColor(c.latest.account))
                             .frame(width: 6, height: 6)
                             .help(c.latest.account)
+                            .fixedSize()
                     }
-                    Text(shortDate(c.date)).font(.caption).foregroundStyle(.secondary)
+                    Text(shortDate(c.date))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .layoutPriority(1)
                 }
                 HStack(spacing: 4) {
                     if c.isMerged { Image(systemName: "arrow.triangle.merge").font(.caption).foregroundStyle(.purple).help("Merged conversation") }
-                    Text(c.title).font(.callout).lineLimit(1)
+                    Text(c.title).font(.callout).lineLimit(1).truncationMode(.tail)
                 }
                 Text(c.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 HStack(spacing: 4) {
@@ -458,8 +466,11 @@ struct ConversationRow: View {
                     CalmChips(conversation: c)
                     SpamChip(conversation: c)
                 }
+                .clipped()
             }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 4)
     }
 
@@ -563,6 +574,17 @@ struct RowMenu: View {
         }
         Divider()
         Button("Add to project…") { selection = Set(targets.map(\.id)); sheet = .project }
+        Button("Send to PilotMap…") {
+            let t = conversation.latest
+            PilotMapBridge.shared.sendEmailToPilotMap(
+                conversationKey: t.id,
+                account: t.account,
+                subject: t.subject,
+                fromName: t.from,
+                fromAddress: t.fromAddress,
+                messageIDHeader: t.messageID
+            )
+        }
         Button("Tags…") { selection = Set(targets.map(\.id)); sheet = .tags }
         Button("Move to folder…") { selection = Set(targets.map(\.id)); sheet = .folder }
         Divider()

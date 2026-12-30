@@ -583,6 +583,16 @@ struct MessageCard: View {
                 Button("Copy Sender's Address") { SenderAddress.copy(MIME.address(message.from)) }
                 Button("Print This Message…") { printThis() }
                 Button("Make Event from This Email…") { newEvent = EventPrefill.from(message) }
+                Button("Send to PilotMap…") {
+                    PilotMapBridge.shared.sendEmailToPilotMap(
+                        conversationKey: "\(message.account)|\(message.threadID)",
+                        account: message.account,
+                        subject: message.subject,
+                        fromName: message.fromName,
+                        fromAddress: MIME.address(message.from),
+                        messageIDHeader: message.messageIDHeader.isEmpty ? nil : message.messageIDHeader
+                    )
+                }
             }
 
             if expanded {
@@ -649,6 +659,16 @@ struct MessageCard: View {
             Menu {
                 Button(action: addTodo) { Label("Add to-do from this email", systemImage: "checklist.checked") }
                 Button { newEvent = EventPrefill.from(message) } label: { Label("Make Event from This Email…", systemImage: "calendar.badge.plus") }
+                Button {
+                    PilotMapBridge.shared.sendEmailToPilotMap(
+                        conversationKey: "\(message.account)|\(message.threadID)",
+                        account: message.account,
+                        subject: message.subject,
+                        fromName: message.fromName,
+                        fromAddress: MIME.address(message.from),
+                        messageIDHeader: message.messageIDHeader.isEmpty ? nil : message.messageIDHeader
+                    )
+                } label: { Label("Send to PilotMap…", systemImage: "point.3.connected.trianglepath.dotted") }
                 Divider()
                 Button(action: toggleUnread) {
                     Label(message.unread ? "Mark Message as Read" : "Mark Message as Unread",

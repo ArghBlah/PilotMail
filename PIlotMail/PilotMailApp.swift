@@ -35,6 +35,7 @@ struct PilotMailApp: App {
         // Turn on the system-wide quick-capture shortcut as soon as the app starts.
         QuickCapture.shared.install(model: AppModel.shared)
         SyncEngine.shared.start()          // (7.6) does nothing until you turn sync on
+        PilotMapBridge.shared.start(model: AppModel.shared)
     }
 
     var body: some Scene {

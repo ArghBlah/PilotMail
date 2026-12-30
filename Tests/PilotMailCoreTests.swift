@@ -381,6 +381,55 @@ private func testDedupeNotesAndUndo() async {
     }
 }
 
+// MARK: - 9. AvailabilityCore Tests
+
+private func testAvailability() {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+    // Wednesday Dec 16, 2026 at 8:00 AM
+    let wed8am = cal.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 8, minute: 0))!
+    let days = AvailabilityFinder.nextBusinessDays(count: 5, from: wed8am, includeToday: true, endHour: 17, calendar: cal)
+    expectEqual(days.count, 5, "nextBusinessDays returns 5 days")
+    // Wed 16, Thu 17, Fri 18, Mon 21, Tue 22 (skips Sat 19 & Sun 20)
+    let dayNums = days.map { cal.component(.day, from: $0) }
+    expectEqual(dayNums, [16, 17, 18, 21, 22], "nextBusinessDays skips weekend")
+
+    // Two overlapping events on Wed Dec 16 from two different calendars: 10:00-11:30 (Google) and 11:00-12:00 (Apple)
+    let e1Start = cal.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 10, minute: 0))!
+    let e1End = cal.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 11, minute: 30))!
+    let e2Start = cal.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 11, minute: 0))!
+    let e2End = cal.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 12, minute: 0))!
+    let ev1 = CalEvent(account: "eriksr@gmail.com", calendarID: "primary", calendarName: "Gmail",
+                       calendarColor: "#2E86AB", eventID: "1", title: "Standup",
+                       start: e1Start, end: e1End, allDay: false, location: "", notes: "", htmlLink: nil)
+    let ev2 = CalEvent(account: "apple", calendarID: "work", calendarName: "Work",
+                       calendarColor: "#FF9500", eventID: "2", title: "1:1",
+                       start: e2Start, end: e2End, allDay: false, location: "", notes: "", htmlLink: nil)
+
+    var opts = AvailabilityOptions()
+    opts.startHour = 9
+    opts.endHour = 17
+    opts.minimumSlotMinutes = 30
+    opts.bufferMinutes = 0
+
+    let avail = AvailabilityFinder.compute(events: [ev1, ev2], options: opts, now: wed8am, calendar: cal)
+    expectEqual(avail.count, 5, "compute returns 5 days")
+    expectEqual(avail[0].slots.count, 2, "Wed has 2 free slots (9-10 and 12-5)")
+    expectEqual(avail[0].slots[0].durationMinutes, 60, "First slot is 60 min (9-10)")
+    expectEqual(avail[0].slots[1].durationMinutes, 300, "Second slot is 300 min (12-5)")
+    expectEqual(avail[1].slots.count, 1, "Thu has 1 full-day free slot")
+    expectEqual(avail[1].slots[0].durationMinutes, 480, "Thu full window is 480 min")
+
+    // With 15-min buffer, 9:00-9:45 (45 min) and 12:15-5:00 (285 min)
+    opts.bufferMinutes = 15
+    let buffered = AvailabilityFinder.compute(events: [ev1, ev2], options: opts, now: wed8am, calendar: cal)
+    expectEqual(buffered[0].slots[0].durationMinutes, 45, "Buffer trims 15 min before meeting")
+    expectEqual(buffered[0].slots[1].durationMinutes, 285, "Buffer trims 15 min after meeting")
+
+    let text = AvailabilityFinder.formatText(avail, timeZone: cal.timeZone)
+    expect(text.contains("Wed, Dec 16") && text.contains("Tue, Dec 22"), "formatText lists business days")
+}
+
 // MARK: - Main Entry
 
 @main
@@ -394,6 +443,7 @@ struct PilotMailCoreTestRunner {
         testSpamFilter()
         testSyncAndQuietTimes()
         await testDedupeNotesAndUndo()
+        testAvailability()
 
         if failedMessages.isEmpty {
             print("✅ All \(passedCount) PilotMail core unit tests passed!")

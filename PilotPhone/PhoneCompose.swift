@@ -227,6 +227,7 @@ struct PhoneCompose: View {
     @State private var sendLaterDate = Date().addingTimeInterval(3600)
     @State private var showSendLater = false
     @State private var showTemplates = false
+    @State private var showAvailability = false
     @State private var pendingArchiveOnNoSubject = false
     @AppStorage(PhoneOutgoing.sendArchiveKey) private var sendArchiveDefault = false
 
@@ -360,6 +361,12 @@ struct PhoneCompose: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         Button {
+                            showAvailability = true
+                        } label: {
+                            Image(systemName: "calendar.badge.clock")
+                        }
+                        .accessibilityLabel("Insert meeting availability")
+                        Button {
                             draft.useMarkdown.toggle()
                         } label: {
                             Label(draft.useMarkdown ? "Markdown" : "Plain", systemImage: draft.useMarkdown ? "text.alignleft" : "doc.plaintext")
@@ -468,6 +475,12 @@ struct PhoneCompose: View {
                     }
                 }
                 .presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showAvailability) {
+                PhoneAvailabilitySheet { text in
+                    let sep = draft.body.isEmpty || draft.body.hasSuffix("\n") ? "" : "\n\n"
+                    draft.body += sep + text + "\n"
+                }
             }
         }
         .interactiveDismissDisabled(draft != original)
