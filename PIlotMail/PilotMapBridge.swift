@@ -27,6 +27,7 @@ final class PilotMapBridge {
     private weak var model: AppModel?
     private var notifyDebounceTask: Task<Void, Never>?
 
+    private var bridgeToken: String = ""
     var requestedSidebar: SidebarItem?
     private(set) var backLinks: [PilotMapBackLink] = []
 
@@ -41,6 +42,7 @@ final class PilotMapBridge {
 
     func start(model: AppModel) {
         self.model = model
+        loadOrCreateBridgeToken()
         guard listener == nil else { return }
 
         do {
@@ -65,6 +67,37 @@ final class PilotMapBridge {
         } catch {
             // Port busy or unavailable; silently skip so PilotMail keeps running normally
         }
+    }
+
+    private func loadOrCreateBridgeToken() {
+        let fm = FileManager.default
+        guard let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        let dir = appSupport.appendingPathComponent("PilotMail", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tokenURL = dir.appendingPathComponent("bridge-token.secret")
+        if let existing = try? String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           existing.count >= 32 {
+            bridgeToken = existing
+            return
+        }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return }
+        let token = bytes.map { String(format: "%02x", $0) }.joined()
+        if (try? Data(token.utf8).write(to: tokenURL, options: .atomic)) != nil {
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenURL.path)
+            bridgeToken = token
+        }
+    }
+
+    private func constantTimeEquals(_ a: String, _ b: String) -> Bool {
+        let ab = Array(a.utf8)
+        let bb = Array(b.utf8)
+        guard ab.count == bb.count, !ab.isEmpty else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<ab.count {
+            diff |= ab[i] ^ bb[i]
+        }
+        return diff == 0
     }
 
     // MARK: - Back-links
@@ -169,6 +202,7 @@ final class PilotMapBridge {
         let method: String
         let path: String
         let query: [String: String]
+        let headers: [String: String]
         let body: Data
     }
 
@@ -185,10 +219,12 @@ final class PilotMapBridge {
         let rawTarget = String(parts[1])
 
         var contentLength = 0
+        var headers: [String: String] = [:]
         for line in lines.dropFirst() {
             if let colon = line.firstIndex(of: ":") {
                 let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
                 let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                headers[name] = value
                 if name == "content-length", let n = Int(value) {
                     contentLength = n
                 }
@@ -208,7 +244,7 @@ final class PilotMapBridge {
                 query[item.name] = item.value ?? ""
             }
         }
-        return HTTPRequest(method: method, path: path, query: query, body: body)
+        return HTTPRequest(method: method, path: path, query: query, headers: headers, body: body)
     }
 
     private nonisolated static func sendHTTPResponse(conn: NWConnection, status: String, jsonBody: Data) {
@@ -235,6 +271,16 @@ final class PilotMapBridge {
     }
 
     private func route(_ req: HTTPRequest) async -> (String, Data) {
+        // Reject browser cross-origin requests (CSRF / DNS rebinding defense)
+        if req.headers["origin"] != nil {
+            return ("403 Forbidden", encodeJSON(["error": "Cross-origin requests are not allowed"]))
+        }
+        // Require shared per-user secret token stored in PilotMail's Application Support folder
+        guard !bridgeToken.isEmpty,
+              let provided = req.headers["x-pilotmap-token"],
+              constantTimeEquals(provided, bridgeToken) else {
+            return ("401 Unauthorized", encodeJSON(["error": "Unauthorized"]))
+        }
         guard let model else {
             return ("503 Service Unavailable", encodeJSON(["error": "PilotMail not ready"]))
         }
