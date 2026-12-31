@@ -22,10 +22,12 @@ final class PilotMapBridge {
     static let shared = PilotMapBridge()
     static let port: UInt16 = 48721
     static let changedNotification = Notification.Name("com.ErikSebellinRoss.PilotMail.bridgeDidChange")
+    static let tokenRequestNotification = Notification.Name("com.ErikSebellinRoss.PilotMap.requestBridgeToken")
 
     private var listener: NWListener?
     private weak var model: AppModel?
     private var notifyDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var tokenRequestObserver: NSObjectProtocol?
 
     private var bridgeToken: String = ""
     var requestedSidebar: SidebarItem?
@@ -43,6 +45,17 @@ final class PilotMapBridge {
     func start(model: AppModel) {
         self.model = model
         loadOrCreateBridgeToken()
+        if tokenRequestObserver == nil {
+            tokenRequestObserver = DistributedNotificationCenter.default().addObserver(
+                forName: Self.tokenRequestNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.sendBridgeTokenToPilotMap()
+                }
+            }
+        }
         guard listener == nil else { return }
 
         do {
@@ -64,9 +77,28 @@ final class PilotMapBridge {
             }
             nwListener.start(queue: .global(qos: .utility))
             self.listener = nwListener
+            notifyBridgeChanged()
         } catch {
             // Port busy or unavailable; silently skip so PilotMail keeps running normally
         }
+    }
+
+    deinit {
+        if let tokenRequestObserver {
+            DistributedNotificationCenter.default().removeObserver(tokenRequestObserver)
+        }
+    }
+
+    private func sendBridgeTokenToPilotMap() {
+        guard !bridgeToken.isEmpty else { return }
+        var comps = URLComponents()
+        comps.scheme = "pilotmap"
+        comps.host = "pair-bridge"
+        comps.queryItems = [URLQueryItem(name: "token", value: bridgeToken)]
+        guard let url = comps.url else { return }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = false
+        NSWorkspace.shared.open(url, configuration: cfg) { _, _ in }
     }
 
     private func loadOrCreateBridgeToken() {
@@ -145,6 +177,9 @@ final class PilotMapBridge {
         ]
         if let mid = messageIDHeader, !mid.isEmpty {
             items.append(URLQueryItem(name: "messageID", value: mid))
+        }
+        if !bridgeToken.isEmpty {
+            items.append(URLQueryItem(name: "bridgeToken", value: bridgeToken))
         }
         comps.queryItems = items
         if let url = comps.url {
@@ -271,11 +306,19 @@ final class PilotMapBridge {
     }
 
     private func route(_ req: HTTPRequest) async -> (String, Data) {
-        // Reject browser cross-origin requests (CSRF / DNS rebinding defense)
-        if req.headers["origin"] != nil {
+        // Reject OPTIONS and browser cross-origin/fetch requests (CSRF / DNS rebinding defense)
+        if req.method == "OPTIONS" ||
+           req.headers["origin"] != nil ||
+           req.headers["sec-fetch-site"] != nil ||
+           req.headers["sec-fetch-mode"] != nil ||
+           req.headers["referer"] != nil {
             return ("403 Forbidden", encodeJSON(["error": "Cross-origin requests are not allowed"]))
         }
-        // Require shared per-user secret token stored in PilotMail's Application Support folder
+        if let host = req.headers["host"]?.lowercased(),
+           host != "127.0.0.1:\(Self.port)" && host != "localhost:\(Self.port)" {
+            return ("403 Forbidden", encodeJSON(["error": "Invalid host header"]))
+        }
+        // Require shared per-user secret token paired via pilotmap://pair-bridge
         guard !bridgeToken.isEmpty,
               let provided = req.headers["x-pilotmap-token"],
               constantTimeEquals(provided, bridgeToken) else {
