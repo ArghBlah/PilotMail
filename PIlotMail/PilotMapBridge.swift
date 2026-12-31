@@ -144,6 +144,17 @@ final class PilotMapBridge {
         backLinks.first { $0.kind == "todo" && $0.targetID == id }
     }
 
+    func transferBackLinks(fromTodoID oldID: String, toTodoID newID: String) {
+        var changed = false
+        for i in backLinks.indices where backLinks[i].kind == "todo" && backLinks[i].targetID == oldID {
+            backLinks[i].targetID = newID
+            changed = true
+        }
+        if changed {
+            persistLinks()
+        }
+    }
+
     func backLink(forEventID id: String, seriesKey: String?) -> PilotMapBackLink? {
         if let s = seriesKey, let hit = backLinks.first(where: { $0.kind == "calendar" && ($0.targetID == s || $0.seriesKey == s) }) {
             return hit
@@ -619,6 +630,16 @@ final class PilotMapBridge {
 
     // MARK: - To-Do Handlers
 
+    private struct SpawnedTodoDTO: Codable {
+        let id: String
+        var title: String
+        var notes: String
+        var priority: Int
+        var dueDate: Date?
+        var done: Bool
+        var repeatRule: RepeatRule?
+    }
+
     private struct TodoDTO: Codable {
         let id: String
         var title: String
@@ -628,9 +649,24 @@ final class PilotMapBridge {
         var done: Bool
         var conversationKey: String?
         var conversationTitle: String?
+        var repeatRule: RepeatRule?
+        var nextRepeatID: String?
+        var spawnedNext: SpawnedTodoDTO?
     }
 
-    private static func makeTodoDTO(_ t: TodoItem) -> TodoDTO {
+    private static func makeSpawnedTodoDTO(_ t: TodoItem) -> SpawnedTodoDTO {
+        SpawnedTodoDTO(
+            id: t.id,
+            title: t.title,
+            notes: t.notes,
+            priority: t.priorityRaw,
+            dueDate: t.dueDate,
+            done: t.done,
+            repeatRule: t.repeatRule
+        )
+    }
+
+    private static func makeTodoDTO(_ t: TodoItem, spawnedNext: TodoItem? = nil) -> TodoDTO {
         TodoDTO(
             id: t.id,
             title: t.title,
@@ -639,7 +675,10 @@ final class PilotMapBridge {
             dueDate: t.dueDate,
             done: t.done,
             conversationKey: t.conversationKey,
-            conversationTitle: t.conversationTitle.isEmpty ? nil : t.conversationTitle
+            conversationTitle: t.conversationTitle.isEmpty ? nil : t.conversationTitle,
+            repeatRule: t.repeatRule,
+            nextRepeatID: t.nextRepeatID,
+            spawnedNext: spawnedNext.map(makeSpawnedTodoDTO)
         )
     }
 
@@ -652,6 +691,8 @@ final class PilotMapBridge {
             let dueDate: Date?
             let clearDueDate: Bool?
             let done: Bool?
+            let repeatRule: RepeatRule?
+            let clearRepeatRule: Bool?
         }
 
         guard let payload = try? makeDecoder().decode(TodoMutation.self, from: req.body) else {
@@ -669,27 +710,57 @@ final class PilotMapBridge {
             } else if let due = payload.dueDate {
                 existing.dueDate = due
             }
+            if payload.clearRepeatRule == true {
+                existing.repeatRule = nil
+            } else if let rule = payload.repeatRule {
+                var r = rule
+                r.anchor = Calendar.current.startOfDay(for: existing.dueDate ?? r.anchor)
+                existing.repeatRule = r
+                if existing.dueDate == nil {
+                    existing.dueDate = r.next(onOrAfter: Date()).flatMap {
+                        Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: $0)
+                    }
+                }
+            }
             if let done = payload.done, done != existing.done {
                 model.toggleDone(existing, recordUndo: false)
             } else {
                 model.save()
                 model.scheduleTodo(existing)
             }
-            return ("200 OK", encodeJSON(Self.makeTodoDTO(existing)))
+            let spawned = existing.nextRepeatID.flatMap { model.todo(id: $0) }
+            return ("200 OK", encodeJSON(Self.makeTodoDTO(existing, spawnedNext: spawned)))
         }
 
         let newTitle = (payload.title ?? "New To-Do").trimmingCharacters(in: .whitespacesAndNewlines)
         let priority = Priority(rawValue: max(0, min(2, payload.priority ?? 1))) ?? .normal
+        var initialDue = payload.dueDate
+        var initialRule = payload.clearRepeatRule == true ? nil : payload.repeatRule
+        if var r = initialRule {
+            r.anchor = Calendar.current.startOfDay(for: initialDue ?? r.anchor)
+            initialRule = r
+            if initialDue == nil {
+                initialDue = r.next(onOrAfter: Date()).flatMap {
+                    Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: $0)
+                }
+            }
+        }
         let created = model.addTodo(
             title: newTitle.isEmpty ? "New To-Do" : newTitle,
             notes: payload.notes ?? "",
             priority: priority,
-            due: payload.dueDate
+            due: initialDue
         )
+        if let initialRule {
+            created.repeatRule = initialRule
+            model.save()
+            model.scheduleTodo(created)
+        }
         if payload.done == true {
             model.toggleDone(created, recordUndo: false)
         }
-        return ("201 Created", encodeJSON(Self.makeTodoDTO(created)))
+        let spawned = created.nextRepeatID.flatMap { model.todo(id: $0) }
+        return ("201 Created", encodeJSON(Self.makeTodoDTO(created, spawnedNext: spawned)))
     }
 
     // MARK: - Calendar Handler

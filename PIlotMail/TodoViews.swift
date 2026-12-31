@@ -9,6 +9,7 @@ struct TodoDraft: Identifiable {
     var priority: Priority = .normal
     var due: Date?
     var remind: Date?
+    var repeatRule: RepeatRule?
     var tagIDs: [String] = []
     var projectID: String?
     var conversation: Conversation?
@@ -27,7 +28,8 @@ struct TodoDraft: Identifiable {
 
     init(editing t: TodoItem) {
         title = t.title; notes = t.notes; priority = t.priority
-        due = t.dueDate; remind = t.remindAt; tagIDs = t.tagIDs; projectID = t.projectID
+        due = t.dueDate; remind = t.remindAt; repeatRule = t.repeatRule
+        tagIDs = t.tagIDs; projectID = t.projectID
         existing = t
     }
 }
@@ -44,6 +46,9 @@ struct TodoEditor: View {
     @State private var priority: Priority = .normal
     @State private var due: Date?
     @State private var remind: Date?
+    @State private var repeatRule: RepeatRule?
+    @State private var showCustomRepeat = false
+    @State private var customRepeatDraft = RepeatRule()
     @State private var tagIDs: [String] = []
     @State private var projectID: String?
     @State private var newTag = ""
@@ -84,6 +89,49 @@ struct TodoEditor: View {
                 }
                 OptionalDateRow(label: "Due", icon: "flag", value: $due)
                 OptionalDateRow(label: "Remind me", icon: "bell", value: $remind)
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        Menu(repeatRule?.summary ?? "Never") {
+                            Button("Never") { setRepeat(nil) }
+                            Divider()
+                            Button("Every day") { setRepeat(.daily) }
+                            Button("Every other day") { setRepeat(.everyNDays(2, fromLastDone: true)) }
+                            Button("Weekdays (Mon–Fri)") { setRepeat(.weekly([2, 3, 4, 5, 6])) }
+                            Menu("Every week on…") {
+                                ForEach([1, 2, 3, 4, 5, 6, 7], id: \.self) { wd in
+                                    Button("Every \(Calendar.current.weekdaySymbols[wd - 1])") {
+                                        setRepeat(.weekly([wd]))
+                                    }
+                                }
+                            }
+                            Button("Every month on the \(RepeatRule.ordinal(Calendar.current.component(.day, from: due ?? Date())))") {
+                                let dom = Calendar.current.component(.day, from: due ?? Date())
+                                setRepeat(RepeatRule(kind: .monthlyDays, monthDays: [dom]))
+                            }
+                            Divider()
+                            Button("Custom…") {
+                                let wd = Calendar.current.component(.weekday, from: due ?? Date())
+                                customRepeatDraft = repeatRule ?? .weekly([wd])
+                                showCustomRepeat = true
+                            }
+                        }
+                        .fixedSize()
+                        if repeatRule != nil {
+                            Button("End Repeat") {
+                                setRepeat(nil)
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                } label: {
+                    Label("Repeat", systemImage: "repeat")
+                }
+                if repeatRule != nil {
+                    Text("Ongoing — when you tick it off, the next occurrence appears automatically until you click End Repeat.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 Picker("Project", selection: $projectID) {
                     Text("None").tag(String?.none)
                     ForEach(model.projects) { Text($0.name).tag(Optional($0.id)) }
@@ -168,6 +216,24 @@ struct TodoEditor: View {
             let mine = notes.trimmingCharacters(in: .whitespacesAndNewlines)
             notes = mine.isEmpty ? draft.emailNotes : mine + "\n\n" + draft.emailNotes
         }
+        .sheet(isPresented: $showCustomRepeat) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Custom Repeat").font(.headline)
+                Form { RepeatRuleEditor(rule: $customRepeatDraft) }.formStyle(.grouped)
+                Text("When you tick this to-do off, the next one appears automatically.").font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { showCustomRepeat = false }
+                    Button("Save") {
+                        setRepeat(customRepeatDraft)
+                        showCustomRepeat = false
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(20)
+            .frame(width: 520, height: 480)
+        }
     }
 
     // MARK: Steps before the to-do exists
@@ -216,10 +282,22 @@ struct TodoEditor: View {
         steps += lines.filter { !have.contains($0.lowercased()) }.map { TodoStep(text: $0) }
     }
 
+    private func setRepeat(_ rule: RepeatRule?) {
+        var r = rule
+        let base = due ?? Date()
+        r?.anchor = Calendar.current.startOfDay(for: base)
+        repeatRule = r
+        if let r, due == nil {
+            due = r.next(onOrAfter: Date()).flatMap {
+                Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: $0)
+            }
+        }
+    }
+
     private func fill() {
         title = draft.writing ? "" : draft.title
         notes = draft.notes; priority = draft.priority
-        due = draft.due; remind = draft.remind; tagIDs = draft.tagIDs
+        due = draft.due; remind = draft.remind; repeatRule = draft.repeatRule; tagIDs = draft.tagIDs
         projectID = draft.projectID ?? draft.conversation.flatMap { model.metas[$0.id]?.projectID }
     }
 
@@ -227,15 +305,25 @@ struct TodoEditor: View {
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if let t = draft.existing {
             t.title = clean; t.notes = notes; t.priority = priority
-            t.dueDate = due; t.remindAt = remind; t.tagIDs = tagIDs; t.projectID = projectID
+            t.dueDate = due; t.remindAt = remind; t.repeatRule = repeatRule
+            t.tagIDs = tagIDs; t.projectID = projectID
             model.save()
             model.scheduleTodo(t)
         } else {
             let t = model.addTodo(title: clean, notes: notes, priority: priority, due: due, remind: remind,
                                   tagIDs: tagIDs, projectID: projectID, conversation: draft.conversation, message: draft.message)
+            var changed = false
+            if let repeatRule {
+                t.repeatRule = repeatRule
+                changed = true
+            }
             if !steps.isEmpty {
                 t.steps = steps
+                changed = true
+            }
+            if changed {
                 model.save()
+                model.scheduleTodo(t)
             }
         }
     }

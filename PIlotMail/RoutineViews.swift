@@ -489,16 +489,26 @@ extension AppModel {
         guard t.done, let rule = t.repeatRule else { return }
         if let id = t.nextRepeatID, let existing = todo(id: id), existing.isLive { return }   // already made
         let cal = Calendar.current
-        let base = rule.fromLastDone ? Date() : (t.dueDate ?? Date())
-        guard let nextDay = rule.next(after: max(cal.startOfDay(for: base), cal.startOfDay(for: Date()).addingTimeInterval(-1)),
-                                      lastDone: Date()) else { return }
-        let time = t.dueDate.map { cal.dateComponents([.hour, .minute], from: $0) } ?? DateComponents(hour: 17, minute: 0)
-        let due = cal.date(bySettingHour: time.hour ?? 17, minute: time.minute ?? 0, second: 0, of: nextDay)
-        let next = addTodo(title: t.title, notes: t.notes, priority: t.priority, due: due, tagIDs: t.tagIDs, projectID: t.projectID)
+        let todayStart = cal.startOfDay(for: Date())
+        let base = rule.fromLastDone ? Date() : max(cal.startOfDay(for: t.dueDate ?? Date()), todayStart)
+        guard let nextDay = rule.next(after: base, lastDone: Date()) else { return }
+        let time = t.dueDate.map { cal.dateComponents([.hour, .minute], from: $0) } ?? DateComponents(hour: 9, minute: 0)
+        let due = cal.date(bySettingHour: time.hour ?? 9, minute: time.minute ?? 0, second: 0, of: nextDay)
+        let nextRemind: Date?
+        if let oldRemind = t.remindAt, let oldDue = t.dueDate, let due {
+            let offset = oldRemind.timeIntervalSince(oldDue)
+            nextRemind = due.addingTimeInterval(offset)
+        } else {
+            nextRemind = nil
+        }
+        let next = addTodo(title: t.title, notes: t.notes, priority: t.priority, due: due, remind: nextRemind, tagIDs: t.tagIDs, projectID: t.projectID)
         next.repeatRule = rule
         next.steps = t.steps.map { var s = $0; s.done = false; return s }
         t.nextRepeatID = next.id
+        PilotMapBridge.shared.transferBackLinks(fromTodoID: t.id, toTodoID: next.id)
         save()
+        scheduleTodo(next)
+        PilotMapBridge.shared.notifyBridgeChanged()
     }
 }
 
@@ -519,7 +529,13 @@ struct TodoRepeatRow: View {
                 Button("Every day") { set(.everyNDays(1)) }
                 Button("Every other day") { set(.everyNDays(2, fromLastDone: true)) }
                 Button("Weekdays") { set(.weekly([2, 3, 4, 5, 6])) }
-                Button("Every week on \(weekdayName)") { set(.weekly([weekday])) }
+                Menu("Every week on…") {
+                    ForEach([1, 2, 3, 4, 5, 6, 7], id: \.self) { wd in
+                        Button("Every \(Calendar.current.weekdaySymbols[wd - 1])") {
+                            set(.weekly([wd]))
+                        }
+                    }
+                }
                 Button("Every month on the \(RepeatRule.ordinal(dayOfMonth))") {
                     set(RepeatRule(kind: .monthlyDays, monthDays: [dayOfMonth]))
                 }
@@ -527,6 +543,12 @@ struct TodoRepeatRow: View {
                 Button("Custom…") { draft = todo.repeatRule ?? .weekly([weekday]); custom = true }
             }
             .fixedSize()
+            if todo.repeatRule != nil {
+                Button("End") { set(nil) }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    .help("Stop repeating this ongoing to-do")
+            }
         }
         .sheet(isPresented: $custom) {
             VStack(alignment: .leading, spacing: 14) {
